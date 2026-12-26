@@ -41,6 +41,7 @@
 #include "bptc.hpp"
 #include "dxbc.hpp"
 #include "formats.hpp"
+#include "rgtc.hpp"
 
 using namespace gpu;
 
@@ -208,9 +209,15 @@ void init_device() {
     if (g_host_alignment) proc(p_host, "vkGetMemoryHostPointerPropertiesEXT");
     if (!p_fd && !p_host) die("no Vulkan memory sharing");
 
-    VkFormatProperties bc7;
-    vkGetPhysicalDeviceFormatProperties(g_physical, VK_FORMAT_BC7_UNORM_BLOCK, &bc7);
-    g_decode_bptc = !(bc7.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+    configure_bc([](VkFormat format) {
+        VkFormatProperties p{};
+        vkGetPhysicalDeviceFormatProperties(g_physical, format, &p);
+        constexpr auto required = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+                                  VK_FORMAT_FEATURE_TRANSFER_SRC_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+        return (p.optimalTilingFeatures & required) == required;
+    });
+    for (unsigned i = 4; i <= 7; ++i)
+        if (g_decode_bc[i] && (g_probe || g_verbose)) log("[gpu] decoding BC%u on upload", i);
     for (u32 i = 1; i < 132; ++i) {
         Format x = format_of(i);
         u8 r = 0;
@@ -1576,20 +1583,36 @@ std::pair<VkBuffer, void*> scratch(u64 size) {
 }
 
 void upload_decoded(const TransferCmd& k, const Image& im) {
-    u32 texel = im.format.decode == 7 ? 4 : 8, bw = (k.w + 3) / 4, bh = (k.h + 3) / 4, row = bw * 4 * texel;
+    const u32 bc = im.format.decode;
+    const u32 texel = bc == 4 ? 1 : bc == 5 ? 2 : bc == 6 ? 8 : 4;
+    u32 bw = (k.w + 3) / 4, bh = (k.h + 3) / 4, row = bw * 4 * texel;
     auto [buffer, p] = scratch(u64(row) * bh * 4 * k.d);
     auto* to = static_cast<u8*>(p);
-    std::vector<u8> line(k.row_pitch);
+    // Copy write-combined guest memory once per row before decoding scattered bits.
+    static thread_local std::vector<u8> line;
+    line.resize(bw * im.format.bytes);
     for (u32 z = 0; z < k.d; ++z)
         for (u32 y = 0; y < bh; ++y) {
             memcpy(line.data(), g_arenas[k.at.arena].map + k.at.offset + u64(z) * k.slice_pitch + u64(y) * k.row_pitch, line.size());
             for (u32 x = 0; x < bw; ++x) {
                 u8 a[16][4];
                 u16 h[16][4];
-                if (texel == 4) bptc::decode_bc7(&line[x * 16], a);
-                else bptc::decode_bc6h(&line[x * 16], im.is.format == 96, h);
+                u8 rg[32];
+                auto* block = &line[x * im.format.bytes];
+                const void* decoded;
+                if (bc <= 5) {
+                    rgtc::decode(block, texel, im.is.format == 81 || im.is.format == 84, rg);
+                    decoded = rg;
+                } else if (bc == 7) {
+                    bptc::decode_bc7(block, a);
+                    decoded = a;
+                } else {
+                    bptc::decode_bc6h(block, im.is.format == 96, h);
+                    decoded = h;
+                }
                 for (u32 i = 0; i < 4; ++i)
-                    memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 4 * texel, texel == 4 ? static_cast<void*>(a[i * 4]) : h[i * 4], 4 * texel);
+                    memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 4 * texel,
+                           static_cast<const u8*>(decoded) + i * 4 * texel, 4 * texel);
             }
         }
     VkBufferImageCopy r{};
