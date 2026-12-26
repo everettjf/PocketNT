@@ -561,7 +561,16 @@ struct Finished {  // a query whose results are due with a submission
     Place to;
     Slots slots;
 };
+struct UploadBuffer {
+    VkBuffer buffer{};
+    VkDeviceMemory memory{};
+    u8* map{};
+    u64 used{};
+};
+
 struct Submission {
+    UploadBuffer uploads;
+
     VkCommandPool pool = {};
     VkCommandBuffer cmd = {};
     VkFence fence = {};
@@ -644,6 +653,7 @@ void start_submission() {
     } else {
         for (auto& t : s->trash) t();
         s->trash.clear();
+        s->uploads.used = 0;  // the previous fence has signaled
         s->queries.clear();
         s->read_at.clear();
         s->read_size.clear();
@@ -1562,8 +1572,8 @@ VkBufferImageCopy region(const TransferCmd& c, const Image& im) {
     return r;
 }
 
-// Memory of our own for texels on their way to an image. Lives until the submission is done.
-std::pair<VkBuffer, void*> scratch(u64 size) {
+// Small decoded mip levels share one coherent mapping per in-flight submission.
+UploadBuffer make_upload_buffer(u64 size) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
     VkBuffer b;
     VkDeviceMemory m;
@@ -1575,19 +1585,39 @@ std::pair<VkBuffer, void*> scratch(u64 size) {
     VK(vkAllocateMemory(g_dev, &ma, nullptr, &m));
     VK(vkBindBufferMemory(g_dev, b, m, 0));
     VK(vkMapMemory(g_dev, m, 0, VK_WHOLE_SIZE, 0, &p));
-    later([b, m] {
-        vkDestroyBuffer(g_dev, b, nullptr);
-        vkFreeMemory(g_dev, m, nullptr);
+    return {b, m, static_cast<u8*>(p), 0};
+}
+
+struct UploadSlice {
+    VkBuffer buffer;
+    u8* data;
+    u64 offset;
+};
+
+UploadSlice scratch(u64 size) {
+    constexpr u64 capacity = 512 * 1024;
+    auto& pool = g_now->uploads;
+    // All supported texel sizes divide 16. Never wrap until the submission has retired.
+    u64 offset = (pool.used + 15) & ~u64(15);
+    if (size <= capacity - offset) {
+        if (!pool.buffer) pool = make_upload_buffer(capacity);
+        pool.used = offset + size;
+        return {pool.buffer, pool.map + offset, offset};
+    }
+    auto temp = make_upload_buffer(size);
+    later([temp] {
+        vkUnmapMemory(g_dev, temp.memory);
+        vkDestroyBuffer(g_dev, temp.buffer, nullptr);
+        vkFreeMemory(g_dev, temp.memory, nullptr);
     });
-    return {b, p};
+    return {temp.buffer, temp.map, 0};
 }
 
 void upload_decoded(const TransferCmd& k, const Image& im) {
     const u32 bc = im.format.decode;
     const u32 texel = bc == 4 ? 1 : bc == 5 ? 2 : bc == 6 ? 8 : 4;
     u32 bw = (k.w + 3) / 4, bh = (k.h + 3) / 4, row = bw * 4 * texel;
-    auto [buffer, p] = scratch(u64(row) * bh * 4 * k.d);
-    auto* to = static_cast<u8*>(p);
+    auto [buffer, to, offset] = scratch(u64(row) * bh * 4 * k.d);
     // Copy write-combined guest memory once per row before decoding scattered bits.
     static thread_local std::vector<u8> line;
     line.resize(bw * im.format.bytes);
@@ -1616,6 +1646,7 @@ void upload_decoded(const TransferCmd& k, const Image& im) {
             }
         }
     VkBufferImageCopy r{};
+    r.bufferOffset = offset;
     r.bufferRowLength = bw * 4;
     r.bufferImageHeight = bh * 4;
     r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, k.mip, k.layer, 1};
@@ -2190,7 +2221,11 @@ void run(const Command* c) {
         if (head == tail) {
             // A little patience first: waking takes longer than most waits.
             for (int i = 0; i < 2000 && head == tail; ++i) {
+#if defined(__aarch64__)
                 asm volatile("yield");
+#else
+                std::this_thread::yield();
+#endif
                 head = __atomic_load_n(&g_header->head, __ATOMIC_ACQUIRE);
             }
             while (head == tail) {
