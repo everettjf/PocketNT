@@ -11,7 +11,13 @@ int main() {
     configure_bc([](VkFormat) { return false; });
     int fd = make_arena({Readback, 0, 65536});
     assert(fd >= 0);
+    close(fd);
     auto& arena = g_arenas[1];
+    int src = make_arena({Upload, 0, 65536});
+    assert(src >= 0);
+    auto* input = static_cast<u8*>(mmap(nullptr, 65536, PROT_READ | PROT_WRITE, MAP_SHARED, src, 0));
+    assert(input != MAP_FAILED);
+    close(src);
     Image im{};
     im.format = format_of(83);
     im.is.format = 83;
@@ -46,11 +52,11 @@ int main() {
         vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
                              &barrier);
         for (unsigned i = 0; i < 2; i++) {
-            memset(arena.map, 0, 16);
-            arena.map[0] = 10 + pass + i;
-            arena.map[8] = 77 + pass + i;
+            memset(input, 0, 16);
+            input[0] = 10 + pass + i;
+            input[8] = 77 + pass + i;
             TransferCmd k{};
-            k.at = {1, 0};
+            k.at = {2, 0};
             k.row_pitch = 16;
             k.w = k.h = 4;
             k.d = 1;

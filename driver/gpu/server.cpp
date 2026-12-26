@@ -279,15 +279,22 @@ int share_arena(const ArenaRequest& q, VkExternalMemoryHandleTypeFlagBits handle
         if (shared != MAP_FAILED) munmap(shared, size);
         return -1;
     };
-    VkMemoryRequirements r;
-    vkGetBufferMemoryRequirements(g_dev, a.buffer, &r);
+    VkMemoryDedicatedRequirements req{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS};
+    VkMemoryRequirements2 mr{VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &req};
+    VkBufferMemoryRequirementsInfo2 bi{VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2, nullptr, a.buffer};
+    vkGetBufferMemoryRequirements2(g_dev, &bi, &mr);
+    auto r = mr.memoryRequirements;
     VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, nullptr, handle};
     VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, {}, a.buffer};
-    if (features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) xa.pNext = &dedicated;
-    VkImportMemoryHostPointerInfoEXT hi{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, xa.pNext, handle};
+    if (req.requiresDedicatedAllocation || (features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT)) {
+        if (importing) return fail();  // Host pointer imports cannot name a dedicated buffer.
+        xa.pNext = &dedicated;
+    }
+    VkImportMemoryHostPointerInfoEXT hi{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, nullptr, handle};
     size = r.size;
     if (importing) {
         // Import a shared Linux allocation when driver-owned handles cannot be mapped by the guest.
+        if (size > INT64_MAX - (g_host_alignment - 1)) return fail();
         size = (size + g_host_alignment - 1) & ~(g_host_alignment - 1);
         fd = int(syscall(SYS_memfd_create, "pntgpu-arena", MFD_CLOEXEC));
         if (fd < 0 || ftruncate(fd, size)) return fail();
@@ -338,8 +345,9 @@ int share_arena(const ArenaRequest& q, VkExternalMemoryHandleTypeFlagBits handle
         munmap(test, q.size);
         if (!matches) return fail();
     }
-    if (g_probe) log("[gpu] shared memory: %s", importing ? "host import" :
-                     handle == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT ? "DMA-BUF" : "opaque FD");
+    if (g_probe || g_verbose)
+        log("[gpu] %s arena via %s", q.kind == Readback ? "readback" : "upload",
+            importing ? "host import" : handle == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT ? "DMA-BUF" : "opaque FD");
     std::lock_guard lk(g_arena_mu);
     u32 n = g_arena_count;
     if (n >= std::size(g_arenas) - 1) return fail();
@@ -2260,6 +2268,9 @@ void run(const Command* c) {
     if (fd < 0) die("memory cannot be shared");
     void* shared = mmap(nullptr, kSide * kSide * 4, PROT_READ, MAP_SHARED, fd, 0);
     if (shared == MAP_FAILED) die("shared memory cannot be mapped", errno);
+    int upload = make_arena({Upload, 0, kSide * kSide * 4});
+    if (upload < 0) die("upload memory cannot be shared");
+    close(upload);
 
     VkImageCreateInfo ic{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ic.imageType = VK_IMAGE_TYPE_2D;
