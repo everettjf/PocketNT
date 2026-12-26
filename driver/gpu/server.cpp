@@ -8,6 +8,7 @@
 // `pntgpu --probe` only finds out whether the driver has what this takes, and draws a little to be sure. It prints
 // what it is, and in the end "ok" or "no" and the reason; a driver that crashes ends it before that.
 #include <linux/futex.h>
+#include <linux/memfd.h>
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -20,6 +21,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
+#include <csignal>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
@@ -92,11 +95,13 @@ VkPhysicalDeviceMemoryProperties g_memory;
 bool g_custom_border = false, g_stream_queries = false;
 VkPhysicalDeviceProperties g_props;
 PFN_vkGetMemoryFdKHR p_fd;
+PFN_vkGetMemoryHostPointerPropertiesEXT p_host;
+VkDeviceSize g_host_alignment;
 PFN_vkCmdBindTransformFeedbackBuffersEXT p_bind_xfb;
 PFN_vkCmdBeginTransformFeedbackEXT p_begin_xfb;
 PFN_vkCmdEndTransformFeedbackEXT p_end_xfb;
 PFN_vkCmdDrawIndirectByteCountEXT p_draw_xfb;
-bool g_divisor = false, g_null = false;
+bool g_divisor = false, g_null = false, g_dma_buf = false;
 
 u32 memory_type(u32 bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid = 0) {
     for (int pass = 0; pass < 2; ++pass)
@@ -140,7 +145,13 @@ void init_device() {
         log("[gpu] no %s", name);
         return false;
     };
-    want("VK_KHR_external_memory_fd");
+    if (want("VK_KHR_external_memory_fd")) g_dma_buf = want("VK_EXT_external_memory_dma_buf");
+    if (want("VK_EXT_external_memory_host")) {
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT host{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &host};
+        vkGetPhysicalDeviceProperties2(g_physical, &props);
+        g_host_alignment = host.minImportedHostPointerAlignment;
+    }
     if (g_verbose) log("[gpu] %s, %u vertex bindings", g_props.deviceName, g_props.limits.maxVertexInputBindings);
     VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &v13};
@@ -194,7 +205,8 @@ void init_device() {
         proc(p_end_xfb, "vkCmdEndTransformFeedbackEXT");
         proc(p_draw_xfb, "vkCmdDrawIndirectByteCountEXT");
     }
-    if (!p_fd) die("no vkGetMemoryFdKHR");
+    if (g_host_alignment) proc(p_host, "vkGetMemoryHostPointerPropertiesEXT");
+    if (!p_fd && !p_host) die("no Vulkan memory sharing");
 
     VkFormatProperties bc7;
     vkGetPhysicalDeviceFormatProperties(g_physical, VK_FORMAT_BC7_UNORM_BLOCK, &bc7);
@@ -235,33 +247,105 @@ std::mutex g_arena_mu;
 Arena g_arenas[1024];
 std::atomic<u32> g_arena_count{0};
 
-int make_arena(const ArenaRequest& q) {
-    constexpr auto kFd = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+int share_arena(const ArenaRequest& q, VkExternalMemoryHandleTypeFlagBits handle) {
     Arena a{};
     a.size = q.size;
     a.cached = q.kind == Readback;
-    VkExternalMemoryBufferCreateInfo xb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, kFd};
+    VkExternalMemoryBufferCreateInfo xb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, handle};
     VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &xb, 0, q.size, 0x1FF};
     if (p_begin_xfb) bc.usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
+    VkPhysicalDeviceExternalBufferInfo query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO, nullptr, 0, bc.usage, handle};
+    VkExternalBufferProperties props{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+    vkGetPhysicalDeviceExternalBufferProperties(g_physical, &query, &props);
+    auto features = props.externalMemoryProperties.externalMemoryFeatures;
+    bool importing = handle == VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+    if (!(features & (importing ? VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT : VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT))) return -1;
     if (vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) return -1;
+    int fd = -1;
+    void* shared = MAP_FAILED;
+    u64 size = 0;
+    auto fail = [&]() {
+        if (fd >= 0) close(fd);
+        if (a.map && !importing) vkUnmapMemory(g_dev, a.memory);
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        if (a.memory) vkFreeMemory(g_dev, a.memory, nullptr);
+        if (shared != MAP_FAILED) munmap(shared, size);
+        return -1;
+    };
     VkMemoryRequirements r;
     vkGetBufferMemoryRequirements(g_dev, a.buffer, &r);
-    VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, nullptr, kFd};
-    u32 t = a.cached ? memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
-                     : memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if (g_memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) a.cached = false;
-    VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &xa, r.size, t};
-    int fd = -1;
-    if (vkAllocateMemory(g_dev, &ma, nullptr, &a.memory)) return -1;
-    VK(vkBindBufferMemory(g_dev, a.buffer, a.memory, 0));
-    VK(vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&a.map)));
-    VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, nullptr, a.memory, kFd};
-    if (p_fd(g_dev, &gi, &fd)) return -1;
+    VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, nullptr, handle};
+    VkMemoryDedicatedAllocateInfo dedicated{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, {}, a.buffer};
+    if (features & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) xa.pNext = &dedicated;
+    VkImportMemoryHostPointerInfoEXT hi{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT, xa.pNext, handle};
+    size = r.size;
+    if (importing) {
+        // Import a shared Linux allocation when driver-owned handles cannot be mapped by the guest.
+        size = (size + g_host_alignment - 1) & ~(g_host_alignment - 1);
+        fd = int(syscall(SYS_memfd_create, "pntgpu-arena", MFD_CLOEXEC));
+        if (fd < 0 || ftruncate(fd, size)) return fail();
+        shared = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (shared == MAP_FAILED || uintptr_t(shared) % g_host_alignment) return fail();
+        VkMemoryHostPointerPropertiesEXT hp{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+        if (p_host(g_dev, handle, shared, &hp)) return fail();
+        r.memoryTypeBits &= hp.memoryTypeBits;
+        hi.pHostPointer = shared;
+    }
+    u32 t = ~0u;
+    for (u32 i = 0; i < g_memory.memoryTypeCount; ++i) {
+        auto flags = g_memory.memoryTypes[i].propertyFlags;
+        if (!(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) || !(r.memoryTypeBits & (1u << i))) continue;
+        if (flags & (VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)) continue;
+        bool cached = flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        if (!(flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) && (importing || !a.cached || !cached)) continue;
+        t = i;
+        if (cached == a.cached) break;
+    }
+    if (t == ~0u) return fail();
+    a.cached = !(g_memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, importing ? static_cast<void*>(&hi) : &xa, size, t};
+    VkDeviceMemory memory{};
+    if (vkAllocateMemory(g_dev, &ma, nullptr, &memory)) return fail();
+    a.memory = memory;
+    if (vkBindBufferMemory(g_dev, a.buffer, a.memory, 0)) return fail();
+    if (importing) {
+        a.map = static_cast<u8*>(shared);  // kept alive with the arena until process exit
+    } else {
+        void* map;
+        if (vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, &map)) return fail();
+        a.map = static_cast<u8*>(map);
+        VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, nullptr, a.memory, handle};
+        int exported;
+        if (p_fd(g_dev, &gi, &exported)) return fail();
+        fd = exported;
+        // Some opaque FDs map driver metadata at offset zero instead of the buffer.
+        void* test = mmap(nullptr, q.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (test == MAP_FAILED) return fail();
+        auto* word = static_cast<volatile u32*>(map);
+        *word = 0x504e5441;
+        VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, memory, 0, VK_WHOLE_SIZE};
+        bool matches = (!a.cached || !vkFlushMappedMemoryRanges(g_dev, 1, &range)) &&
+                       *static_cast<volatile u32*>(test) == *word;
+        *word = 0;
+        if (a.cached && vkFlushMappedMemoryRanges(g_dev, 1, &range)) matches = false;
+        munmap(test, q.size);
+        if (!matches) return fail();
+    }
+    if (g_probe) log("[gpu] shared memory: %s", importing ? "host import" :
+                     handle == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT ? "DMA-BUF" : "opaque FD");
     std::lock_guard lk(g_arena_mu);
     u32 n = g_arena_count;
-    if (n >= std::size(g_arenas) - 1) return -1;
+    if (n >= std::size(g_arenas) - 1) return fail();
     g_arenas[n + 1] = a;  // number 0 is none
     g_arena_count = n + 1;
+    return fd;
+}
+
+int make_arena(const ArenaRequest& q) {
+    if (q.size < sizeof(u32)) return -1;
+    int fd = p_fd ? share_arena(q, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT) : -1;
+    if (fd < 0 && p_fd && g_dma_buf) fd = share_arena(q, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+    if (fd < 0 && p_host) fd = share_arena(q, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT);
     return fd;
 }
 
