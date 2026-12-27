@@ -1,4 +1,5 @@
 sse4.2 1, process 0 on aa64, AMD64
+processor 9, native 9
 raised, and went on
 read of 8: address 8, in the program 1
 went on with 1234

@@ -93,6 +93,10 @@ int main(int count, char **) {
     IsWow64Process2(GetCurrentProcess(), &machine, &native);
     printf("sse4.2 %d, process %x on %x, %s\n", id[2] >> 20 & 1, machine, native, getenv("PROCESSOR_ARCHITECTURE"));
     if (count > 1) return 5;
+    SYSTEM_INFO info{}, real{};
+    GetSystemInfo(&info);
+    GetNativeSystemInfo(&real);
+    printf("processor %d, native %d\n", info.wProcessorArchitecture, real.wProcessorArchitecture);
 
     AddVectoredExceptionHandler(1, handler);
     RaiseException(0xE1234567, 0, 0, nullptr);
