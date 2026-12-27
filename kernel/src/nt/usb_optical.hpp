@@ -19,6 +19,9 @@ public:
     virtual bool read_blocks(u64 lba, u32 count, void* out) = 0;
 };
 
+// Reads bytes from anywhere on the disc: the blocks of a file system need not have the size of the device's.
+bool read_bytes(BlockDevice& dev, u64 at, u32 len, void* out);
+
 struct InquiryInfo {
     u8 peripheral_type = 0;  // 0x05 == CD/DVD/BD MMC device
     bool removable = false;

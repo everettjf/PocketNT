@@ -23,13 +23,20 @@ std::string upper_copy(std::string s) {
     return s;
 }
 
-// Decodes OSTA Compressed Unicode (CS0): leading byte 8 = Latin-1, 16 = UTF-16BE (ASCII/Latin-1 subset -> UTF-8).
+// Decodes OSTA Compressed Unicode (CS0): leading byte 8 = Latin-1, 16 = UTF-16BE. Returns UTF-8.
 std::string decode_dstring(const u8* data, size_t len) {
     if (len == 0) return {};
     const u8 comp = data[0];
     std::string out;
     if (comp == 8) {
-        for (size_t i = 1; i < len; ++i) out.push_back(static_cast<char>(data[i]));
+        for (size_t i = 1; i < len; ++i) {
+            if (data[i] < 0x80) {
+                out.push_back(static_cast<char>(data[i]));
+            } else {
+                out.push_back(static_cast<char>(0xC0 | (data[i] >> 6)));
+                out.push_back(static_cast<char>(0x80 | (data[i] & 0x3F)));
+            }
+        }
     } else if (comp == 16) {
         for (size_t i = 1; i + 1 < len; i += 2) {
             u16 cp = static_cast<u16>((u16(data[i]) << 8) | data[i + 1]);
@@ -57,36 +64,23 @@ std::string decode_fixed_dstring(const u8* field, size_t field_size) {
 
 u16 tag_id(const u8* sec) { return read_le16(sec); }
 
-bool parse_alloc_descs(const u8* ad, u32 ad_len, u8 ad_type, std::vector<UdfExtent>& extents, std::vector<u8>& inline_data) {
-    extents.clear();
-    inline_data.clear();
-    if (ad_type == 3) {  // Inline data embedded directly in FE/EFE
-        inline_data.assign(ad, ad + ad_len);
-        return true;
-    }
-    if (ad_type == 0) {  // short_ad (8 bytes: length LE32, lbn LE32)
-        for (u32 off = 0; off + 8 <= ad_len; off += 8) {
-            const u32 raw_len = read_le32(ad + off);
-            const u32 lbn = read_le32(ad + off + 4);
-            const u32 type = raw_len >> 30;
-            const u32 len = raw_len & 0x3FFFFFFFu;
-            if (!len) continue;
-            if (type == 0) extents.push_back({lbn, len});
+// Adds the extents of a list of short_ad (8 bytes) or long_ad (16). `next` is the block where the list goes on,
+// if it does.
+void parse_alloc_descs(const u8* ad, u32 ad_len, u32 step, std::vector<UdfExtent>& extents, bool& more, u32& next) {
+    more = false;
+    for (u32 off = 0; off + step <= ad_len; off += step) {
+        const u32 raw_len = read_le32(ad + off);
+        const u32 lbn = read_le32(ad + off + 4);
+        const u32 type = raw_len >> 30;
+        const u32 len = raw_len & 0x3FFFFFFFu;
+        if (!len) return;  // the end of the list
+        if (type == 3) {
+            more = true;
+            next = lbn;
+            return;
         }
-        return true;
+        extents.push_back({lbn, len, type == 0});
     }
-    if (ad_type == 1) {  // long_ad (16 bytes: length LE32, lbn LE32, part LE16, impl[6])
-        for (u32 off = 0; off + 16 <= ad_len; off += 16) {
-            const u32 raw_len = read_le32(ad + off);
-            const u32 lbn = read_le32(ad + off + 4);
-            const u32 type = raw_len >> 30;
-            const u32 len = raw_len & 0x3FFFFFFFu;
-            if (!len) continue;
-            if (type == 0) extents.push_back({lbn, len});
-        }
-        return true;
-    }
-    return false;
 }
 
 }  // namespace
@@ -144,8 +138,7 @@ bool UdfReader::mount() {
     if (!got_part || !got_lvd) return false;
 
     // Read File Set Descriptor (Tag ID 256) at partition_start + fsd_lbn.
-    if (partition_length_ && fsd_lbn >= partition_length_) return false;
-    if (!dev_.read_blocks(u64(partition_start_) + fsd_lbn, 1, sec.data())) return false;
+    if (!read_block(fsd_lbn, sec)) return false;
     if (tag_id(sec.data()) != 256) return false;
     // Root Directory ICB long_ad at +400 (lbn at +404).
     root_icb_lbn_ = read_le32(sec.data() + 404);
@@ -153,11 +146,17 @@ bool UdfReader::mount() {
     return true;
 }
 
+bool UdfReader::read_block(u32 lbn, std::vector<u8>& out) {
+    const u64 at = u64(lbn) * sector_size_, device = dev_.block_size();
+    if (partition_length_ && at + sector_size_ > partition_length_ * device) return false;
+    out.resize(sector_size_);
+    return read_bytes(dev_, partition_start_ * device + at, sector_size_, out.data());
+}
+
 bool UdfReader::read_fe(u32 icb_lbn, bool& is_dir, u64& info_len, std::vector<UdfExtent>& extents, std::vector<u8>& inline_data) {
     if (!mounted_) return false;
-    if (partition_length_ && icb_lbn >= partition_length_) return false;
-    std::vector<u8> sec(sector_size_);
-    if (!dev_.read_blocks(u64(partition_start_) + icb_lbn, 1, sec.data())) return false;
+    std::vector<u8> sec;
+    if (!read_block(icb_lbn, sec)) return false;
     const u16 tid = tag_id(sec.data());
     if (tid != 261 && tid != 266) return false;  // FE (261) or Extended FE (266)
     const u8 ftype = sec[27];
@@ -172,7 +171,26 @@ bool UdfReader::read_fe(u32 icb_lbn, bool& is_dir, u64& info_len, std::vector<Ud
     const u32 ea_len = read_le32(sec.data() + ea_off);
     const u32 ad_len = read_le32(sec.data() + ad_off);
     if (base + u64(ea_len) + u64(ad_len) > sec.size()) return false;
-    return parse_alloc_descs(sec.data() + base + ea_len, ad_len, ad_type, extents, inline_data);
+    extents.clear();
+    inline_data.clear();
+    const u8* ad = sec.data() + base + ea_len;
+    if (ad_type == 3) {  // Inline data embedded directly in FE/EFE
+        inline_data.assign(ad, ad + ad_len);
+        return true;
+    }
+    if (ad_type > 1) return false;
+    const u32 step = ad_type == 0 ? 8 : 16;
+    bool more = false;
+    u32 next = 0;
+    parse_alloc_descs(ad, ad_len, step, extents, more, next);
+    for (int blocks = 0; more; ++blocks) {
+        // An Allocation Extent Descriptor (Tag ID 258). A damaged list may lead back to itself.
+        if (blocks == 10000 || !read_block(next, sec) || tag_id(sec.data()) != 258) return false;
+        const u32 len = read_le32(sec.data() + 20);
+        if (len > sec.size() - 24) return false;
+        parse_alloc_descs(sec.data() + 24, len, step, extents, more, next);
+    }
+    return true;
 }
 
 bool UdfReader::read_extent_data(const std::vector<UdfExtent>& extents, const std::vector<u8>& inline_data,
@@ -205,9 +223,12 @@ bool UdfReader::read_extent_data(const std::vector<UdfExtent>& extents, const st
             const u32 in_sec = static_cast<u32>(rel % sector_size_);
             const u32 avail = static_cast<u32>(std::min<u64>(sector_size_ - in_sec, ext.length - rel));
             const u32 chunk = std::min<u32>(left, avail);
-            if (partition_length_ && lbn >= partition_length_) return false;
-            if (!dev_.read_blocks(u64(partition_start_) + lbn, 1, sec.data())) return false;
-            std::memcpy(dst, sec.data() + in_sec, chunk);
+            if (ext.recorded) {
+                if (lbn > 0xFFFFFFFFull || !read_block(static_cast<u32>(lbn), sec)) return false;
+                std::memcpy(dst, sec.data() + in_sec, chunk);
+            } else {
+                std::memset(dst, 0, chunk);
+            }
             dst += chunk;
             rel += chunk;
             cur_off += chunk;

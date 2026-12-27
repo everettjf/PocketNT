@@ -78,10 +78,12 @@ bool Iso9660Reader::read_dir_record(u32 dir_lba, u32 dir_size, std::vector<IsoEn
     const u32 num_sectors = (dir_size + sector_size_ - 1) / sector_size_;
     if (volume_sectors_ && (dir_lba >= volume_sectors_ || num_sectors > volume_sectors_ - dir_lba)) return false;
     std::vector<u8> buf(static_cast<size_t>(num_sectors) * sector_size_);
-    if (!dev_.read_blocks(dir_lba, num_sectors, buf.data())) return false;
+    if (!read_bytes(dev_, u64(dir_lba) * sector_size_, static_cast<u32>(buf.size()), buf.data())) return false;
+    // Records do not cross the end of a sector, which may be several logical blocks.
+    const size_t sector = std::max(sector_size_, kSectorSize);
     size_t pos = 0;
     while (pos < dir_size) {
-        const size_t sec_end = std::min<size_t>(dir_size, ((pos / sector_size_) + 1) * sector_size_);
+        const size_t sec_end = std::min<size_t>(dir_size, ((pos / sector) + 1) * sector);
         if (buf[pos] == 0) {
             pos = sec_end;  // padding to end of sector
             continue;
@@ -142,7 +144,7 @@ bool Iso9660Reader::read_file(const IsoEntry& entry, u64 offset, u32 len, void* 
         const u32 in_sec = static_cast<u32>(cur_off % sector_size_);
         const u32 chunk = std::min<u32>(left, sector_size_ - in_sec);
         if (volume_sectors_ && lba >= volume_sectors_) return false;
-        if (!dev_.read_blocks(lba, 1, sec.data())) return false;
+        if (!read_bytes(dev_, lba * sector_size_, sector_size_, sec.data())) return false;
         std::memcpy(dst, sec.data() + in_sec, chunk);
         dst += chunk;
         cur_off += chunk;

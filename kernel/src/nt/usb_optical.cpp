@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <vector>
 
 namespace pn::optical {
 
@@ -58,6 +59,30 @@ std::string trim_ascii(const u8* p, size_t n) {
 }
 
 }  // namespace
+
+bool read_bytes(BlockDevice& dev, u64 at, u32 len, void* out) {
+    const u32 block = dev.block_size();
+    if (!block || !out) return false;
+    u8* dst = static_cast<u8*>(out);
+    std::vector<u8> part;
+    while (len > 0) {
+        const u32 skip = static_cast<u32>(at % block);
+        u32 n;
+        if (skip == 0 && len >= block) {
+            n = len - len % block;
+            if (!dev.read_blocks(at / block, n / block, dst)) return false;
+        } else {
+            n = std::min(len, block - skip);
+            part.resize(block);
+            if (!dev.read_blocks(at / block, 1, part.data())) return false;
+            std::memcpy(dst, part.data() + skip, n);
+        }
+        dst += n;
+        at += n;
+        len -= n;
+    }
+    return true;
+}
 
 UsbBotDrive::UsbBotDrive(int usb_fd, u8 ep_in, u8 ep_out, u8 lun)
     : fd_(usb_fd), ep_in_(ep_in), ep_out_(ep_out), lun_(lun) {}
