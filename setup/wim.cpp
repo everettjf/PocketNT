@@ -106,6 +106,7 @@ void Wim::read_resource(const Resource& r, const std::function<bool(u64, const u
         return;
     }
     if (!r.size) return;
+    if (!chunk_) fail("The image is damaged.");  // it says that nothing in it is packed
     const u64 count = (r.size + chunk_ - 1) / chunk_;
     const u32 width = r.size > 0xFFFFFFFFull ? 8 : 4;
     const u64 table = (count - 1) * width;
@@ -253,7 +254,7 @@ void Wim::read_xml(const Resource& r) {
 
 std::unique_ptr<Node> Wim::read_node(const std::vector<u8>& d, u64& at, u64& below, bool& end) const {
     end = false;
-    if (at + 8 > d.size()) fail("The image is damaged: a directory is cut off.");
+    if (at > d.size() || d.size() - at < 8) fail("The image is damaged: a directory is cut off.");
     const u8* p = d.data() + at;
     const u64 length = le64(p);
     if (length < 8) return end = true, nullptr;
