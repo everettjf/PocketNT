@@ -255,6 +255,8 @@
     <string name="feature_place_about">很少有程序需要；大多数无需开启</string>
     <string name="feature_fingerprint">指纹和人脸登录</string>
     <string name="feature_fingerprint_about">仅限 Windows，不使用手机的传感器</string>
+    <string name="feature_local_spp">Local SPP</string>
+    <string name="feature_local_spp_about">用户模式本地许可存储，供 Office 安装程序在不启动 sppsvc 时运行</string>
 
     <!-- The list of Windows' programs in Android -->
     <string name="no_window_yet">%1$s 还没有打开窗口。</string>

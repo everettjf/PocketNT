@@ -237,6 +237,8 @@
     <string name="feature_place_about">只有少數程式需要，大多數程式沒有它也能運作</string>
     <string name="feature_fingerprint">指紋和臉部登入</string>
     <string name="feature_fingerprint_about">僅適用於 Windows，不會使用手機本身的感應器</string>
+    <string name="feature_local_spp">Local SPP</string>
+    <string name="feature_local_spp_about">使用者模式本機授權存放區，供 Office 安裝程式在不啟動 sppsvc 下運作</string>
     <string name="no_window_yet">%1$s 尚未開啟視窗。</string>
     <string name="apps_title">開始</string>
     <string name="apps_search">搜尋程式</string>

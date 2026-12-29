@@ -1,0 +1,9 @@
+PASS SLOpen
+PASS SLInstallLicense invalid args
+PASS SLInstallLicense
+PASS SLGetSLIDList
+PASS SLGetLicenseInformation
+PASS SLGetLicensingStatusInformation returned SL_E_RIGHT_NOT_CONSUMED
+PASS SLUninstallLicense
+PASS spplocal
+[exit 0]

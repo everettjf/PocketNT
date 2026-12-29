@@ -25,6 +25,9 @@ final class Services {
         }
     }
 
+    private static final Feature LOCAL_SPP =
+            new Feature("local_spp", R.string.feature_local_spp, R.string.feature_local_spp_about, false);
+
     private static final Feature[] ALL = {
         new Feature("install", R.string.feature_install, R.string.feature_install_about, true, "msiserver", "VSS", "swprv"),
         new Feature("packages", R.string.feature_packages, R.string.feature_packages_about, true, "AppXSvc", "ClipSVC", "InstallService", "LicenseManager"),
@@ -34,6 +37,7 @@ final class Services {
         new Feature("reports", R.string.feature_reports, R.string.feature_reports_about, false, "WerSvc"),
         new Feature("place", R.string.feature_place, R.string.feature_place_about, false, "lfsvc", "PhoneSvc"),
         new Feature("fingerprint", R.string.feature_fingerprint, R.string.feature_fingerprint_about, false, "WbioSrvc"),
+        LOCAL_SPP,
     };
 
     private Services() { }
@@ -44,6 +48,11 @@ final class Services {
 
     private static boolean on(Context ctx, Feature f) {
         return prefs(ctx).getBoolean("feature " + f.id, f.on);
+    }
+
+    /** Whether the user enabled the local user-mode SPP store (POCKETNT_LOCAL_SPP=1). */
+    static boolean localSpp(Context ctx) {
+        return on(ctx, LOCAL_SPP);
     }
 
     /** For the kernel's POCKETNT_SERVICES: 3 starts when it is wanted, 4 never. */

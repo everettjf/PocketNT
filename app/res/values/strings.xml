@@ -274,6 +274,8 @@
     <string name="feature_place_about">Few programs need it; most work without it</string>
     <string name="feature_fingerprint">Fingerprint and face sign-in</string>
     <string name="feature_fingerprint_about">For Windows only; the phone\u2019s own sensor is not used</string>
+    <string name="feature_local_spp">Local SPP</string>
+    <string name="feature_local_spp_about">User-mode license store for Office installers without sppsvc</string>
 
     <!-- The list of Windows' programs in Android -->
     <string name="no_window_yet">%1$s has not opened a window yet.</string>

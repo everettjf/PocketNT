@@ -375,6 +375,13 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
         }
     }
     if (sxs && !windows_own) redirect(cur.substr(0, cur.rfind('/') + 1) + (g_ec && ieq(comps[1], u"System32") ? "pntsxs64.dll" : "pntsxs.dll"));
+    // Opt-in user-mode SPP license store (driver/spp), keeping Windows' own sppc.dll intact when unset.
+    static const bool local_spp = [] {
+        const char* v = std::getenv("POCKETNT_LOCAL_SPP");
+        return v && v[0] == '1' && v[1] == '\0';
+    }();
+    if (local_spp && system && ieq(comps[0], u"Windows") && ieq(comps[2], u"sppc.dll"))
+        redirect(cur.substr(0, cur.rfind('/') + 1) + (g_ec && ieq(comps[1], u"System32") ? "pntsppc64.dll" : "pntsppc.dll"));
     // The Windows Update Agent ends the program that asks it if its other files are missing, as in a root made before 0.2.6:
     // there, there is no such agent, which programs take for an answer.
     struct stat agent;

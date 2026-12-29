@@ -142,9 +142,10 @@ final class Kernel {
             {"pntshell.exe", "System32/pntshell.exe"}, {"pntd3d.dll", "System32/pntd3d.dll"}, {"pntaudio.dll", "System32/pntaudio.dll"},
             {"pntd3d64.dll", "System32/pntd3d64.dll"}, {"pntaudio64.dll", "System32/pntaudio64.dll"},
             {"pntsxs.dll", "System32/pntsxs.dll"}, {"pntsxs64.dll", "System32/pntsxs64.dll"},
+            {"pntsppc.dll", "System32/pntsppc.dll"}, {"pntsppc64.dll", "System32/pntsppc64.dll"},
             // Where 32-bit programs look for the same names.
             {"pntshell.exe", "SysWOW64/pntshell.exe"}, {"pntd3d32.dll", "SysWOW64/pntd3d.dll"}, {"pntaudio32.dll", "SysWOW64/pntaudio.dll"},
-            {"pntsxs32.dll", "SysWOW64/pntsxs.dll"},
+            {"pntsxs32.dll", "SysWOW64/pntsxs.dll"}, {"pntsppc32.dll", "SysWOW64/pntsppc.dll"},
         };
         for (String[] one : ours) {
             String name = one[0];
@@ -223,6 +224,7 @@ final class Kernel {
         pb.environment().put("POCKETNT_DPI", String.valueOf(dpi));
         pb.environment().put("POCKETNT_LOG_LIMIT", "2000000");
         pb.environment().put("POCKETNT_SERVICES", Services.setting(ctx));
+        if (Services.localSpp(ctx)) pb.environment().put("POCKETNT_LOCAL_SPP", "1");
         pb.environment().put("POCKETNT_LOGTIME", "1");
         if (Gpu.unfit()) pb.environment().put("POCKETNT_GPU", "0");
         if (Gpu.old()) pb.environment().put("POCKETNT_GPU_OLD", "1");
