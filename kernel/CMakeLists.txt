@@ -35,18 +35,34 @@ target_compile_options(pntvk_bridge PRIVATE -Wall -Wextra -Wno-unused-parameter 
 # The process with the phone's Vulkan driver: an ordinary Android program, for Android 13 (Vulkan
 # 1.3) and later. On older versions it does not start, and there is only the software adapter.
 if(ANDROID)
+  set(PNT_ADRENOTOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../driver/third_party/libadrenotools")
+  set(PNT_HAVE_ADRENOTOOLS OFF)
+  if(EXISTS "${PNT_ADRENOTOOLS_DIR}/CMakeLists.txt")
+    add_subdirectory("${PNT_ADRENOTOOLS_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/adrenotools")
+    set(PNT_HAVE_ADRENOTOOLS ON)
+  endif()
   file(GLOB PNTGPU_SOURCES CONFIGURE_DEPENDS ../driver/gpu/*.cpp)
-  add_executable(pntgpu ${PNTGPU_SOURCES})
+  add_executable(pntgpu ${PNTGPU_SOURCES} ../driver/common/vk_loader.cpp)
+  target_compile_definitions(pntgpu PRIVATE VK_NO_PROTOTYPES)
   target_compile_options(pntgpu PRIVATE --target=aarch64-linux-android33
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
   target_link_options(pntgpu PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
-  target_link_libraries(pntgpu PRIVATE vulkan nativewindow)
+  target_link_libraries(pntgpu PRIVATE nativewindow dl log)
+  if(PNT_HAVE_ADRENOTOOLS)
+    target_compile_definitions(pntgpu PRIVATE POCKETNT_HAVE_ADRENOTOOLS)
+    target_link_libraries(pntgpu PRIVATE adrenotools)
+  endif()
   # The standalone Vulkan ICD daemon for Windows Vulkan programs (driver/vulkan).
-  add_executable(pntvk ../driver/vulkan/main.cpp ../driver/vulkan/triangle.cpp)
+  add_executable(pntvk ../driver/vulkan/main.cpp ../driver/vulkan/triangle.cpp ../driver/common/vk_loader.cpp)
+  target_compile_definitions(pntvk PRIVATE VK_NO_PROTOTYPES)
   target_compile_options(pntvk PRIVATE --target=aarch64-linux-android33
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
   target_link_options(pntvk PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
-  target_link_libraries(pntvk PRIVATE pntvk_bridge vulkan)
+  target_link_libraries(pntvk PRIVATE pntvk_bridge dl log)
+  if(PNT_HAVE_ADRENOTOOLS)
+    target_compile_definitions(pntvk PRIVATE POCKETNT_HAVE_ADRENOTOOLS)
+    target_link_libraries(pntvk PRIVATE adrenotools)
+  endif()
   # The standalone OpenGL ES 3.x daemon (probe + triangle self-test) for future OpenGL 3+ support.
   add_executable(pntgl ../driver/gl/main.cpp ../driver/gl/glsl_es.cpp)
   target_compile_options(pntgl PRIVATE --target=aarch64-linux-android29

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "../common/vk_protocol.hpp"
+#include "../common/vk_loader.hpp"
 #include "daemon_loop.hpp"
 #include "handle_table.hpp"
 #include "ring.hpp"
@@ -155,6 +156,14 @@ struct VulkanDaemon final : ControlHandler, Backend {
     u32 next_mem_id = 1;
 
     bool init(bool probe) {
+        if (!vkload::open_driver()) {
+            if (probe) std::printf("no: %s\n", vkload::last_error());
+            return false;
+        }
+        if (!vkload::load_global()) {
+            if (probe) std::printf("no: %s\n", vkload::last_error());
+            return false;
+        }
         if (vkEnumerateInstanceVersion) {
             if (vkEnumerateInstanceVersion(&api_version) != VK_SUCCESS) api_version = VK_API_VERSION_1_0;
         }
@@ -178,6 +187,10 @@ struct VulkanDaemon final : ControlHandler, Backend {
         ci.pApplicationInfo = &app;
         if (vkCreateInstance(&ci, nullptr, &instance) != VK_SUCCESS) {
             if (probe) std::puts("no: vkCreateInstance failed");
+            return false;
+        }
+        if (!vkload::load_instance(instance)) {
+            if (probe) std::printf("no: %s\n", vkload::last_error());
             return false;
         }
 
@@ -213,10 +226,10 @@ struct VulkanDaemon final : ControlHandler, Backend {
         if (probe) {
             auto first = physicals.get(physical_handles[0]);
             const u32 v = first ? first->props.apiVersion : api_version;
-            std::printf("gpu %s\nvulkan %u.%u.%u\ndevices %zu\nok\n",
+            std::printf("gpu %s\nvulkan %u.%u.%u\nvk_driver %s\ndevices %zu\nok\n",
                         first ? first->props.deviceName : "unknown",
                         VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v),
-                        physical_handles.size());
+                        vkload::driver_label(), physical_handles.size());
         }
         return !physical_handles.empty();
     }
@@ -353,6 +366,10 @@ struct VulkanDaemon final : ControlHandler, Backend {
             dci.pQueueCreateInfos = &qci;
             VkDevice dev = VK_NULL_HANDLE;
             if (vkCreateDevice(pd->device, &dci, nullptr, &dev) != VK_SUCCESS || dev == VK_NULL_HANDLE) return -1;
+            if (!vkload::load_device(dev)) {
+                if (vkDestroyDevice) vkDestroyDevice(dev, nullptr);
+                return -1;
+            }
             auto st = std::make_shared<LogicalDeviceState>();
             st->device = dev;
             st->queue_family = qfam;

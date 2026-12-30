@@ -144,9 +144,11 @@ final class Kernel {
             {"pntsxs.dll", "System32/pntsxs.dll"}, {"pntsxs64.dll", "System32/pntsxs64.dll"},
             {"pntui.dll", "System32/pntui.dll"}, {"pntui64.dll", "System32/pntui64.dll"},
             {"pntgl.dll", "System32/pntgl.dll"}, {"pntgl64.dll", "System32/pntgl64.dll"},
+            {"pntvk.dll", "System32/pntvk.dll"}, {"pntvk64.dll", "System32/pntvk64.dll"},
             // Where 32-bit programs look for the same names.
             {"pntshell.exe", "SysWOW64/pntshell.exe"}, {"pntd3d32.dll", "SysWOW64/pntd3d.dll"}, {"pntaudio32.dll", "SysWOW64/pntaudio.dll"},
             {"pntsxs32.dll", "SysWOW64/pntsxs.dll"}, {"pntui32.dll", "SysWOW64/pntui.dll"}, {"pntgl32.dll", "SysWOW64/pntgl.dll"},
+            {"pntvk32.dll", "SysWOW64/pntvk.dll"},
         };
         for (String[] one : ours) {
             String name = one[0];
@@ -161,6 +163,26 @@ final class Kernel {
             } catch (IOException e) {
                 Log.i(TAG, "not updated: " + e);  // the APK may have been built without them
             }
+        }
+        writeVulkanIcdManifest("System32", "C:\\\\Windows\\\\System32\\\\pntvk.dll");
+        writeVulkanIcdManifest("SysWOW64", "C:\\\\Windows\\\\SysWOW64\\\\pntvk.dll");
+    }
+
+    private void writeVulkanIcdManifest(String subDir, String winPath) {
+        File dir = new File(root(), "Windows/" + subDir);
+        File dll = new File(dir, "pntvk.dll");
+        if (!dll.isFile()) return;
+        File json = new File(dir, "pntvk_icd.json");
+        String body = "{\n  \"file_format_version\": \"1.0.0\",\n  \"ICD\": {\n    \"library_path\": \""
+                + winPath + "\",\n    \"api_version\": \"1.1.0\"\n  }\n}\n";
+        try {
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            if (json.isFile() && Arrays.equals(bytes, Files.readAllBytes(json.toPath()))) return;
+            File part = new File(json.getPath() + ".new");
+            Files.write(part.toPath(), bytes);
+            if (!part.renameTo(json)) Log.i(TAG, "not updated: " + json);
+        } catch (IOException e) {
+            Log.i(TAG, "not updated: " + e);
         }
     }
 
@@ -227,6 +249,15 @@ final class Kernel {
         pb.environment().put("POCKETNT_LOG_LIMIT", "2000000");
         pb.environment().put("POCKETNT_SERVICES", Services.setting(ctx));
         pb.environment().put("POCKETNT_LOGTIME", "1");
+        pb.environment().put("POCKETNT_GPU_HOOK_DIR", ctx.getApplicationInfo().nativeLibraryDir);
+        pb.environment().put("POCKETNT_GPU_TMP_DIR", ctx.getCacheDir().getAbsolutePath());
+        VulkanDriver.Entry vkDriver = VulkanDriver.selected(ctx);
+        if (vkDriver != null) {
+            pb.environment().put("POCKETNT_VK_DRIVER", vkDriver.soFile.getAbsolutePath());
+            pb.environment().put("POCKETNT_GPU_CACHE",
+                    new File(ctx.getFilesDir(), "rootfs.pipelines" + VulkanDriver.pipelineCacheSuffix(ctx)).getAbsolutePath());
+            note("vulkan driver: " + vkDriver.displayName());
+        }
         if (Gpu.unfit()) pb.environment().put("POCKETNT_GPU", "0");
         if (Gpu.old()) pb.environment().put("POCKETNT_GPU_OLD", "1");
         if ((ctx.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) {  // files/environment: NAME=value lines, for tests

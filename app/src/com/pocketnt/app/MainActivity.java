@@ -25,6 +25,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.text.Editable;
@@ -202,6 +203,8 @@ public final class MainActivity extends PanelActivity {
         super.onActivityResult(request, result, data);
         if (request == Setup.PICK && result == RESULT_OK && data != null && data.getData() != null && setup != null)
             setup.picked(data.getData());
+        if (request == VulkanDriver.PICK_DRIVER_REQUEST)
+            VulkanDriver.handlePickResult(this, result, data, null);
     }
 
     // ---- The desktop ----
@@ -473,6 +476,10 @@ public final class MainActivity extends PanelActivity {
 
     private void launch(String program, Runnable then) {
         Gpu.ask(this, () -> {
+            String fallback = VulkanDriver.consumeFallbackNote(this);
+            if (!fallback.isEmpty() && !isDestroyed()) {
+                Toast.makeText(this, getString(R.string.vk_driver_fallback, fallback), Toast.LENGTH_LONG).show();
+            }
             if (isDestroyed() || panel == null || !start(program)) return;
             if (then != null) then.run();
         });
@@ -991,6 +998,19 @@ public final class MainActivity extends PanelActivity {
         gpu.setText(Gpu.unfit() ? getString(R.string.display_no_gpu) : getString(R.string.display_gpu, Gpu.name()));
         gpu.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         root.addView(gpu, blp);
+
+        Button vkDriverBtn = new Button(dlgCtx);
+        vkDriverBtn.setAllCaps(false);
+        vkDriverBtn.setText(getString(R.string.vk_driver_button, VulkanDriver.selectedLabel(this)));
+        vkDriverBtn.setOnClickListener(v -> VulkanDriver.show(MainActivity.this,
+                () -> vkDriverBtn.setText(getString(R.string.vk_driver_button, VulkanDriver.selectedLabel(MainActivity.this)))));
+        root.addView(vkDriverBtn, nlp);
+
+        TextView vkDriverNote = new TextView(dlgCtx);
+        vkDriverNote.setText(R.string.vk_driver_note);
+        vkDriverNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        vkDriverNote.setAlpha(0.75f);
+        root.addView(vkDriverNote, nlp);
 
         refresh.run();
 

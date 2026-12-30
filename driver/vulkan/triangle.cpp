@@ -1,5 +1,6 @@
 #include "triangle.hpp"
 
+#include "../common/vk_loader.hpp"
 #include "../gpu/spirv.hpp"
 
 #include <cstdio>
@@ -138,6 +139,11 @@ bool run_triangle_test(VkPhysicalDevice phys, TriangleTestPayload* out) {
     if (r != VK_SUCCESS) {
         if (out) out->vk_result = static_cast<i32>(r);
         return fail("vkCreateDevice", r);
+    }
+    if (!vkload::load_device(dev)) {
+        vkDestroyDevice(dev, nullptr);
+        if (out) out->vk_result = static_cast<i32>(VK_ERROR_INITIALIZATION_FAILED);
+        return fail("vkload::load_device");
     }
 
     VkQueue queue = VK_NULL_HANDLE;

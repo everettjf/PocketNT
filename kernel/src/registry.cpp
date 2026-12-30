@@ -1842,6 +1842,19 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
             fclose(f);
         }
     }
+    // Optional Vulkan ICD registration: keep opt-in until Win32 surface/swapchain presentation is complete
+    // so programs that prefer Vulkan over D3D11 do not fail initialization prematurely.
+    if (const char* vk_icd = getenv("POCKETNT_ENABLE_VK_ICD"); vk_icd && *vk_icd == '1') {
+        for (const bool narrow : {false, true}) {
+            const std::string host_json = root + (narrow ? "/Windows/SysWOW64/pntvk_icd.json" : "/Windows/System32/pntvk_icd.json");
+            const std::string host_dll = root + (narrow ? "/Windows/SysWOW64/pntvk.dll" : "/Windows/System32/pntvk.dll");
+            if (access(host_json.c_str(), R_OK) != 0 || access(host_dll.c_str(), R_OK) != 0) continue;
+            RegNode* drivers = &ensure(machine, u"SOFTWARE", false);
+            if (narrow) drivers = &ensure(*drivers, u"WOW6432Node", false);
+            for (const char16_t* k : {u"Khronos", u"Vulkan", u"Drivers"}) drivers = &ensure(*drivers, k, false);
+            set_dword(*drivers, narrow ? u"C:\\Windows\\SysWOW64\\pntvk_icd.json" : u"C:\\Windows\\System32\\pntvk_icd.json", 0);
+        }
+    }
 
     // What the Notepad app of the Store would have registered: "Text Document" in the menu New, and the
     // name of the type.

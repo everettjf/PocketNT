@@ -47,9 +47,13 @@ sed -E "s/com\.pocketnt\.app\.(files|documents)\"/$ID.\1\"/" "$ROOT/app/AndroidM
 
 cp "$KERNEL" "$OUT/apk/lib/arm64-v8a/libpocketnt.so"
 cp "$ROOT/build/android/pntgpu" "$OUT/apk/lib/arm64-v8a/libpntgpu.so"
+[[ -f "$ROOT/build/android/pntvk" ]] && cp "$ROOT/build/android/pntvk" "$OUT/apk/lib/arm64-v8a/libpntvk.so"
+for h in libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_hook.so; do
+  [[ -f "$ROOT/build/android/adrenotools/src/hook/$h" ]] && cp "$ROOT/build/android/adrenotools/src/hook/$h" "$OUT/apk/lib/arm64-v8a/$h"
+done
 cp "$ROOT/build/android/pntsound" "$OUT/apk/lib/arm64-v8a/libpntsound.so"
 cp "$ROOT/build/android/pntsetup" "$OUT/apk/lib/arm64-v8a/libpntsetup.so"
-for f in pntshell.exe pnt{d3d,audio,sxs,ui,gl}{,64,32}.dll; do
+for f in pntshell.exe pnt{d3d,audio,vk,sxs,ui,gl}{,64,32}.dll; do
   [[ -f "$ROOT/build/guest/$f" ]] && cp "$ROOT/build/guest/$f" "$OUT/apk/assets/"
 done
 # Without what only a debugger needs; the files in build/android keep it.

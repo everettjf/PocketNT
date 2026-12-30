@@ -50,11 +50,25 @@ final class Gpu {
         waiting.add(then);
         Context app = ctx.getApplicationContext();
         new Thread(() -> {
-            String said = pretend != null ? pretend : probe(app);
-            Log.i(Kernel.TAG, "gpu: " + said.replace('\n', ' '));
+            String said;
+            if (pretend != null) {
+                said = pretend;
+            } else {
+                VulkanDriver.Entry custom = VulkanDriver.selected(app);
+                said = probe(app, custom == null ? "" : custom.soFile.getAbsolutePath());
+                if (custom != null && !said.endsWith("\nok")) {
+                    Log.w(Kernel.TAG, "custom vulkan driver failed probe (" + custom.displayName() + "): " + said.replace('\n', ' '));
+                    VulkanDriver.recordFallback(app, custom.displayName());
+                    VulkanDriver.select(app, "");
+                    String sysSaid = probe(app, "");
+                    said = "custom_failed " + custom.displayName() + "\n" + sysSaid;
+                }
+            }
+            final String result = said;
+            Log.i(Kernel.TAG, "gpu: " + result.replace('\n', ' '));
             new Handler(Looper.getMainLooper()).post(() -> {
-                text = said;
-                if (pretend == null && fits()) prefs.edit().putString("gpu asked", version(app)).putString("gpu", said).apply();
+                text = result;
+                if (pretend == null && fits()) prefs.edit().putString("gpu asked", version(app)).putString("gpu", result).apply();
                 List<Runnable> all = waiting;
                 waiting = null;
                 for (Runnable r : all) r.run();
@@ -62,9 +76,15 @@ final class Gpu {
         }, "pocketnt-gpu").start();
     }
 
+    /** Clears cached probe results so the next ask() re-probes with the newly selected driver. */
+    static void resetCache(Context ctx) {
+        text = null;
+        ctx.getSharedPreferences("app", Context.MODE_PRIVATE).edit().remove("gpu asked").remove("gpu").apply();
+    }
+
     /** What an answer is good for. */
     private static String version(Context ctx) {
-        return Updates.version(ctx) + " " + Build.FINGERPRINT;
+        return Updates.version(ctx) + " " + Build.FINGERPRINT + " " + VulkanDriver.selectedFingerprint(ctx);
     }
 
     static boolean fits() {
@@ -108,12 +128,20 @@ final class Gpu {
         return "?";
     }
 
-    private static String probe(Context ctx) {
+    private static String probe(Context ctx, String customDriverPath) {
         StringBuilder said = new StringBuilder();
         Process p;
         try {
-            p = new ProcessBuilder(new File(ctx.getApplicationInfo().nativeLibraryDir, "libpntgpu.so").getAbsolutePath(), "--probe")
-                    .redirectErrorStream(true).start();
+            ProcessBuilder pb = new ProcessBuilder(
+                    new File(ctx.getApplicationInfo().nativeLibraryDir, "libpntgpu.so").getAbsolutePath(), "--probe")
+                    .redirectErrorStream(true);
+            pb.environment().put("POCKETNT_GPU_HOOK_DIR", ctx.getApplicationInfo().nativeLibraryDir);
+            pb.environment().put("POCKETNT_GPU_TMP_DIR", ctx.getCacheDir().getAbsolutePath());
+            if (customDriverPath != null && !customDriverPath.isEmpty()) {
+                pb.environment().put("POCKETNT_VK_DRIVER", customDriverPath);
+                pb.environment().put("POCKETNT_GPU_DRIVER_REQUIRED", "1");
+            }
+            p = pb.start();
         } catch (IOException e) {
             return "no " + e.getMessage();
         }

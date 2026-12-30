@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vk_driver_title">Vulkan 驱动</string>
+    <string name="vk_driver_button">Vulkan 驱动：%1$s</string>
+    <string name="vk_driver_system">系统驱动</string>
+    <string name="vk_driver_import">导入驱动（.zip 或 .so）</string>
+    <string name="vk_driver_remove">删除已导入驱动</string>
+    <string name="vk_driver_removed">已删除 %1$s</string>
+    <string name="vk_driver_imported">已导入 %1$s。重启 Windows 后生效。</string>
+    <string name="vk_driver_import_failed">无法导入驱动：%1$s</string>
+    <string name="vk_driver_selected">已选择 %1$s。重启 Windows 后生效。</string>
+    <string name="vk_driver_fallback">自定义驱动 %1$s 检测失败，已回退至系统驱动。</string>
+    <string name="vk_driver_note">Adreno GPU 可加载 Mesa Turnip（AdrenoTools .zip 或 arm64 .so）。更改在重启 Windows 后生效。</string>
+</resources>

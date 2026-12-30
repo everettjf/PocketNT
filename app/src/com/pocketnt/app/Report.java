@@ -236,7 +236,8 @@ final class Report {
         String setup = prefs.getString("setup story", "");
         if (!setup.isEmpty() && !setup.equals("done")) line(b, "Setup", setup);
         line(b, "Session", kernel.story());
-        b.append("\nGraphics\n").append(Gpu.text()).append('\n');
+        b.append("\nGraphics\n").append("driver   ").append(VulkanDriver.selectedLabel(a)).append('\n')
+                .append(Gpu.text()).append('\n');
         String ends = ends(a);
         if (!ends.isEmpty()) b.append("\nThe app ended before\n").append(ends);
         String log = log(kernel.log());

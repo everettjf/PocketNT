@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "../common/protocol.hpp"
+#include "../common/vk_loader.hpp"
 #include "bptc.hpp"
 #include "dxbc.hpp"
 #include "formats.hpp"
@@ -155,6 +156,12 @@ bool lacks(const char* what) {
     return all && ("," + std::string(all) + ",").find("," + std::string(what) + ",") != std::string::npos;
 }
 
+bool env_bool_override(const char* name, bool fallback) {
+    const char* v = getenv(name);
+    if (!v || !*v) return fallback;
+    return strcmp(v, "0") != 0 && strcmp(v, "false") != 0 && strcmp(v, "no") != 0;
+}
+
 // The memory type that has what is asked for, or ~0u. Pass 1 takes what it can get: a phone's GPU is free
 // to have no memory of some kinds for some uses. Adreno offers a buffer only memory visible to the
 // processor and coherent, none of it cached.
@@ -171,6 +178,8 @@ u32 find_memory(u32 bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoi
 // VK_IMAGE_LAYOUT_GENERAL: parts of Edge's pages were patterns, in units of the compression (r38 on a Mali-G57, #148).
 bool g_uncompressed = false, g_compression_control = false;
 bool g_list_formats = false;  // images say which formats their views may have
+bool g_work_on_inputs = false;
+bool g_force_sync_cache = false;
 // Samsung Xclipse (Exynos RDNA) exposes no host-visible memory for buffers carrying
 // VkExternalMemoryBufferCreateInfo, so try Plain first and persist VkPipelineCache.
 bool g_xclipse = false;
@@ -182,24 +191,38 @@ u32 memory_type(u32 bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoi
 }
 
 void init_device() {
+    if (!vkload::open_driver()) die(vkload::last_error());
+    if (!vkload::load_global()) die(vkload::last_error());
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ic.pApplicationInfo = &app;
     VK(vkCreateInstance(&ic, nullptr, &g_instance));
+    if (!vkload::load_instance(g_instance)) die(vkload::last_error());
     u32 n = 1;
     vkEnumeratePhysicalDevices(g_instance, &n, &g_physical);
     if (!n) die("no Vulkan device");
     vkGetPhysicalDeviceProperties(g_physical, &g_props);
+    const auto v = g_props.apiVersion;
+    const bool qcom = g_props.vendorID == 0x5143;
     if (g_probe) {
-        auto v = g_props.apiVersion;
-        printf("gpu %s\nvulkan %u.%u.%u\ndriver %x\n", g_props.deviceName, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v),
-               VK_API_VERSION_PATCH(v), g_props.driverVersion);
+        printf("gpu %s\nvulkan %u.%u.%u\ndriver %x\nvk_driver %s\nvendor %04x\ndevice %04x\n",
+               g_props.deviceName, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v),
+               VK_API_VERSION_PATCH(v), g_props.driverVersion, vkload::driver_label(),
+               g_props.vendorID, g_props.deviceID);
+        if (qcom) {
+            printf("qcom_driver %u.%u.%u\n", g_props.driverVersion >> 22,
+                   (g_props.driverVersion >> 12) & 0x3FFu, g_props.driverVersion & 0xFFFu);
+        }
+        printf("limits align=%llu texels=%u vtx=%u\n",
+               static_cast<unsigned long long>(g_props.limits.minTexelBufferOffsetAlignment),
+               g_props.limits.maxTexelBufferElements, g_props.limits.maxVertexInputBindings);
         fflush(stdout);  // it may crash after this
     } else if (g_verbose) {
-        auto v = g_props.apiVersion;
-        log("[gpu] %s, Vulkan %u.%u.%u, driver %x", g_props.deviceName, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v),
-            VK_API_VERSION_PATCH(v), g_props.driverVersion);
+        log("[gpu] %s, Vulkan %u.%u.%u, driver %x (%s), vendor %04x device %04x",
+            g_props.deviceName, VK_API_VERSION_MAJOR(v), VK_API_VERSION_MINOR(v),
+            VK_API_VERSION_PATCH(v), g_props.driverVersion, vkload::driver_label(),
+            g_props.vendorID, g_props.deviceID);
     }
     if (lacks("texels")) g_props.limits.maxTexelBufferElements = 65536;
     g_view_bits = std::min<u32>(27, u32(std::bit_width(g_props.limits.maxTexelBufferElements)) - 1);
@@ -287,15 +310,39 @@ void init_device() {
     if (!v13.dynamicRendering) g_old = true;
     if (!new_api && !reset.hostQueryReset) die("queries cannot be reset");
     if ((new_api ? !v13.shaderDemoteToHelperInvocation : !demote.shaderDemoteToHelperInvocation) || lacks("demote")) dxbc::kill_pixels();
+    const bool tell = g_probe || g_verbose;  // not into the output of every program
     // Qualcomm's own driver 512.615, and no other: many phones have a 512, and only this one was tried. The first number has 10 bits, more
-    // than VK_API_VERSION_MAJOR takes.
-    if (g_props.vendorID == 0x5143 && g_props.driverVersion >> 12 == (512u << 10 | 615)) {
+    // than VK_API_VERSION_MAJOR takes. Runtime overrides allow testing newer Adreno 8xx drivers without rebuilding.
+    const bool qcom_512_615 = g_props.vendorID == 0x5143 && g_props.driverVersion >> 12 == (512u << 10 | 615);
+    g_work_on_inputs = env_bool_override("POCKETNT_GPU_WORK_ON_INPUTS", qcom_512_615);
+    if (g_work_on_inputs) {
         // A pixel shader that reads a texture, passes another input on and calculates nothing gets that input wrong for some pixels
         // (Direct2D's bitmaps with PRIMITIVE_BLEND_COPY: holes in PowerPoint's small slides). The scene `passed on` shows it.
         dxbc::work_on_inputs();
+    }
+    const bool want_list_formats = env_bool_override("POCKETNT_GPU_LIST_FORMATS", qcom_512_615);
+    if (want_list_formats) {
         g_list_formats = want("VK_KHR_image_format_list") || g_props.apiVersion >= VK_API_VERSION_1_2;  // for create_image
     }
-    const bool tell = g_probe || g_verbose;  // not into the output of every program
+    g_force_sync_cache = env_bool_override("POCKETNT_GPU_SYNC_CACHE",
+                                           g_props.vendorID == 0x5143 && g_props.deviceID >> 16 == 0x0601);
+    const bool has_drv_props = g_props.apiVersion >= VK_API_VERSION_1_2 ||
+        std::any_of(have.begin(), have.end(), [](const VkExtensionProperties& e) {
+            return strcmp(e.extensionName, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME) == 0;
+        });
+    if (has_drv_props) {
+        VkPhysicalDeviceDriverProperties dp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 pp2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &dp};
+        if (vkGetPhysicalDeviceProperties2) {
+            vkGetPhysicalDeviceProperties2(g_physical, &pp2);
+            if (g_probe) printf("driver_name %s\ndriver_info %s\n", dp.driverName, dp.driverInfo);
+            else if (g_verbose) log("[gpu] driver %s (%s)", dp.driverName, dp.driverInfo);
+        }
+    }
+    if (tell && (g_work_on_inputs || g_list_formats || g_force_sync_cache)) {
+        log("[gpu] adreno flags: work_on_inputs=%u list_formats=%u sync_cache=%u",
+            g_work_on_inputs ? 1u : 0u, g_list_formats ? 1u : 0u, g_force_sync_cache ? 1u : 0u);
+    }
     if (tell && (g_old || !g_null)) log("[gpu] %s, null descriptors %u", g_old ? "as for Vulkan 1.1" : "dynamic rendering", g_null);
     f.features.robustBufferAccess = VK_FALSE;  // the arenas are the process's own memory
     robust.robustBufferAccess2 = VK_FALSE;
@@ -313,6 +360,7 @@ void init_device() {
     dc.enabledExtensionCount = u32(use.size());
     dc.ppEnabledExtensionNames = use.data();
     VK(vkCreateDevice(g_physical, &dc, nullptr, &g_dev));
+    if (!vkload::load_device(g_dev)) die("vkload::load_device failed");
     vkGetDeviceQueue(g_dev, 0, 0, &g_queue);
     later_vk::load();
     auto proc = [&](auto& p, const char* name) { p = reinterpret_cast<std::remove_reference_t<decltype(p)>>(vkGetDeviceProcAddr(g_dev, name)); };
@@ -620,7 +668,8 @@ int make_arena(const ArenaRequest& q) {
     }
     // On an Adreno 610, the program's mapping and the GPU can see stale data in either direction even though Vulkan
     // reports HOST_COHERENT: seen with the drivers 0x8026705d and 0x80267068 (#382), so no driver of it is trusted.
-    a.sync_cache |= way == Exported && g_props.vendorID == 0x5143 && g_props.deviceID >> 16 == 0x0601;
+    // POCKETNT_GPU_SYNC_CACHE=1 forces this on newer Adreno GPUs for testing; =0 disables it.
+    a.sync_cache |= way == Exported && g_force_sync_cache;
     g_arenas[n + 1] = a;  // number 0 is none
     g_arena_count = n + 1;
     return fd;
@@ -3307,12 +3356,17 @@ static void copy_name(char* to, size_t cap, const char* from) {
 // are used: this runs before any device is made, and never creates resources on the GPU.
 static DeviceInfo query_device_info() {
     DeviceInfo out;
+    if (!vkload::open_driver() || !vkload::load_global()) return out;
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ic{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ic.pApplicationInfo = &app;
     VkInstance instance = VK_NULL_HANDLE;
     if (vkCreateInstance(&ic, nullptr, &instance) != VK_SUCCESS || !instance) return out;
+    if (!vkload::load_instance(instance)) {
+        if (vkDestroyInstance) vkDestroyInstance(instance, nullptr);
+        return out;
+    }
 
     u32 count = 0;
     if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || !count) {

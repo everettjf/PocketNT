@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="vk_driver_title">Vulkan driver</string>
+    <string name="vk_driver_button">Vulkan driver: %1$s</string>
+    <string name="vk_driver_system">System driver</string>
+    <string name="vk_driver_import">Import driver (.zip or .so)</string>
+    <string name="vk_driver_remove">Remove imported driver</string>
+    <string name="vk_driver_removed">Removed %1$s</string>
+    <string name="vk_driver_imported">Imported %1$s. Restart Windows to use it.</string>
+    <string name="vk_driver_import_failed">Could not import driver: %1$s</string>
+    <string name="vk_driver_selected">Selected %1$s. Restart Windows to apply.</string>
+    <string name="vk_driver_fallback">Custom driver %1$s failed check; using System driver instead.</string>
+    <string name="vk_driver_note">Adreno GPUs can load Mesa Turnip (.zip AdrenoTools or bare arm64 .so). Changes apply when Windows restarts.</string>
+</resources>

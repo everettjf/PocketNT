@@ -316,7 +316,16 @@ def main():
 
     if os.path.exists(DRIVER):
         for f in ("pntd3d.dll", "pntd3d64.dll", "pntui.dll", "pntui64.dll", "pntgl.dll", "pntgl64.dll"):  # for ARM64 programs, and for x64 ones
-            shutil.copy2(os.path.join(os.path.dirname(DRIVER), f), sys32)
+            src_dll = os.path.join(os.path.dirname(DRIVER), f)
+            if os.path.exists(src_dll):
+                shutil.copy2(src_dll, sys32)
+        for f in ("pntvk.dll", "pntvk64.dll"):
+            src_dll = os.path.join(os.path.dirname(DRIVER), f)
+            if os.path.exists(src_dll):
+                shutil.copy2(src_dll, sys32)
+        if os.path.exists(os.path.join(sys32, "pntvk.dll")):
+            with open(os.path.join(sys32, "pntvk_icd.json"), "w", encoding="utf-8") as mf:
+                mf.write('{\n  "file_format_version": "1.0.0",\n  "ICD": {\n    "library_path": "C:\\\\Windows\\\\System32\\\\pntvk.dll",\n    "api_version": "1.1.0"\n  }\n}\n')
     elif not a.small:
         print("warning: no %s (scripts/build_driver.sh): Direct3D will be drawn by WARP" % os.path.relpath(DRIVER))
     if os.path.exists(AUDIO):
