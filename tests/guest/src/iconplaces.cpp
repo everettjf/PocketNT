@@ -1,5 +1,5 @@
-// Icons of the desktop are moved, not dragged with the mouse, and the desktop is ended and starts again. They are where they were, and a folder
-// that came meanwhile lies on none of them. Waits for the desktop.
+// Icons of the desktop are moved, not dragged with the mouse. The desktop is refreshed, and then ended and starts again. They are where they were,
+// and a folder that came meanwhile lies on none of them. Waits for the desktop.
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
@@ -125,6 +125,16 @@ int main() {
     InvalidateRect(g_list, nullptr, FALSE);
     Sleep(4000);
 
+    auto in_place = [&] {
+        if (!ours(index, now)) return false;
+        for (int i = 1; i < 5; ++i)
+            if (abs(now[i].x - moved[i].x) > 2 || abs(now[i].y - moved[i].y) > 2) return false;
+        return true;
+    };
+    SendMessageW(GetParent(g_list), WM_COMMAND, 0x7103, 0);  // Refresh, as F5 does
+    Sleep(4000);  // until then a wrong place would have been kept
+    printf("after a refresh: in their places %s\n", yes(wait(10, in_place)));
+
     HANDLE p = shell(PROCESS_TERMINATE | SYNCHRONIZE);
     TerminateProcess(p, 0);
     WaitForSingleObject(p, 5000);
@@ -133,13 +143,7 @@ int main() {
     wait(10, [] { return !IsWindow(g_list); });
     ShellExecuteW(nullptr, nullptr, L"C:\\Windows\\System32\\pntshell.exe", nullptr, nullptr, SW_SHOWNORMAL);
     wait(30, find_list);
-    const bool back = wait(20, [&] {
-        if (!ours(index, now)) return false;
-        for (int i = 1; i < 5; ++i)
-            if (abs(now[i].x - moved[i].x) > 2 || abs(now[i].y - moved[i].y) > 2) return false;
-        return true;
-    });
-    printf("after the desktop started again: in their places %s\n", yes(back));
+    printf("after the desktop started again: in their places %s\n", yes(wait(20, in_place)));
     const bool there = wait(10, [&] { return ours(index, now, 0); });
     Sleep(2000);
     printf("one that came meanwhile: there %s, icons on top of each other %d\n", yes(there), on_top());

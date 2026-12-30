@@ -230,11 +230,18 @@ static void put_back(HWND list) {
 
 static constexpr UINT_PTR kLook = 0x504E55;
 static ULONGLONG g_loaded_by;  // the icons come one after the other, on a busy phone with pauses
+static int g_placed;           // so many were there when they went back to their places
+
+static void load_icons(HWND list) {
+    g_loaded_by = GetTickCount64() + 15000;
+    g_placed = -1;
+    SetTimer(list, kLook, 400, nullptr);
+}
 
 // Some time after the list was painted, once nothing changes any more: icons go back to their places as they come and when the screen gets
 // another size. Later on, where they are is kept, whoever has moved them.
 static void look_at_icons(HWND list) {
-    static int last, done;
+    static int last;
     static std::wstring last_screen, done_screen;
     const int count = static_cast<int>(DefSubclassProc(list, LVM_GETITEMCOUNT, 0, 0));
     const std::wstring screen = places_here();
@@ -242,9 +249,9 @@ static void look_at_icons(HWND list) {
     if (count != last || screen != last_screen) {
         last = count;
         last_screen = screen;
-    } else if (screen != done_screen || (loading && count != done)) {
+    } else if (screen != done_screen || (loading && count != g_placed)) {
         put_back(list);
-        done = count;
+        g_placed = count;
         done_screen = screen;
     } else if (!loading) {
         KillTimer(list, kLook);
@@ -260,6 +267,17 @@ static LRESULT CALLBACK dragging(HWND list, UINT msg, WPARAM wp, LPARAM lp, UINT
         return 0;
     }
     if (msg == WM_PAINT && GetTickCount64() >= g_loaded_by) SetTimer(list, kLook, 1000, nullptr);
+    // The shell also arranges all icons when it loads the desktop again: on Refresh, or when a program says that the folder has changed. They
+    // go back then. When the user sorts them they do not: only for that the shell first arranges the list while it is empty.
+    static bool sorting;
+    if (msg == WM_SETREDRAW && wp) sorting = false;
+    if (msg == WM_STYLECHANGED && static_cast<int>(wp) == GWL_STYLE) {
+        const auto *style = reinterpret_cast<const STYLESTRUCT *>(lp);
+        if (style->styleNew & ~style->styleOld & LVS_AUTOARRANGE) {
+            if (!DefSubclassProc(list, LVM_GETITEMCOUNT, 0, 0)) sorting = true;
+            else if (!sorting) load_icons(list);
+        }
+    }
     // On a tablet the desktop was seen with names alone: the list had lost its pictures. It gets those back that it had.
     if (msg == WM_PAINT) {
         static IUnknown *pictures;
@@ -306,8 +324,7 @@ static void CALLBACK space_icons(HWND progman, UINT, UINT_PTR timer, DWORD) {
     if (!list) return;
     KillTimer(progman, timer);
     SetWindowSubclass(list, dragging, 2, 0);
-    g_loaded_by = GetTickCount64() + 15000;
-    SetTimer(list, kLook, 400, nullptr);
+    load_icons(list);
     if (ui::px(96) == 96) return;
     SetWindowSubclass(list, spacing, 1, 0);
     SendMessageW(list, WM_SETTINGCHANGE, 0, 0);
