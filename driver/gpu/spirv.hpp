@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace spv {
@@ -24,7 +25,7 @@ enum Op : u32 {
     OpImageQueryLod = 105, OpImageQueryLevels = 106, OpImageQuerySamples = 107, OpConvertFToU = 109, OpConvertFToS = 110,
     OpConvertSToF = 111, OpConvertUToF = 112, OpBitcast = 124, OpSNegate = 126, OpFNegate = 127, OpIAdd = 128, OpFAdd = 129, OpISub = 130,
     OpFSub = 131, OpIMul = 132, OpFMul = 133, OpUDiv = 134, OpFDiv = 136, OpUMod = 137, OpVectorTimesScalar = 142, OpDot = 148,
-    OpIAddCarry = 149, OpISubBorrow = 150, OpUMulExtended = 151, OpSMulExtended = 152, OpAny = 154, OpLogicalOr = 166, OpLogicalAnd = 167,
+    OpIAddCarry = 149, OpISubBorrow = 150, OpUMulExtended = 151, OpSMulExtended = 152, OpAny = 154, OpAll = 155, OpLogicalOr = 166, OpLogicalAnd = 167,
     OpLogicalNot = 168, OpSelect = 169, OpIEqual = 170, OpINotEqual = 171, OpUGreaterThan = 172, OpSGreaterThan = 173,
     OpUGreaterThanEqual = 174, OpSGreaterThanEqual = 175, OpULessThan = 176, OpSLessThan = 177, OpULessThanEqual = 178,
     OpSLessThanEqual = 179, OpFOrdEqual = 180, OpFUnordNotEqual = 183, OpFOrdLessThan = 184, OpFOrdGreaterThan = 186,
@@ -64,8 +65,7 @@ public:
     u32 id() { return next_++; }
 
     void cap(u32 c) {
-        if (caps_.count(c)) return;
-        caps_[c] = 1;
+        if (!caps_.try_emplace(c, 1).second) return;
         put(head_, OpCapability, {c});
     }
     void ext(const char* name) { put_text(exts_, OpExtension, {}, name); }
@@ -141,7 +141,8 @@ public:
         put(w, OpSwitch, a);
         code_.insert(code_.begin() + long(at), w.begin(), w.end());
     }
-    void label(u32 l) { put(OpLabel, {l}); }
+    void label(u32 l) { put(OpLabel, {l}); current_label_ = l; }
+    u32 current_label() const { return current_label_; }
     size_t code_size() const { return code_.size(); }
 
     void mode(u32 m, std::initializer_list<u32> a = {}) {
@@ -186,10 +187,10 @@ private:
     u32 unique(Op op, u32 t, const std::vector<u32>& a) {
         std::vector<u32> key{u32(op), t};
         key.insert(key.end(), a.begin(), a.end());
-        auto [it, fresh] = known_.try_emplace(key, 0);
+        auto [it, fresh] = known_.try_emplace(std::move(key), 0);
         if (!fresh) return it->second;
         u32 r = id();
-        known_[key] = r;
+        it->second = r;
         std::vector<u32> w;
         if (t) w.push_back(t);
         w.push_back(r);
@@ -198,7 +199,7 @@ private:
         return r;
     }
 
-    u32 next_ = 2;
+    u32 next_ = 2, current_label_ = 0;
     static constexpr u32 glsl_ = 1;
     std::map<u32, int> caps_;
     std::map<std::vector<u32>, u32> known_;

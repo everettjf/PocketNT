@@ -3,6 +3,7 @@
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <stdio.h>
+#include <string.h>
 #pragma comment(lib, "d3d11")
 #pragma comment(lib, "d3dcompiler_47")
 
@@ -21,13 +22,13 @@ static unsigned pixel(ID3D11DeviceContext* c, ID3D11Resource* from, ID3D11Resour
 }
 
 // Pictures as decoders make them: the brightness of all pixels, then the two colours of every four.
-static void planes(ID3D11Device* d, ID3D11DeviceContext* c, DXGI_FORMAT format, const char* name) {
+static bool planes(ID3D11Device* d, ID3D11DeviceContext* c, DXGI_FORMAT format, const char* name) {
     static const char kPicture[] =
         "Texture2D<float> y; Texture2D<float2> uv;"
         "float4 ps(float4 p : SV_Position) : SV_Target { return float4(y.Load(int3(p.xy, 0)), uv.Load(int3(p.xy / 2, 0)), 1); }";
     const bool deep = format != DXGI_FORMAT_NV12;
     const UINT w = 32, h = 16, bytes = deep ? 2 : 1, row = w * bytes + 24;
-    static unsigned char picture[4096];
+    alignas(2) static unsigned char picture[4096];
     auto put = [&](UINT pitch, unsigned char* to, UINT x, UINT y, unsigned v) {
         if (deep) *(unsigned short*)(to + y * pitch + x * 2) = (unsigned short)(v << 8);
         else to[y * pitch + x] = (unsigned char)v;
@@ -61,14 +62,56 @@ static void planes(ID3D11Device* d, ID3D11DeviceContext* c, DXGI_FORMAT format, 
     t.Usage = D3D11_USAGE_DYNAMIC, t.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     made |= d->CreateTexture2D(&t, 0, &kinds[3]);
     printf("%s: made %08lx\n", name, made);
-    if (made) return;
+    if (made) return false;
     fill(row, picture, 1);
     c->UpdateSubresource(kinds[1], 0, 0, picture, row, 0);
-    D3D11_MAPPED_SUBRESOURCE m;
-    c->Map(kinds[3], 0, D3D11_MAP_WRITE_DISCARD, 0, &m);
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    if (HRESULT r = c->Map(kinds[3], 0, D3D11_MAP_WRITE_DISCARD, 0, &m)) {
+        printf("%s: Map(WRITE_DISCARD) failed %08lx\n", name, r);
+        return false;
+    }
+    if (!m.pData || m.RowPitch < w * bytes) {
+        printf("%s: invalid write mapping, RowPitch %u\n", name, m.RowPitch);
+        c->Unmap(kinds[3], 0);
+        return false;
+    }
     fill(m.RowPitch, (unsigned char*)m.pData, 3);
     c->Unmap(kinds[3], 0);
     c->CopyResource(kinds[2], kinds[0]);
+    // Check the texture itself, independently of shader sampling and BGRA conversion.
+    // Map exposes both planes in subresource 0. Only the active bytes of each row are defined.
+    auto readback = [&](ID3D11Texture2D* from, const char* step, bool printSamples) {
+        c->CopyResource(back, from);
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (HRESULT r = c->Map(back, 0, D3D11_MAP_READ, 0, &mapped)) {
+            printf("%s %s: Map(READ) failed %08lx\n", name, step, r);
+            return false;
+        }
+        const auto* p = static_cast<const unsigned char*>(mapped.pData);
+        const UINT pitch = mapped.RowPitch;
+        if (!p || pitch < w * bytes) {
+            printf("%s %s: invalid mapping, RowPitch %u\n", name, step, pitch);
+            c->Unmap(back, 0);
+            return false;
+        }
+        const auto* uv = p + pitch * h;
+        if (printSamples)
+            printf(", in memory %02x %02x %02x\n", p[pitch * 15 + 30 * bytes + bytes - 1], uv[pitch * 7 + bytes - 1], uv[pitch * 7 + 2 * bytes - 1]);
+        for (UINT y = 0; y < h + h / 2; ++y) {
+            for (UINT x = 0; x < w * bytes; ++x) {
+                const unsigned actual = p[y * pitch + x], expected = picture[y * row + x];
+                if (actual == expected) continue;
+                const UINT sample = x / bytes;
+                printf("%s %s: %c(%u,%u) byte %u expected %02x, got %02x, RowPitch %u\n", name, step,
+                       y < h ? 'Y' : (sample & 1 ? 'V' : 'U'), y < h ? sample : sample / 2, y < h ? y : y - h,
+                       x % bytes, expected, actual, pitch);
+                c->Unmap(back, 0);
+                return false;
+            }
+        }
+        c->Unmap(back, 0);
+        return true;
+    };
     ID3D11RenderTargetView* view;
     d->CreateRenderTargetView(to, 0, &view);
     D3D11_VIEWPORT vp = {0, 0, (float)w, (float)h, 0, 1};
@@ -78,6 +121,7 @@ static void planes(ID3D11Device* d, ID3D11DeviceContext* c, DXGI_FORMAT format, 
     c->VSSetShader(vs, 0, 0);
     c->PSSetShader(ps, 0, 0);
     static const char* const kNames[] = {"from the start", "written later", "a copy", "written by the processor"};
+    static const unsigned kAdds[] = {0, 1, 0, 3};
     for (int i = 0; i < 4; ++i) {
         ID3D11ShaderResourceView* in[2] = {};
         for (int k = 0; k < 2; ++k) {
@@ -88,17 +132,28 @@ static void planes(ID3D11Device* d, ID3D11DeviceContext* c, DXGI_FORMAT format, 
         c->PSSetShaderResources(0, 2, in);
         c->Draw(3, 0);
         printf("  %s: %06x %06x", kNames[i], pixel(c, to, read, 0, 0), pixel(c, to, read, 30, 15));
-        c->CopyResource(back, kinds[i]);
-        if (!c->Map(back, 0, D3D11_MAP_READ, 0, &m)) {
-            auto* p = (unsigned char*)m.pData;
-            printf(", in memory %02x %02x %02x\n", p[m.RowPitch * 15 + 30 * bytes + bytes - 1], p[m.RowPitch * (h + 7) + bytes - 1], p[m.RowPitch * (h + 7) + 2 * bytes - 1]);
-            c->Unmap(back, 0);
-        }
+        fill(row, picture, kAdds[i]);
+        if (!readback(kinds[i], kNames[i], true)) return false;
     }
-    // A part of a picture, from memory the processor has written.
-    D3D11_BOX box = {8, 4, 0, 16, 8, 1};
-    fill(row, picture, 0x10);
-    c->UpdateSubresource(kinds[1], 0, &box, picture, row, 0);
+    // The source is a separate 8x4 picture: four Y rows followed by two interleaved UV rows.
+    // The box offsets apply only to the destination. Give every UV pair distinct values.
+    constexpr D3D11_BOX box = {8, 4, 0, 16, 8, 1};
+    constexpr UINT pw = box.right - box.left, ph = box.bottom - box.top;
+    const UINT patchPitch = pw * bytes;
+    alignas(2) unsigned char patch[pw * (ph + ph / 2) * 2] = {};  // room for 16-bit samples too
+    for (UINT y = 0; y < ph; ++y)
+        for (UINT x = 0; x < pw; ++x) put(patchPitch, patch, x, y, 0x30 + y * pw + x);
+    for (UINT y = 0; y < ph / 2; ++y)
+        for (UINT x = 0; x < pw; ++x) put(patchPitch, patch, x, ph + y, (x & 1 ? 0xd0 : 0x70) + (y * pw + x) / 2);
+    c->UpdateSubresource(kinds[1], 0, &box, patch, patchPitch, 0);
+
+    // Reconstruct the entire expected frame, including unchanged pixels on every side.
+    fill(row, picture, 1);
+    for (UINT y = 0; y < ph; ++y)
+        memcpy(picture + (box.top + y) * row + box.left * bytes, patch + y * patchPitch, patchPitch);
+    for (UINT y = 0; y < ph / 2; ++y)
+        memcpy(picture + (h + box.top / 2 + y) * row + box.left * bytes, patch + (ph + y) * patchPitch, patchPitch);
+    if (!readback(kinds[1], "partial update", false)) return false;
     ID3D11ShaderResourceView* in[2] = {};
     for (int k = 0; k < 2; ++k) {
         D3D11_SHADER_RESOURCE_VIEW_DESC v = {k ? deep ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM : deep ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM, D3D11_SRV_DIMENSION_TEXTURE2D};
@@ -107,7 +162,13 @@ static void planes(ID3D11Device* d, ID3D11DeviceContext* c, DXGI_FORMAT format, 
     }
     c->PSSetShaderResources(0, 2, in);
     c->Draw(3, 0);
-    printf("  a part: brightness %02x, beside it %02x\n", pixel(c, to, read, 8, 4) >> 16, pixel(c, to, read, 7, 4) >> 16);
+    const unsigned inside = pixel(c, to, read, 8, 4), beside = pixel(c, to, read, 7, 4);
+    printf("  a part: brightness %02x, beside it %02x\n", inside >> 16, beside >> 16);
+    if (!deep && (inside != 0x3070d0 || beside != 0x2c63c3)) {
+        printf("%s partial update: shader YUV expected 3070d0 2c63c3, got %06x %06x\n", name, inside, beside);
+        return false;
+    }
+    return true;
 }
 
 int main() {
@@ -182,6 +243,5 @@ int main() {
     c->PSSetConstantBuffers(0, 1, &cb);
     c->Draw(3, 0);
     printf("and from the start again: %06x\n", pixel(c, to, read, 8, 8));
-    planes(d, c, DXGI_FORMAT_NV12, "NV12");
-    return 0;
+    return planes(d, c, DXGI_FORMAT_NV12, "NV12") ? 0 : 1;
 }

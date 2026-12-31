@@ -88,6 +88,9 @@ int spawn_gpu_info(const std::vector<int>& fds);
 bool vulkan_available();
 bool vulkan_offered();  // whether programs are told of it: only with POCKETNT_VULKAN=1, until it does all that it says
 int spawn_vulkan(const std::vector<int>& fds);
+// Starts the Android video decoder with its control socket, transfer memfd and log.
+bool video_available();
+int spawn_video(const std::vector<int>& fds);
 
 // ---- in a child ----
 

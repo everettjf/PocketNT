@@ -1,18 +1,22 @@
 #include "spawn.hpp"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <mutex>
 #include <thread>
 
 #include "console.hpp"
+#include "linux.hpp"
 #include "log.hpp"
 #include "oldlinux.hpp"
 #include "vm.hpp"
@@ -185,7 +189,7 @@ bool decode_spec(const std::string& data, BootSpec& s) {
 
 constexpr int kMaxFds = 160;  // fewer than win32k::kSessionFd
 
-bool send_fds(int sock, const void* data, size_t len, const std::vector<int>& fds) {
+static bool send_fds_flags(int sock, const void* data, size_t len, const std::vector<int>& fds, int flags) {
     msghdr m{};
     iovec io{const_cast<void*>(data), len};
     m.msg_iov = &io;
@@ -201,9 +205,13 @@ bool send_fds(int sock, const void* data, size_t len, const std::vector<int>& fd
         std::memcpy(CMSG_DATA(c), fds.data(), sizeof(int) * fds.size());
     }
     ssize_t n;
-    do n = sendmsg(sock, &m, MSG_NOSIGNAL);
+    do n = sendmsg(sock, &m, MSG_NOSIGNAL | flags);
     while (n < 0 && errno == EINTR);
     return n == static_cast<ssize_t>(len);
+}
+
+bool send_fds(int sock, const void* data, size_t len, const std::vector<int>& fds) {
+    return send_fds_flags(sock, data, len, fds, 0);
 }
 
 ssize_t recv_fds(int sock, void* data, size_t len, std::vector<int>& fds) {
@@ -273,14 +281,29 @@ std::string vulkan_program() {
     return {};
 }
 
-// The socket, the ring and the log become descriptors 3, 4 and 2 (kSocketFd and kRingFd of the protocols). The usual three
-// stay what they are for everybody: some phones' Vulkan drivers print to standard output, which must not be the ring.
+std::string video_program() {
+    // The same kernel binary runs on Linux, where there is no Android MediaCodec service.
+    if (on_linux() || g_self.empty()) return {};
+    const std::string dir = g_self.substr(0, g_self.rfind('/') + 1);
+    for (const char* name : {"pntvideo", "libpntvideo.so"}) {
+        const std::string path = dir + name;
+        struct stat sb;
+        if (stat(path.c_str(), &sb) == 0 && S_ISREG(sb.st_mode) && access(path.c_str(), X_OK) == 0) return path;
+    }
+    return {};
+}
+
+// Socket and shared memory become descriptors 3 and 4. Drivers may print to stdout, so both 1 and 2 go to the log.
 [[noreturn]] void exec_daemon(std::vector<int>& fds, const std::string& path, const char* argv0) {
-    if (fds.size() != 3) _exit(127);
-    for (int& fd : fds) fd = fcntl(fd, F_DUPFD_CLOEXEC, 200);
+    if (fds.size() != 3 || path.empty()) _exit(127);
+    for (int& fd : fds) {
+        fd = fcntl(fd, F_DUPFD_CLOEXEC, 200);
+        if (fd < 0) _exit(127);
+    }
     int null = fcntl(::open("/dev/null", O_RDWR | O_CLOEXEC), F_DUPFD_CLOEXEC, 200);
     const int as[] = {null, fds[2], fds[2], fds[0], fds[1]};
-    for (int k = 0; k < 5; ++k) dup2(as[k], k);
+    for (int k = 0; k < 5; ++k)
+        if (dup2(as[k], k) < 0) _exit(127);
     close_from(5);
     sigset_t none;
     sigemptyset(&none);
@@ -312,7 +335,7 @@ std::string vulkan_program() {
 
 // What comes with a request, before the child's own descriptors.
 struct Request {
-    enum : u32 { Child, Gpu, Vulkan, GpuInfo } what = Child;
+    enum : u32 { Child, Gpu, Vulkan, GpuInfo, Video } what = Child;
     u32 alive = 0;   // the session's liveness descriptor comes too
     int32_t sid = 0;  // the session (of the host) the one who asks is in
 };
@@ -344,6 +367,7 @@ struct Request {
             if (r.what == Request::Gpu) exec_gpu(own);
             if (r.what == Request::GpuInfo) exec_gpu_info(own);
             if (r.what == Request::Vulkan) exec_vulkan(own);
+            if (r.what == Request::Video) exec_daemon(own, video_program(), "pntvideo");
             // Above what is moved around next.
             int ask = fcntl(fds[1], F_DUPFD, 300), alive = r.alive ? fcntl(fds[2], F_DUPFD, 300) : -1;
             for (int& fd : own) fd = fcntl(fd, F_DUPFD_CLOEXEC, 300);
@@ -437,17 +461,34 @@ static int request(decltype(Request::what) what, const std::vector<int>& fds) {
     r.alive = fcntl(win32k::kLivenessFd, F_GETFD) >= 0;
     r.sid = getsid(0);
     std::string data(reinterpret_cast<char*>(&r), sizeof r);
-    for (auto& a : g_child_args) data.append(a.c_str(), a.size() + 1);
+    if (what != Request::Video)
+        for (auto& a : g_child_args) data.append(a.c_str(), a.size() + 1);
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) return -1;
     std::vector<int> all{sv[1], win32k::kZygoteFd};
     if (r.alive) all.push_back(win32k::kLivenessFd);
     all.insert(all.end(), fds.begin(), fds.end());
-    const bool sent = send_fds(win32k::kZygoteFd, data.data(), data.size(), all);
+    // The video transport holds its request lock through startup. Bound the wait without
+    // changing blocking mode or timeouts on the zygote socket shared by the whole session.
+    const bool video = what == Request::Video;
+    const bool sent = send_fds_flags(win32k::kZygoteFd, data.data(), data.size(), all, video ? MSG_DONTWAIT : 0);
     ::close(sv[1]);
     int32_t pid = -1;
     ssize_t n = 0;
-    if (sent) {
+    if (sent && video) {
+        using namespace std::chrono;
+        const auto until = steady_clock::now() + seconds(5);
+        pollfd p{sv[0], POLLIN, 0};
+        for (;;) {
+            const auto ms = std::chrono::ceil<milliseconds>(until - steady_clock::now()).count();
+            if (ms <= 0) break;
+            int ready = poll(&p, 1, static_cast<int>(ms));
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready <= 0 || !(p.revents & POLLIN)) break;
+            n = recv(sv[0], &pid, sizeof(pid), MSG_DONTWAIT | MSG_TRUNC);
+            if (n >= 0 || errno != EINTR) break;
+        }
+    } else if (sent) {
         do n = recv(sv[0], &pid, sizeof(pid), 0);
         while (n < 0 && errno == EINTR);
     }
@@ -463,6 +504,8 @@ bool vulkan_offered() {
     return v && *v == '1' && vulkan_available();
 }
 int spawn_vulkan(const std::vector<int>& fds) { return request(Request::Vulkan, fds); }
+bool video_available() { return !video_program().empty(); }
+int spawn_video(const std::vector<int>& fds) { return request(Request::Video, fds); }
 
 // ---- in a child ----
 

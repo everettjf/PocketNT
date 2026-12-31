@@ -40,12 +40,14 @@ ObjectWakeup::ObjectWakeup(std::atomic<u32>* s, const std::vector<std::shared_pt
     std::lock_guard lk(wait_mutex());
     g_wakeups.push_back(this);
     count_waits(objects, 1);
+    if (alert) ++alert->message_alerts;
 }
 
 ObjectWakeup::~ObjectWakeup() {
     std::lock_guard lk(wait_mutex());
     std::erase(g_wakeups, this);
     count_waits(objects, ~0u);
+    if (alert) --alert->message_alerts;
 }
 
 std::condition_variable& async_cv() {
@@ -103,7 +105,7 @@ void wake_waiters() {
 
 void wake_shared() {
     for (Waiter* w = g_waiters; w; w = w->next) {
-        if (w->woken || (!w->objects && (w->port || w->alert))) continue;  // packets and alerts come from here
+        if (w->woken || (!w->objects && w->port)) continue;  // packets come from here
         bool shared = !w->objects;
         if (w->objects)
             for (auto& x : *w->objects) shared |= x->shared();
@@ -174,8 +176,9 @@ void wake_port(Object& port) {
 }
 
 void wake_alerted(Thread& t) {
-    for (Waiter* w = g_waiters; w; w = w->next)
-        if (w->alert == &t) wake(*w);
+    t.id_alert.post();
+    if (!t.message_alerts.load()) return;
+    std::lock_guard lk(wait_mutex());
     for (ObjectWakeup* w : g_wakeups)
         if (w->alert == &t) bump_one(*w);
 }

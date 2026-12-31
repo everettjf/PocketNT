@@ -57,6 +57,14 @@ constexpr u32 TickCountMultiplier = 0x004, InterruptTime = 0x008, SystemTime = 0
 
 static u8* g_kusd_rw = nullptr;  // the kernel's writable alias of the shared page
 
+// The bitmap query and IsProcessorFeaturePresent must agree. The older shared
+// page has a byte per feature, with no room for the last bits of the bitmap.
+void processor_feature_bitmap(u64 (&bits)[2]) {
+    bits[0] = bits[1] = 0;
+    for (u32 i = 0; i < 70; ++i)
+        if (g_kusd_rw[kusd::ProcessorFeatures + i]) bits[i / 64] |= 1ull << (i % 64);
+}
+
 constexpr u32 kTickCountMultiplier = 0x0FA00000;
 constexpr u64 kEpochDelta = 116444736000000000ull;  // 1601-01-01 to 1970-01-01 in 100 ns
 
@@ -333,6 +341,8 @@ static bool wow_thread(Thread* th, u64 reserve) {
     put(0xE0C, sb);
     put(0xF70, t);
     *gp<i32>(w + 0xFDC) = -static_cast<i32>(kWowTeb);  // WowTebOffset
+    // The native TEB ends with a private word at +0x1FF8 for FEX's EntryContext.
+    static_assert(kWowTeb == 0x2000);
     *gp<i32>(t + 0x180C) = kWowTeb;
     *gp<u64>(t) = w;
     // WOW64_CPURESERVED {Flags, Machine}, then a CONTEXT of x86 and room for the state of XSAVE.
@@ -901,6 +911,30 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
     } else {
         env = default_environment();
         std::sort(env.begin(), env.end(), [](const std::u16string& a, const std::u16string& b) { return fold(a) < fold(b); });
+    }
+    if (!kX64 && g_wow) {
+        auto variable = [&](const std::u16string& key) {
+            return std::find_if(env.begin(), env.end(), [&](const auto& item) {
+                return item.size() > key.size() && item[key.size()] == u'=' && upcase(item.substr(0, key.size())) == key;
+            });
+        };
+        auto mode = variable(u"POCKETNT_X86_TRANSLATOR");
+        auto choice = mode == env.end() ? u"" : upcase(mode->substr(mode->find(u'=') + 1));
+        // Older images without NX_COMPAT can modify executable memory in the
+        // middle of a translated block. Keep their translations instruction-sized.
+        const bool automatic = choice.empty() || choice == u"AUTO";
+        const bool strict = choice == u"STRICT" || (automatic && !(exe->img.dll_characteristics & 0x100));
+        if (strict || choice == u"FEX") {
+            const auto system = fs_root() + "/Windows/System32/";
+            g_config.fex = access((system + "pntfex.dll").c_str(), R_OK) == 0 &&
+                           access((system + "pntfxlib.dll").c_str(), R_OK) == 0 &&
+                           access((system + "pntwo.dll").c_str(), R_OK) == 0;
+            if (g_config.fex && strict && variable(u"FEX_MAXINST") == env.end()) {
+                const std::u16string value = u"FEX_MAXINST=1";
+                auto at = std::find_if(env.begin(), env.end(), [&](const auto& item) { return fold(item) > fold(value); });
+                env.insert(at, value);
+            }
+        }
     }
     size_t env_chars = 1;
     for (auto& e : env) env_chars += e.size() + 1;

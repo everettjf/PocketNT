@@ -142,13 +142,17 @@ final class Kernel {
         String[][] ours = {
             {"pntshell.exe", "System32/pntshell.exe"}, {"pntd3d.dll", "System32/pntd3d.dll"}, {"pntaudio.dll", "System32/pntaudio.dll"},
             {"pntd3d64.dll", "System32/pntd3d64.dll"}, {"pntaudio64.dll", "System32/pntaudio64.dll"},
+            {"pntvideo.dll", "System32/pntvideo.dll"}, {"pntvideo64.dll", "System32/pntvideo64.dll"},
             {"pntsxs.dll", "System32/pntsxs.dll"}, {"pntsxs64.dll", "System32/pntsxs64.dll"},
             {"pntui.dll", "System32/pntui.dll"}, {"pntui64.dll", "System32/pntui64.dll"},
             {"pntgl.dll", "System32/pntgl.dll"}, {"pntgl64.dll", "System32/pntgl64.dll"},
             {"pntvk.dll", "System32/pntvk.dll"}, {"pntvk64.dll", "System32/pntvk64.dll"},
             {"pntvk.json", "System32/pntvk.json"},
+            {"pntfxlib.dll", "System32/pntfxlib.dll"}, {"pntwo.dll", "System32/pntwo.dll"},
+            {"pntfex.dll", "System32/pntfex.dll"},
             // Where 32-bit programs look for the same names.
             {"pntshell.exe", "SysWOW64/pntshell.exe"}, {"pntd3d32.dll", "SysWOW64/pntd3d.dll"}, {"pntaudio32.dll", "SysWOW64/pntaudio.dll"},
+            {"pntvideo32.dll", "SysWOW64/pntvideo.dll"},
             {"pntsxs32.dll", "SysWOW64/pntsxs.dll"}, {"pntui32.dll", "SysWOW64/pntui.dll"}, {"pntgl32.dll", "SysWOW64/pntgl.dll"},
         };
         for (String[] one : ours) {

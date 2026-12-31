@@ -30,6 +30,23 @@ static NTSTATUS remote_vm(Process& p, RpcOp op, std::initializer_list<u64> args,
     return out.status;
 }
 
+// Fixed-address allocations made by WOW64 for the x86 caller can arrive with
+// ZeroBits == 0. Native translator allocations still need the full address space.
+static bool outside_x86_range(Call& c, u64 base, u64 size) {
+    if (!g_wow || !base || !size) return false;
+    const u64 last = highest_x86_address(process().image);
+    if (base <= last && size - 1 <= last - base) return false;
+    auto& as = AddressSpace::get();
+#ifdef __x86_64__
+    // The return address precedes the argument home space on the native x64 stack.
+    if (!as.readable(c.sp(), sizeof(u64))) return false;
+    auto caller = as.section_at(*gp<u64>(c.sp()));
+#else
+    auto caller = as.section_at(c.x(30));
+#endif
+    return caller && caller->image && upcase(caller->nt_path).ends_with(u"\\SYSTEM32\\WOW64.DLL");
+}
+
 NTSYS(NtAllocateVirtualMemory) {
     if (auto rp = remote_process(c.arg(0))) {
         u64* base = out_ptr<u64>(c.arg(1));
@@ -48,6 +65,7 @@ NTSYS(NtAllocateVirtualMemory) {
     u64* size = out_ptr<u64>(c.arg(3));
     if (!base || !size) return st::ACCESS_VIOLATION;
     u64 b = *base, s = *size;
+    if ((c.arg32(4) & MEM_RESERVE) && outside_x86_range(c, b, s)) return st::INVALID_PARAMETER;
     AddressSpace::Placement where;
     where.zero_bits = c.arg(2);
     NTSTATUS r = AddressSpace::get().allocate(b, s, c.arg32(4), c.arg32(5), where);
@@ -66,6 +84,7 @@ NTSYS(NtAllocateVirtualMemoryEx) {
     u64* size = out_ptr<u64>(c.arg(2));
     if (!base || !size) return st::ACCESS_VIOLATION;
     u64 b = *base, s = *size;
+    if ((c.arg32(3) & MEM_RESERVE) && outside_x86_range(c, b, s)) return st::INVALID_PARAMETER;
     PN_TRACE("    in: base %llx size %llx", (unsigned long long)b, (unsigned long long)s);
     AddressSpace::Placement where;
     bool ec = false;

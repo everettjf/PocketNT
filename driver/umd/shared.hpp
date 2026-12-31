@@ -24,21 +24,48 @@ inline FormatInfo format_info(u32 f) {
 inline u32 max_u(u32 a, u32 b) { return a > b ? a : b; }
 inline u32 min_u(u32 a, u32 b) { return a < b ? a : b; }
 
-
 struct Surface {  // of a resource that is shown: a copy the kernel can read
     Slice memory;
     UINT allocation = 0;
     u32 pitch = 0;
     u32 serial = 0;  // the submission that has the frame written there
+    bool presented = false, lent = false;
+
+    // A batch has one submission. Record its number before flush advances it.
+    void copy_out(Client& c, u32 image, u32 layer, u32 width, u32 height) {
+        auto& k = *c.command<PresentCmd>(Op::Present);
+        k.image = image, k.layer = layer, k.to = memory.place(), k.pitch = pitch, k.width = width, k.height = height, k.pad = 0;
+        c.push();
+        serial = c.serial();
+        presented = true;
+    }
+
+    bool reclaim(Client& c) {
+        if (!lent) return true;
+        if (!c.drain_frame(allocation)) return false;
+        // Normally Shown or DrainFrame has already fenced the copy. A rejected
+        // DXGI callback can leave the GPU working without a kernel reader.
+        if (!c.done(serial) && !c.wait(serial)) return false;
+        lent = false;
+        return !c.lost();
+    }
+    bool release(Client& c) {
+        if (lent) return reclaim(c);
+        // A bounded Shown returns zero on both a timeout and a fresh frame.
+        // Check once more without blocking before recycling an unarmed surface.
+        return !presented || c.shown(2000000) || c.shown(0);
+    }
 };
 
 inline void copy_rows(u8* to, u32 to_row, u32 to_slice, const u8* from, u32 from_row, u32 from_slice, u32 bytes, u32 rows, u32 slices) {
-    for (u32 z = 0; z < slices; ++z, to += to_slice, from += from_slice) {
+    for (u32 z = 0; z < slices; ++z) {
+        u8* dst = to + size_t(z) * to_slice;
+        const u8* src = from + size_t(z) * from_slice;
         if (to_row == from_row && bytes == to_row) {
-            memcpy(to, from, size_t(bytes) * rows);
+            memcpy(dst, src, size_t(bytes) * rows);
             continue;
         }
-        for (u32 y = 0; y < rows; ++y) memcpy(to + size_t(y) * to_row, from + size_t(y) * from_row, bytes);
+        for (u32 y = 0; y < rows; ++y) memcpy(dst + size_t(y) * to_row, src + size_t(y) * from_row, bytes);
     }
 }
 
@@ -59,9 +86,9 @@ struct Shares {
             if (o.image == image) return &o;
         return nullptr;
     }
-    bool open(u32 image, u32 which) {
+    bool open(u32 image, u32 colors, u32 which) {
         One* o = find(image);
-        if (!o || o->serial != which) return false;
+        if (!o || o->serial != which || o->colors != colors) return false;
         ++o->users;
         return true;
     }
@@ -103,18 +130,21 @@ struct Pace {
     int spare[4];   // of the last frames: how much longer it could have, before the GPU had to wait for the next frame
     UINT presents;
 
-    void before(Client& c) {
+    bool before(Client& c, int& available) {
         const LONGLONG came = ticks();
-        const u32 ago = c.shown();
+        u32 ago;
+        if (!c.shown(~0u, ago) || c.lost()) return false;
         // The program came that long before the GPU was free, or after it. With the time the last present kept it, that is how long a
         // present can keep the program without the GPU waiting for the next frame.
-        spare[presents++ % 4] = int(kept) + (ago ? -int(min_u(ago, 1000000)) : microseconds_since(came));
+        available = int(kept) + (ago ? -int(min_u(ago, 1000000)) : microseconds_since(came));
+        return true;
     }
     // A program that is faster than the GPU would record its next frame at once and then wait above to send it: no more frames a
     // second, and each one a frame older when it is seen. So it is kept here for as long as it would wait there, by the least of
     // the last four frames, less an eighth and a millisecond as frames differ: its next frame is recorded as late as the GPU
     // allows, with the newest input. A program that is slower than the GPU is not kept.
-    void after(Client& c, LONGLONG sent) {
+    void after(Client& c, LONGLONG sent, int available) {
+        spare[presents++ % 4] = available;
         int keep = spare[0];
         for (int s : spare) keep = s < keep ? s : keep;
         keep -= keep / 8 + 1000 + microseconds_since(sent);

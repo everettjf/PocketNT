@@ -40,13 +40,12 @@ struct Object : std::enable_shared_from_this<Object> {
     virtual bool shared() const { return cell != nullptr; }  // another process may signal it
 };
 
-// One lock guards every wait. A thread that blocks says what for, so that a signal wakes only the
+// One lock guards object waits. A thread that blocks says what for, so that a signal wakes only the
 // threads it is for: with a pool of workers, waking all of them each time costs more than the work.
 std::mutex& wait_mutex();
 struct Waiter {
     const std::vector<std::shared_ptr<Object>>* objects = nullptr;  // one of these may be signaled; the same ones as long as it is listed
     Object* port = nullptr;                                         // a packet may arrive here
-    Thread* alert = nullptr;                                        // the thread may be alerted by its id
     ~Waiter() { leave(); }
     void leave();  // wait_mutex() held, if it ever waited
     // Until something wakes it, or the deadline. wait_mutex() held. The caller looks for itself whether that was it.
@@ -65,11 +64,12 @@ struct Waiter {
 };
 // Whether a wait for these can end now. If so, it has what it waited for. wait_mutex() held.
 bool take_signaled(const std::vector<std::shared_ptr<Object>>& objects, bool all, Thread* thread, NTSTATUS& result);
-// All of these with wait_mutex() held, after the change.
+// The following four wake functions require wait_mutex() after the change.
 void wake_waiters();          // everyone: when it is not known whom a change is for
 void wake_shared();           // who waits for something that other processes change too
 void wake_object(Object& o);  // who waits for this object, the longest first
 void wake_port(Object& port); // one thread that takes packets there, and who waits for the port itself
+// Call without wait_mutex(). Only a registered message wakeup needs it.
 void wake_alerted(Thread& t);
 // Waits that have no Waiter: only wake_waiters() ends them.
 std::condition_variable& wait_cv();

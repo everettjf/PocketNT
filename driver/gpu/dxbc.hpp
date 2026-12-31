@@ -32,6 +32,7 @@ struct Slot {
     u8 slot;     // the Direct3D slot
     u32 binding;  // the Vulkan binding
     u32 count = 1;  // of descriptors
+    u32 bytes = 0;  // declared constant buffer size, zero for other kinds
 };
 
 struct StreamOut {
@@ -114,8 +115,12 @@ bool merge(const Part& vertex, const Part* geometry, const Merge& k, std::vector
 
 // SPIR-V 1.4 instead of 1.5, for Vulkan 1.1 with VK_KHR_spirv_1_4.
 void write_older();
-// Past the end of a typed buffer some GPUs read an alpha of one: shaders look for themselves then.
+// Retained for compatibility. Typed buffer reads always check the view before fetching.
 void check_buffers();
+// Set once before translating or caching shaders, using the enabled Vulkan features.
+// Pass g_no_4444 for alpha_to_blue. Its fallback view maps A to B on float texture reads.
+// Other RGB channels must preserve zero. Without this call all reads are checked in software.
+void robust_images(bool image_access, bool image_access2, bool alpha_to_blue = true);
 // How many texels fit in one view of a typed buffer: 2 to the power of this.
 void texels_in_view(u32 log2);
 // For a GPU where a pixel cannot be dropped and go on for its neighbours' sake: it ends there.

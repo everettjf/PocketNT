@@ -226,11 +226,17 @@ u32 mix(u32 s, u32 d, u32 a) {
 
 void copy_window(Window* w, const Rect& r0) {
     const Rect wr = w->rect();
-    Rect r = intersect(r0, Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
-    u32* out = frame_pixels();
-    for (i32 y = r.top; y < r.bottom; ++y)
-        std::memcpy(out + size_t(y) * g_to.w + r.left, w->surf + size_t(y - wr.top) * w->surf_w + (r.left - wr.left),
-                    size_t(r.width()) * 4);
+    const Rect r = intersect(r0, Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
+    if (r.empty()) return;
+    u32* out = frame_pixels() + size_t(r.top) * g_to.w + r.left;
+    const u32* in = w->surf + size_t(r.top - wr.top) * w->surf_w + (r.left - wr.left);
+    const size_t bytes = size_t(r.width()) * sizeof(u32);
+    if (r.width() == g_to.w && r.width() == w->surf_w) {
+        std::memcpy(out, in, bytes * r.height());
+        return;
+    }
+    for (i32 y = 0; y < r.height(); ++y)
+        std::memcpy(out + size_t(y) * g_to.w, in + size_t(y) * w->surf_w, bytes);
 }
 
 // Where a window's frame extends into its client area it is behind what the program drew, whose
@@ -289,14 +295,11 @@ void blend_window(Window* w, const Rect& r0) {
     // The desktop's icons are drawn with alpha. Any other layer is as solid as it was made.
     const bool premul = (w->layered & 4) || see_through(w) || (w->layer() && shells_own(w));
     const u32 alpha = w->alpha;
+    if (!colorkey && !premul && alpha == 255) return copy_window(w, r);
     for (i32 y = r.top; y < r.bottom; ++y) {
         const u32* from = w->surf + size_t(y - wr.top) * w->surf_w - wr.left;
         u32* to = out + size_t(y) * g_to.w;
         i32 x = r.left;
-        if (!colorkey && !premul && alpha == 255) {
-            std::memcpy(to + x, from + x, size_t(r.right - x) * 4);
-            continue;
-        }
 #if defined(__ARM_NEON)
         if (!colorkey && premul) {
             // 8 pixels/iter saturating premultiplied blend with constant window alpha.

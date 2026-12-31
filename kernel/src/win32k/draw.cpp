@@ -1,5 +1,6 @@
 // Drawing: raster operations, lines, text, bitmaps, and the NtGdi services behind them.
 #include "blend.hpp"
+#include "frame_pixels.hpp"
 #include "draw.hpp"
 
 #include <cmath>
@@ -511,15 +512,40 @@ NTSYS(NtGdiBitBlt) {
     return 1;
 }
 
-void put_frame(Dc& dst, const Rect& to, Bitmap& frame, const Rect& from, bool rgba) {
+// Bitmap::row uses the DIB pitch and direction only when drawing directly on its bits.
+static bool packed_rows(const Bitmap& b, i32 left, i32 width) {
+    if (left != 0 || b.width != width) return false;
+    return !b.dib_bits || b.shadow || (!b.bottom_up && b.dib_stride == size_t(width) * sizeof(u32));
+}
+
+static void copy_frame_pixels(u32* __restrict out, const u32* __restrict in, i32 n, bool rgba, u32 opaque, bool rgb10) {
+    if (rgb10) return frame_pixels::copy_rgb10(out, in, n, opaque);
+    if (!rgba) {
+        if (!opaque) std::memcpy(out, in, size_t(n) * sizeof(u32));
+        else over_row(out, in, n, opaque);
+        return;
+    }
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    // Shuffle packed pixels directly, keeping green and alpha in place.
+    const uint8x16_t rb = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15};
+    const uint32x4_t alpha = vdupq_n_u32(opaque);
+    for (; n >= 4; n -= 4, in += 4, out += 4) {
+        const uint8x16_t pixels = vreinterpretq_u8_u32(vld1q_u32(in));
+        vst1q_u32(out, vorrq_u32(vreinterpretq_u32_u8(vqtbl1q_u8(pixels, rb)), alpha));
+    }
+#endif
+    swap_rb_row(out, in, n, opaque);
+}
+
+void put_frame(Dc& dst, const Rect& to, Bitmap& frame, const Rect& from, bool rgba, bool rgb10) {
     if (!dst.surface || to.empty() || from.empty()) return;
     if (from.left < 0 || from.top < 0 || from.right > frame.width || from.bottom > frame.height) return;
     Rect at = offset(to, dst.org_x, dst.org_y);
-    bool same = to.width() == from.width();
+    const bool same_width = to.width() == from.width(), same_height = to.height() == from.height();
     Window* shown = window(dst.hwnd);
     u32 opaque = shown && shown->top()->glass ? 0xFF000000 : 0;
     std::vector<i32> column;  // the source column of each destination column
-    if (!same) {
+    if (!same_width) {
         column.resize(at.width());
         for (i32 i = 0; i < at.width(); ++i) column[i] = static_cast<i32>(i64(i) * from.width() / at.width());
     }
@@ -528,20 +554,25 @@ void put_frame(Dc& dst, const Rect& to, Bitmap& frame, const Rect& from, bool rg
         Rect r = intersect(at, k);
         if (r.empty()) continue;
         done = unite(done, r);
-        i32 n = r.width();
+        const i32 n = r.width(), dx = r.left - at.left;
+        if (same_width && same_height && packed_rows(frame, from.left + dx, n) && packed_rows(*dst.surface, r.left, n) &&
+            i64(n) * r.height() <= INT32_MAX) {
+            copy_frame_pixels(dst.surface->row(r.top), frame.row(from.top + (r.top - at.top)), n * r.height(), rgba, opaque, rgb10);
+            continue;
+        }
         for (i32 y = r.top; y < r.bottom; ++y) {
             u32* __restrict out = dst.surface->row(y) + r.left;
-            const u32* __restrict in = frame.row(from.top + static_cast<i32>(i64(y - at.top) * from.height() / at.height())) + from.left;
-            if (same) {
-                in += r.left - at.left;
-                if (!rgba && opaque) over_row(out, in, n, opaque);
-                else if (!rgba) std::memcpy(out, in, size_t(n) * 4);
-                else swap_rb_row(out, in, n, opaque);
+            const i32 dy = y - at.top;
+            const i32 sy = same_height ? dy : static_cast<i32>(i64(dy) * from.height() / at.height());
+            const u32* __restrict in = frame.row(from.top + sy) + from.left;
+            if (same_width) {
+                copy_frame_pixels(out, in + dx, n, rgba, opaque, rgb10);
                 continue;
             }
-            const i32* col = column.data() + (r.left - at.left);
+            const i32* col = column.data() + dx;
             for (i32 i = 0; i < n; ++i) {
                 u32 s = in[col[i]];
+                if (rgb10) s = frame_pixels::rgb10(s);
                 out[i] = rgba ? (s & 0xFF00FF00) | (s >> 16 & 0xFF) | (s & 0xFF) << 16 | opaque : s | opaque;
             }
         }

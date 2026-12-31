@@ -31,6 +31,9 @@ struct Object {
     } what = {};
     u64 memory = 0, size = 0;  // of a fence: where its value is
     bool owned = false;
+    // GPU readback allocation, protected by the present queue lock across all local handles.
+    bool frame_armed = false;
+    u32 frame_serial = 0, frame_readers = 0;  // synchronous copies and queued flips
     bool monitored = false;    // a fence: calls give an array with its values
     u32 pending = 0;  // of a context: work given to WARP's threads that is not done
     bool queued = false;     // a context of the later driver model, with

@@ -17,6 +17,7 @@
 
 #include "cpu.hpp"
 #include "hostinfo.hpp"
+#include "id_alert.hpp"
 #include "image.hpp"
 #include "object.hpp"
 
@@ -82,7 +83,8 @@ struct Thread : Object {
     std::atomic<bool> hidden{false};  // ThreadHideFromDebugger: once set, it stays
     bool alerted = false;        // NtAlertThread
     u32 execution_state = 0;     // SetThreadExecutionState's flags that last
-    bool id_alert = false;       // NtAlertThreadByThreadId
+    IdAlert id_alert;            // NtAlertThreadByThreadId
+    std::atomic<unsigned> message_alerts{0};
     std::u16string name;         // ThreadNameInformation (Set/GetThreadDescription), guarded by wait_mutex()
     std::deque<Apc> apcs;  // user APCs, guarded by wait_mutex()
     // Control by other threads (trap.cpp). `control` is not zero while there is something to look at

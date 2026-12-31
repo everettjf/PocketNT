@@ -1,6 +1,7 @@
 #include "bptc.hpp"
 
 #include <bit>
+#include <cstddef>
 #include <cstring>
 #include <utility>
 
@@ -128,11 +129,6 @@ inline uint64_t read_indices_fixed(uint64_t lo, uint64_t hi, int shape) {
 }
 
 #if !defined(PNT_ARM64_NEON)
-inline uint64_t read_le48(const uint8_t* p) {
-    uint64_t v = 0;
-    for (int i = 0; i < 6; ++i) v |= uint64_t(p[i]) << (8 * i);
-    return v;
-}
 inline const uint8_t* weights(int bits) { return bits == 2 ? kWeight2 : bits == 3 ? kWeight3 : kWeight4; }
 inline int part_of(int parts, int shape, int texel) {
     return parts == 2 ? (kTwo[shape] >> texel & 1) : parts == 3 ? (kThree[shape] >> (2 * texel) & 3) : 0;
@@ -152,10 +148,10 @@ inline uint32_t read_le32(const uint8_t* p) {
     return v;
 }
 
-inline uint8x16_t unpack_2bit_16_vec(uint8x16_t raw_s0) {
+inline uint8x16_t unpack_2bit_16_vec(uint8x16_t raw, uint8_t offset = 0) {
     static constexpr uint8_t kByteIdx[16] = {0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3};
     static constexpr int8_t kShifts[16] = {0, -2, -4, -6, 0, -2, -4, -6, 0, -2, -4, -6, 0, -2, -4, -6};
-    const uint8x16_t rep = vqtbl1q_u8(raw_s0, vld1q_u8(kByteIdx));
+    const uint8x16_t rep = vqtbl1q_u8(raw, vaddq_u8(vld1q_u8(kByteIdx), vdupq_n_u8(offset)));
     return vandq_u8(vshlq_u8(rep, vld1q_s8(kShifts)), vdupq_n_u8(3));
 }
 
@@ -165,39 +161,31 @@ inline uint8x16_t unpack_2bit_16(uint32_t packed) {
 
 template <int ByteOffset = 0>
 inline uint8x16_t unpack_3bit_16_vec(uint8x16_t raw) {
-    static constexpr uint8_t kLoIdx[16] = {
+    // Gather eight pairs of indices. Each pair starts 6 bits after the previous one.
+    static constexpr uint8_t kBytes[16] = {
         ByteOffset + 0, ByteOffset + 1, ByteOffset + 0, ByteOffset + 1,
-        ByteOffset + 0, ByteOffset + 1, ByteOffset + 1, ByteOffset + 2,
-        ByteOffset + 1, ByteOffset + 2, ByteOffset + 1, ByteOffset + 2,
-        ByteOffset + 2, ByteOffset + 3, ByteOffset + 2, ByteOffset + 3};
-    static constexpr uint8_t kHiIdx[16] = {
+        ByteOffset + 1, ByteOffset + 2, ByteOffset + 2, ByteOffset + 3,
         ByteOffset + 3, ByteOffset + 4, ByteOffset + 3, ByteOffset + 4,
-        ByteOffset + 3, ByteOffset + 4, ByteOffset + 4, ByteOffset + 5,
-        ByteOffset + 4, ByteOffset + 5, ByteOffset + 4, ByteOffset + 5,
-        ByteOffset + 5, (ByteOffset + 6 < 16 ? ByteOffset + 6 : 0xFF),
-        ByteOffset + 5, (ByteOffset + 6 < 16 ? ByteOffset + 6 : 0xFF)};
-    static constexpr int16_t kShift[8] = {0, -3, -6, -1, -4, -7, -2, -5};
-    const uint16x8_t lo = vreinterpretq_u16_u8(vqtbl1q_u8(raw, vld1q_u8(kLoIdx)));
-    const uint16x8_t hi = vreinterpretq_u16_u8(vqtbl1q_u8(raw, vld1q_u8(kHiIdx)));
-    const int16x8_t sh = vld1q_s16(kShift);
-    const uint8x16_t out = vuzp1q_u8(vreinterpretq_u8_u16(vshlq_u16(lo, sh)),
-                                     vreinterpretq_u8_u16(vshlq_u16(hi, sh)));
-    return vandq_u8(out, vdupq_n_u8(7));
+        ByteOffset + 4, ByteOffset + 5, ByteOffset + 5, 0xFF};
+    static constexpr int16_t kShift[8] = {0, -6, -4, -2, 0, -6, -4, -2};
+    const uint16x8_t words = vreinterpretq_u16_u8(vqtbl1q_u8(raw, vld1q_u8(kBytes)));
+    const uint16x8_t pairs = vshlq_u16(words, vld1q_s16(kShift));
+    // Leave bits 0..2 in place and copy 3..5 to 8..10 for the odd texels.
+    return vandq_u8(vreinterpretq_u8_u16(vsliq_n_u16(pairs, pairs, 5)), vdupq_n_u8(7));
 }
 
 inline uint8x16_t unpack_3bit_16(uint64_t packed) {
     return unpack_3bit_16_vec<0>(vreinterpretq_u8_u64(vdupq_n_u64(packed)));
 }
 
-inline uint8x16_t unpack_4bit_16_vec(uint8x8_t raw) {
-    const uint8x8_t lo = vand_u8(raw, vdup_n_u8(0x0F));
-    const uint8x8_t hi = vshr_n_u8(raw, 4);
-    const uint8x8x2_t z = vzip_u8(lo, hi);
-    return vcombine_u8(z.val[0], z.val[1]);
+// The low nibble of each byte holds one index or one BC2 alpha value.
+inline uint8x16_t interleave_nibbles(uint8x8_t raw) {
+    const uint8x16_t bytes = vcombine_u8(raw, vdup_n_u8(0));
+    return vzip1q_u8(bytes, vshrq_n_u8(bytes, 4));
 }
 
 inline uint8x16_t unpack_4bit_16(uint64_t packed) {
-    return unpack_4bit_16_vec(vreinterpret_u8_u64(vcreate_u64(packed)));
+    return vandq_u8(interleave_nibbles(vcreate_u8(packed)), vdupq_n_u8(15));
 }
 
 template <int IdxBits>
@@ -308,34 +296,28 @@ inline uint16x8_t extract_u16x8(uint8x16_t raw, const Unpack8Table& t, uint16_t 
     return vandq_u16(s, uniform_mask ? vdupq_n_u16(uniform_mask) : vld1q_u16(t.mask));
 }
 
+// For n = 3, 5 or 7, the Q15 reciprocal changes the quotient by at most
+// 7 * 255 / 65536, below its minimum distance from a half (1/14).
+constexpr int16_t reciprocal_q15(int n) { return int16_t((32768 + n / 2) / n); }
+
+// Shared by BC3 alpha, BC4 and both BC5 channels.
 inline uint8x16_t decode_bc4_vec(const uint8_t block[8], bool is_signed) {
     int v0 = block[0], v1 = block[1];
     if (is_signed) {
         v0 = v0 == 0x80 ? -127 : int8_t(v0);
         v1 = v1 == 0x80 ? -127 : int8_t(v1);
     }
-    // Build all 8 palette entries branchlessly in one int16x8 vector without divisions or stack spills.
-    // For |s| <= 1785, ((|s| + bias) * magic) >> 15 == (|s| + bias) / n exactly (n=7: 4682, n=5: 6554).
-    static constexpr int16_t kW0_7[8] = {7, 0, 6, 5, 4, 3, 2, 1};
-    static constexpr int16_t kW1_7[8] = {0, 7, 1, 2, 3, 4, 5, 6};
-    static constexpr int16_t kW0_5[8] = {5, 0, 4, 3, 2, 1, 0, 0};
-    static constexpr int16_t kW1_5[8] = {0, 5, 1, 2, 3, 4, 0, 0};
+    // n * v0 + w * (v1 - v0) gives both endpoints and all interpolants.
+    static constexpr int16_t kW7[8] = {0, 7, 1, 2, 3, 4, 5, 6};
+    static constexpr int16_t kW5[8] = {0, 5, 1, 2, 3, 4, 0, 0};
     static constexpr uint8_t kTailMask[8] = {0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
     const uint8x8_t raw8 = vld1_u8(block);
     const bool seven = v0 > v1;
     const uint16x8_t mask7 = vdupq_n_u16(seven ? 0xFFFF : 0);
-    const int16x8_t w0 = vbslq_s16(mask7, vld1q_s16(kW0_7), vld1q_s16(kW0_5));
-    const int16x8_t w1 = vbslq_s16(mask7, vld1q_s16(kW1_7), vld1q_s16(kW1_5));
-    const int16x8_t s = vmlaq_n_s16(vmulq_n_s16(w0, int16_t(v0)), w1, int16_t(v1));
-    const int16x8_t bias = vdupq_n_s16(seven ? 3 : 2);
-    const int16x8_t magic = vdupq_n_s16(seven ? 4682 : 6554);
-    int16x8_t q;
-    if (is_signed) {
-        q = vqdmulhq_s16(vaddq_s16(vabsq_s16(s), bias), magic);
-        q = vbslq_s16(vcltzq_s16(s), vnegq_s16(q), q);
-    } else {
-        q = vqdmulhq_s16(vaddq_s16(s, bias), magic);
-    }
+    const int16x8_t w = vbslq_s16(mask7, vld1q_s16(kW7), vld1q_s16(kW5));
+    const int16x8_t base = vdupq_n_s16(int16_t((seven ? 7 : 5) * v0));
+    const int16x8_t s = vmlaq_n_s16(base, w, int16_t(v1 - v0));
+    const int16x8_t q = vqrdmulhq_n_s16(s, seven ? reciprocal_q15(7) : reciprocal_q15(5));
     const uint8x8_t tail_vals = is_signed ? vcreate_u8(0x7F81000000000000ULL) : vcreate_u8(0xFF00000000000000ULL);
     const uint8x8_t use_tail = vand_u8(vld1_u8(kTailMask), vdup_n_u8(seven ? 0 : 0xFF));
     const uint8x8_t pal8 = vbsl_u8(use_tail, tail_vals, vmovn_u16(vreinterpretq_u16_s16(q)));
@@ -356,6 +338,7 @@ inline void decode_bc7_mode(const uint8_t block[16], uint8_t out[16][4]) {
     constexpr int kIdx1At = kPAt + kPLen;
     constexpr int kIdx2At = kIdx1At + (16 * m.index - m.parts);
     constexpr int kCb = m.color + (m.own_p || m.shared_p ? 1 : 0);
+    static_assert(kIdx2At + (m.index2 ? 16 * m.index2 - 1 : 0) == 128);
 
     const uint64_t lo = read_le64(block), hi = read_le64(block + 8);
     const int shape = int(bit_at<kShapeAt, m.shape>(lo, hi));
@@ -628,7 +611,7 @@ inline uint64_t eval_frag6(uint64_t lo, uint64_t hi, uint64_t rlo, uint64_t rhi)
     return ((src >> kShift) & kMask) << F.dst_bit;
 }
 
-template <int Idx, int Ch, size_t... Is>
+template <int Idx, int Ch, std::size_t... Is>
 inline uint64_t eval_channel6(uint64_t lo, uint64_t hi, uint64_t rlo, uint64_t rhi, std::index_sequence<Is...>) {
     return (0ULL | ... | eval_frag6<kCompiled6<Idx>.frags[Ch][Is]>(lo, hi, rlo, rhi));
 }
@@ -636,6 +619,7 @@ inline uint64_t eval_channel6(uint64_t lo, uint64_t hi, uint64_t rlo, uint64_t r
 template <int Idx>
 inline void unpack_bc6h_endpoints(uint64_t lo, uint64_t hi, uint64_t& pr, uint64_t& pg, uint64_t& pb) {
     constexpr auto& kC = kCompiled6<Idx>;
+    static_assert(kC.end_bit == (kModes6[Idx].parts == 2 ? 77 : 65));
     const uint64_t rlo = kC.has_rev ? bitrev64(lo) : 0;
     const uint64_t rhi = kC.has_rev ? bitrev64(hi) : 0;
     pr = eval_channel6<Idx, 0>(lo, hi, rlo, rhi, std::make_index_sequence<kC.count[0]>{});
@@ -868,7 +852,7 @@ void decode_bc123(const uint8_t* block, int which, uint8_t out[16][4]) {
     const uint32_t c01 = read_le32(colors);
     const bool four = which != 1 || uint16_t(c01) > uint16_t(c01 >> 16);
     const uint8x8_t raw8 = vld1_u8(colors);
-    const uint8x16_t raw16 = vcombine_u8(raw8, raw8);
+    const uint8x16_t raw16 = vcombine_u8(raw8, vdup_n_u8(0));
 
     // Unpack RGB565 endpoints e0 and e1 directly in SIMD without GPR<->SIMD ping-pong.
     static constexpr uint8_t kRepEp[16] = {0, 1, 0, 1, 0, 1, 0, 1, 2, 3, 2, 3, 2, 3, 2, 3};
@@ -878,33 +862,32 @@ void decode_bc123(const uint8_t* block, int which, uint8_t out[16][4]) {
     static constexpr uint16_t kEpAlpha[8] = {0, 0, 0, 255, 0, 0, 0, 255};
     const uint16x8_t ep_raw = vreinterpretq_u16_u8(vqtbl1q_u8(raw16, vld1q_u8(kRepEp)));
     const uint16x8_t ep_hi = vandq_u16(vshlq_u16(ep_raw, vld1q_s16(kEpSh1)), vld1q_u16(kEpMask));
-    const int16x8_t p01 = vreinterpretq_s16_u16(vorrq_u16(vorrq_u16(ep_hi, vshlq_u16(ep_hi, vld1q_s16(kEpSh2))), vld1q_u16(kEpAlpha)));
-    const int16x4_t p0 = vget_low_s16(p01), p1 = vget_high_s16(p01);
+    const uint16x8_t rgb = vorrq_u16(ep_hi, vshlq_u16(ep_hi, vld1q_s16(kEpSh2)));
+    const uint8x8_t ends = vmovn_u16(vorrq_u16(rgb, vld1q_u16(kEpAlpha)));
 
-    // Exact (2*a + b + 1) / 3 via sqdmulh(..., 10923) for all a, b in [0, 255], branchless on 4-color mode.
-    const int16x4_t sum = vadd_s16(p0, p1);
-    const int16x4_t s1 = vadd_s16(sum, vdup_n_s16(1)), vdiv3 = vdup_n_s16(10923);
-    const uint16x4_t fmask = vdup_n_u16(four ? 0xFFFF : 0);
-    const int16x4_t p2 = vbsl_s16(fmask, vqdmulh_s16(vadd_s16(p0, s1), vdiv3), vshr_n_s16(sum, 1));
-    const int16x4_t p3 = vbsl_s16(fmask, vqdmulh_s16(vadd_s16(p1, s1), vdiv3), vdup_n_s16(0));
-    const uint8x16_t pal = vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(p01)),
-                                       vmovn_u16(vreinterpretq_u16_s16(vcombine_s16(p2, p3))));
-    static constexpr uint8_t kTrans[16] = {0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15};
-    const uint8x16_t pal_t = vqtbl1q_u8(pal, vld1q_u8(kTrans));
+    // Compute both rounded thirds together. Only BC1 can select the truncated midpoint and transparent black.
+    const uint8x8_t swapped = vreinterpret_u8_u32(vrev64_u32(vreinterpret_u32_u8(ends)));
+    const uint16x8_t sums = vaddw_u8(vaddl_u8(ends, swapped), ends);
+    const int16x8_t thirds = vqrdmulhq_n_s16(vreinterpretq_s16_u16(sums), reciprocal_q15(3));
+    const uint32x2_t mid = vreinterpret_u32_u8(vhadd_u8(ends, swapped));
+    const uint8x8_t cutout = vreinterpret_u8_u32(vset_lane_u32(0, mid, 1));
+    const uint8x8_t extra = vbsl_u8(vdup_n_u8(four ? 0xFF : 0), vmovn_u16(vreinterpretq_u16_s16(thirds)), cutout);
+    const uint8x16_t pal = vcombine_u8(ends, extra);
 
-    const uint8x16_t idx = unpack_2bit_16_vec(vreinterpretq_u8_u32(vdupq_lane_u32(vreinterpret_u32_u8(raw8), 1)));
+    // Each index addresses an RGBA quadruplet directly in the palette.
+    const uint8x16_t idx = vshlq_n_u8(unpack_2bit_16_vec(raw16, 4), 2);
     uint8x16_t a;
     if (which == 1) {
-        a = vqtbl1q_u8(pal_t, vorrq_u8(idx, vdupq_n_u8(12)));
+        a = vqtbl1q_u8(pal, vorrq_u8(idx, vdupq_n_u8(3)));
     } else if (which == 2) {
-        const uint8x16_t nibs = unpack_4bit_16_vec(vld1_u8(block));
-        a = vmulq_u8(nibs, vdupq_n_u8(17));
+        const uint8x16_t nibs = interleave_nibbles(vld1_u8(block));
+        a = vsliq_n_u8(nibs, nibs, 4);
     } else {
         a = decode_bc4_vec(block, false);
     }
-    const uint8x16x4_t rgba = {{vqtbl1q_u8(pal_t, idx),
-                                vqtbl1q_u8(pal_t, vorrq_u8(idx, vdupq_n_u8(4))),
-                                vqtbl1q_u8(pal_t, vorrq_u8(idx, vdupq_n_u8(8))),
+    const uint8x16x4_t rgba = {{vqtbl1q_u8(pal, idx),
+                                vqtbl1q_u8(pal, vorrq_u8(idx, vdupq_n_u8(1))),
+                                vqtbl1q_u8(pal, vorrq_u8(idx, vdupq_n_u8(2))),
                                 a}};
     vst4q_u8(&out[0][0], rgba);
 #else
@@ -938,11 +921,11 @@ template <int Lane>
 inline void store_lane_u8(uint8_t* p, uint8x16_t v) {
     vst1q_lane_u8(p, v, Lane);
 }
-template <int Step, size_t... Is>
+template <int Step, std::size_t... Is>
 inline void store_bc4_strided_fixed(uint8_t* out, uint8x16_t vals, std::index_sequence<Is...>) {
     (store_lane_u8<int(Is)>(out + Is * Step, vals), ...);
 }
-template <size_t... Is>
+template <std::size_t... Is>
 inline void store_bc4_strided_var(uint8_t* out, int step, uint8x16_t vals, std::index_sequence<Is...>) {
     (store_lane_u8<int(Is)>(out + int(Is) * step, vals), ...);
 }
@@ -971,8 +954,18 @@ void decode_bc4(const uint8_t block[8], bool is_signed, uint8_t* out, int step) 
         v[i + 1] = (s + (s < 0 ? -n : n) / 2) / n;
     }
     if (n == 5) v[6] = is_signed ? -127 : 0, v[7] = is_signed ? 127 : 255;
-    const uint64_t bits = read_le48(block + 2);
+    const uint64_t bits = read_le64(block) >> 16;
     for (int t = 0; t < 16; ++t) out[t * step] = uint8_t(v[(bits >> (3 * t)) & 7]);
+#endif
+}
+
+void decode_bc5(const uint8_t block[16], bool is_signed, uint8_t* out) {
+#if defined(PNT_ARM64_NEON)
+    const uint8x16x2_t rg = {{decode_bc4_vec(block, is_signed), decode_bc4_vec(block + 8, is_signed)}};
+    vst2q_u8(out, rg);
+#else
+    decode_bc4(block, is_signed, out, 2);
+    decode_bc4(block + 8, is_signed, out + 1, 2);
 #endif
 }
 

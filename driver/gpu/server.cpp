@@ -23,12 +23,15 @@
 #include <dispatch/dispatch.h>
 #else
 #include <linux/futex.h>
+#include <poll.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #endif
 #include <unistd.h>
 #ifdef __ANDROID__
 #include <android/hardware_buffer.h>
+#include <android/performance_hint.h>
+#include <dlfcn.h>
 #include "../common/vk_loader.hpp"
 #else
 #include <vulkan/vulkan.h>
@@ -36,6 +39,7 @@ struct AHardwareBuffer;
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cerrno>
@@ -50,6 +54,7 @@ struct AHardwareBuffer;
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <span>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -105,10 +110,10 @@ void sleep_while_one(volatile u32* at) { syscall(SYS_futex, at, FUTEX_WAIT, 1, n
     }
     log("[gpu] %s (%d)", why, code);
     if (g_header) {
-        g_header->lost = 1;
-        g_header->ready = 1;
+        __atomic_store_n(&g_header->lost, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_header->ready, 1, __ATOMIC_RELEASE);
         wake(&g_header->ready);
-        g_header->completed = g_header->completed + 1;  // whoever waits looks again
+        __atomic_fetch_add(&g_header->completed, 1, __ATOMIC_RELEASE);  // whoever waits looks again
         wake(&g_header->completed);
     }
     _exit(1);
@@ -140,6 +145,7 @@ bool g_divisor = false, g_null = false;
 // A GPU before Vulkan 1.3, or without what this needs of it: render passes and framebuffers instead of dynamic
 // rendering, the state in the pipelines, and things with nothing in them where a descriptor would be null.
 bool g_old = false;
+bool g_store_none = false;
 bool g_dma_buf = false;
 PFN_vkGetMemoryFdPropertiesKHR p_fd_types;
 #ifdef __ANDROID__
@@ -318,6 +324,8 @@ void init_device() {
     if (lacks("align")) g_props.limits.minTexelBufferOffsetAlignment = std::max<VkDeviceSize>(g_props.limits.minTexelBufferOffsetAlignment, 64);
     if (g_props.apiVersion < VK_API_VERSION_1_1) die("Vulkan is older than 1.1", int(g_props.apiVersion));
     const bool new_api = g_props.apiVersion >= VK_API_VERSION_1_3;
+    // A Vulkan 1.3 device may still need traditional render passes.
+    g_store_none = new_api && !lacks("store_none");
     // Arm's own list of faults (SDEN-3735689) and what others found: up to r47, vkCmdBindVertexBuffers2 gives the strides to the wrong
     // buffers, so that nothing is drawn where it should be (#148, #67); state set while drawing goes wrong up to r44 and, on GPUs such
     // as the G57, again up to r50 (#182); and so does rendering without a render pass, up to r51.
@@ -409,8 +417,10 @@ void init_device() {
     }
     const bool tell = g_probe || g_verbose;  // not into the output of every program
     if (tell && (g_old || !g_null)) log("[gpu] %s, null descriptors %u", g_old ? "as for Vulkan 1.1" : "dynamic rendering", g_null);
-    f.features.robustBufferAccess = VK_FALSE;  // the arenas are the process's own memory
-    robust.robustBufferAccess2 = VK_FALSE;
+    // Keep advertised bounds checks. Out-of-range D3D loads must not
+    // terminate the GPU queue, even for missing vertices and edge groups.
+    if (tell) log("[gpu] robust buffers %u/%u, images %u/%u", f.features.robustBufferAccess,
+                  robust.robustBufferAccess2, v13.robustImageAccess, robust.robustImageAccess2);
     f.features.pipelineStatisticsQuery = VK_FALSE;
     if (lacks("clip")) f.features.shaderClipDistance = f.features.shaderCullDistance = VK_FALSE;
     if (lacks("geometry")) f.features.geometryShader = VK_FALSE;
@@ -469,6 +479,7 @@ void init_device() {
     g_no_d24 = lacks("d24") || missing({VK_FORMAT_D24_UNORM_S8_UINT}, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT);
     g_no_a8 = lacks("a8") || !m5.maintenance5 || missing({VK_FORMAT_A8_UNORM_KHR}, kTexture);
     g_no_4444 = lacks("4444") || missing({VK_FORMAT_A4R4G4B4_UNORM_PACK16}, kTexture);
+    dxbc::robust_images(new_api && v13.robustImageAccess, robust.robustImageAccess2, g_no_4444);
     g_no_rgb32 = lacks("rgb32") || missing({VK_FORMAT_R32G32B32_SFLOAT, VK_FORMAT_R32G32B32_UINT, VK_FORMAT_R32G32B32_SINT}, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
     if (tell && (g_decode_bc || g_decode_rgtc || g_decode_bptc))
         log("[gpu] unpacks%s%s%s itself", g_decode_bc ? " BC1-3" : "", g_decode_rgtc ? " BC4-5" : "", g_decode_bptc ? " BC6-7" : "");
@@ -490,6 +501,7 @@ void init_device() {
         if (x.block > 1 || x.view >= 4) r &= Sampled | Filtered;
         if (x.view >= 4) r |= NoBuffers;  // a view of a buffer cannot turn the colours
         if (image_format(i).decode == 8) r |= g_header->formats[i - 4] & (Sampled | Filtered);
+        if (x.block > 1 && x.decode) r |= NoBuffers;  // decoded BC images no longer contain the original blocks
         g_header->formats[i] = r;
         if (x.block > 1 && !(r & Sampled)) log("[gpu] block format %u is missing", i);
     }
@@ -763,7 +775,7 @@ int share_memory(const ArenaRequest& q, Way way, Arena& a, const char*& why) {
 
 int make_arena(const ArenaRequest& q) {
     static u32 way = kWays;  // the first that works is the one from then on; only one thread comes here
-    if (q.size < 4) return -1;
+    if (q.size < 4 || g_arena_count >= std::size(g_arenas) - 1) return -1;
     Arena a;
     const char* why = "";
     int fd = -1;
@@ -791,10 +803,6 @@ int make_arena(const ArenaRequest& q) {
     if (fd < 0) return -1;
     std::lock_guard lk(g_arena_mu);
     u32 n = g_arena_count;
-    if (n >= std::size(g_arenas) - 1) {  // the arena stays: this is the end of what a program can have
-        close(fd);
-        return -1;
-    }
     // On an Adreno 610, the program's mapping and the GPU can see stale data in either direction even though Vulkan
     // reports HOST_COHERENT: seen with the drivers 0x8026705d and 0x80267068 (#382), so no driver of it is trusted.
     a.sync_cache |= way == Exported && g_props.vendorID == 0x5143 && g_props.deviceID >> 16 == 0x0601;
@@ -841,6 +849,18 @@ void socket_thread() {
 #else
 [[noreturn]] void end();
 
+// An arena allocation may block inside Vulkan. Wait for hangup independently
+// of the thread doing that allocation, without reading any of its requests.
+void watch_disconnect(int fd) {
+    pollfd peer{fd, 0, 0};
+    for (;;) {
+        int r = poll(&peer, 1, -1);
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) return;  // the request thread still detects an ordinary disconnect
+        if (peer.revents & (POLLHUP | POLLERR | POLLNVAL)) end();
+    }
+}
+
 // The kernel's requests, on a thread of their own: whoever asks is about to write to that memory.
 void socket_thread() {
     for (;;) {
@@ -879,42 +899,79 @@ struct Piece {
 struct MemoryBlock {
     VkDeviceMemory memory = {};
     u32 type = 0;
+    bool small_pool = false;
     std::vector<std::pair<u64, u64>> free;  // offset, size; in order
     u64 size = 0;
 };
 std::vector<MemoryBlock> g_blocks;
 
+// Two small shared blocks cost one regular block. Bound their number per
+// memory type so a sustained stream still grows in 32-64 MiB blocks.
+constexpr u64 kSmallImageBlock = 16u << 20;
+constexpr u32 kSmallImageBlockLimit = 2;
+constexpr u64 image_block_size(u64 size, u64 alignment, bool own, u32 small_blocks = 0) {
+    if (own || size > (16u << 20)) return size;
+    const u64 stride = (size + alignment - 1) & ~(alignment - 1);
+    if (stride <= kSmallImageBlock / 4 && small_blocks < kSmallImageBlockLimit) return kSmallImageBlock;
+    return std::clamp<u64>(stride * 4, 32u << 20, 64u << 20);
+}
+
+bool retire_idle();
+
 Piece take_memory(const VkMemoryRequirements& r, bool own = false) {
     u32 t = memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
     u64 align = std::max<u64>(r.alignment, 4096), size = (r.size + 4095) & ~4095ull;
-    for (u32 pass = 0; pass < 2; ++pass) {
-        for (u32 b = 0; b < g_blocks.size() && !own; ++b) {
-            auto& m = g_blocks[b];
-            if (m.type != t || !m.memory) continue;
-            for (size_t i = 0; i < m.free.size(); ++i) {
-                auto [at, room] = m.free[i];
-                u64 start = (at + align - 1) & ~(align - 1);
-                if (start + size > at + room) continue;
+    auto reuse = [&](u32 b) -> Piece {
+        auto& m = g_blocks[b];
+        if (m.type != t || !m.memory) return {};
+        for (size_t i = 0; i < m.free.size(); ++i) {
+            auto [at, room] = m.free[i];
+            if (const u64 start = (at + align - 1) & ~(align - 1); start + size <= at + room) {
                 m.free.erase(m.free.begin() + long(i));
                 if (at + room > start + size) m.free.insert(m.free.begin() + long(i), {start + size, at + room - start - size});
                 if (start > at) m.free.insert(m.free.begin() + long(i), {at, start - at});
                 return {b, start, size};
             }
         }
-        if (pass) break;
-        MemoryBlock m;
-        m.type = t;
-        m.size = own || size > 16u << 20 ? size : 64u << 20;
-        VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, m.size, t};
-        if (VkResult e = vkAllocateMemory(g_dev, &ma, nullptr, &m.memory)) die("out of memory", e);
-        if (!own) m.free.push_back({0, m.size});
-        u32 at = 0;
-        while (at < g_blocks.size() && g_blocks[at].memory) ++at;
-        if (at == g_blocks.size()) g_blocks.push_back({});
-        g_blocks[at] = std::move(m);
-        if (own) return {at, 0, size};
+        return {};
+    };
+    auto find = [&]() -> Piece {
+        for (u32 b = 0; b < g_blocks.size(); ++b)
+            if (Piece p = reuse(b); p.block != ~0u) return p;
+        return {};
+    };
+    if (!own)
+        if (Piece p = find(); p.block != ~0u) return p;
+    // A frame can create many textures while other submissions complete.
+    // Return finished resources before allocating another block. Never wait
+    // for a fence here: overlaps with earlier frames remain intact.
+    if (retire_idle() && !own)
+        if (Piece p = find(); p.block != ~0u) return p;
+    MemoryBlock m;
+    m.type = t;
+    // Count only after retirement, on a miss. A full block still counts until
+    // its last piece is returned. Dedicated and exact retry blocks never count.
+    u32 small_blocks = 0;
+    if (!own && size <= kSmallImageBlock / 4) {
+        for (const auto& block : g_blocks)
+            if (block.type == t && block.small_pool && ++small_blocks == kSmallImageBlockLimit) break;
     }
-    die("memory allocation");
+    m.size = image_block_size(size, align, own, small_blocks);
+    VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, m.size, t};
+    if (VkResult e = vkAllocateMemory(g_dev, &ma, nullptr, &m.memory)) {
+        if (m.size == size || (e != VK_ERROR_OUT_OF_DEVICE_MEMORY && e != VK_ERROR_OUT_OF_HOST_MEMORY)) die("out of memory", e);
+        ma.allocationSize = m.size = size;
+        VK(vkAllocateMemory(g_dev, &ma, nullptr, &m.memory));
+    }
+    if (!own && m.size > size) {
+        m.small_pool = m.size == kSmallImageBlock;
+        m.free.push_back({size, m.size - size});
+    }
+    u32 at = 0;
+    while (at < g_blocks.size() && g_blocks[at].memory) ++at;
+    if (at == g_blocks.size()) g_blocks.push_back({});
+    g_blocks[at] = std::move(m);
+    return {at, 0, size};
 }
 void give_memory(const Piece& p) {
     if (p.block == ~0u) return;
@@ -932,7 +989,13 @@ void give_memory(const Piece& p) {
 
 // ---- objects ----
 
+struct PackedLevel {
+    TransferCmd transfer;
+    std::unique_ptr<u8[]> bytes;
+};
 struct Image {
+    // Own a copy of any blocks kept compressed until the first sample or copy.
+    std::vector<PackedLevel> packed;
     VkImage image = {};
     Piece memory;
     ImageCmd is{};
@@ -961,10 +1024,13 @@ struct View {
     Place texels_at;
     VkFormat format = VK_FORMAT_UNDEFINED;
     u32 width = 0, height = 0, samples = 1, type = 0;
+    bool deferred = false;  // requested before the sampled image had memory
     std::shared_ptr<Image> image;
     std::vector<std::pair<u32, VkImageView>> other;  // the same as other dimensions
 };
 struct Variant {
+    bool full_sync = false;  // storage access or image reads before rasterization
+    bool uses_uav = false;
     dxbc::Key key;
     dxbc::Info info;
     VkShaderModule module = {};
@@ -1117,7 +1183,23 @@ struct Depths {  // of 24 bits, in memory
     u32 row_pitch, slice_pitch, w, h, d;
 };
 
+constexpr u32 kDecodePage = 4u << 20;
+// One padded copy per stage and slot. A write can alias a different resource
+// in the same arena. Invalidate even when the descriptors were reused.
+struct PaddedUniform {
+    u64 epoch = 0;
+    u32 arena = 0, offset = 0, bytes = 0, declared = 0;
+    VkBuffer buffer = {};
+    u32 pos = 0;
+};
 struct Submission {
+    PaddedUniform padded[6][16] = {};
+    u64 uniform_epoch = 1;
+    VkBuffer uniform_page = {}, uniform_current = {};
+    u32 uniform_used = 0;
+    VkBuffer decode_buffer = {};
+    u8* decode_map = nullptr;
+    u32 decode_used = 0;
     CacheRanges before, after;
     VkCommandPool pool = {};
     VkCommandBuffer cmd = {};
@@ -1158,18 +1240,15 @@ void finish_query(const Finished& q) {
     out->value[1] = sum[1];
 }
 
-// Programs have depth of 24 bits in their memory, and stencil or nothing in the other 8. Where the GPU has 32 bits instead, as a floating
-// point number, they are converted there: after they are read, or before the GPU gets them, and then back.
-void convert(const Depths& d, bool to_float) {
+// Restore D24 in readback memory after the GPU has finished writing D32 floats.
+void read_depths(const Depths& d) {
     for (u32 z = 0; z < d.d; ++z)
         for (u32 y = 0; y < d.h; ++y) {
-            u8* row = g_arenas[d.at.arena].map + d.at.offset + z * d.slice_pitch + y * d.row_pitch;
+            u8* row = g_arenas[d.at.arena].map + d.at.offset + u64(z) * d.slice_pitch + u64(y) * d.row_pitch;
             for (u32 x = 0; x < d.w; ++x, row += 4) {
-                u32 v;
                 float f;
-                memcpy(&v, row, 4);
-                if (to_float) f = float((v & 0xFFFFFF) / 16777215.0), memcpy(&v, &f, 4);
-                else memcpy(&f, row, 4), v = u32(std::lround(double(std::clamp(f, 0.f, 1.f)) * 16777215.0));
+                memcpy(&f, row, 4);
+                const u32 v = u32(std::lround(double(std::clamp(f, 0.f, 1.f)) * 16777215.0));
                 memcpy(row, &v, 4);
             }
         }
@@ -1178,12 +1257,27 @@ void convert(const Depths& d, bool to_float) {
 #ifndef __APPLE__
 [[noreturn]] void end() {  // the process has ended
 #ifdef __ANDROID__
-    std::unique_lock lk(g_mu, std::try_to_lock);
-    if (lk && g_running.empty()) pnt_vk_loader::settle(false);  // or else the GPU may hang
+    // The watcher starts before init_device: never wait for a stuck loader.
+    // Both socket threads can see the same disconnect, so let one finish settling.
+    if (g_header && __atomic_load_n(&g_header->ready, __ATOMIC_ACQUIRE)) {
+        static std::once_flag once;
+        std::call_once(once, [] {
+            std::unique_lock lk(g_mu, std::try_to_lock);
+            if (lk && g_running.empty()) pnt_vk_loader::settle(false);
+        });
+    }
 #endif
     _exit(0);
 }
 #endif
+
+// Only time an already submitted fence, never CPU decoding or shader compilation.
+// On failure, wake the clients through device loss before touching any readback.
+void wait_for_submission(VkFence fence, u64 timeout_ns = 30'000'000'000ull) {
+    VkResult r = vkWaitForFences(g_dev, 1, &fence, VK_TRUE, timeout_ns);
+    if (r == VK_TIMEOUT) die("submission fence timed out", r);
+    if (r != VK_SUCCESS) die("the GPU has stopped", r);
+}
 
 void completion_thread() {
     for (;;) {
@@ -1193,20 +1287,19 @@ void completion_thread() {
             g_cv.wait(lk, [] { return !g_running.empty(); });
             s = g_running.front();
         }
-        VkResult r = vkWaitForFences(g_dev, 1, &s->fence, VK_TRUE, ~0ull);
-        if (r != VK_SUCCESS) die("the GPU has stopped", r);
+        wait_for_submission(s->fence);
         s->after.sync();
         for (size_t i = 0; i < s->read_at.size(); ++i) sync_range(s->read_at[i], s->read_size[i], false);
-        for (auto& d : s->depths) convert(d, false);
+        for (auto& d : s->depths) read_depths(d);
         for (auto& q : s->queries) finish_query(q);
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        g_header->completed = s->serial;
+        __atomic_store_n(&g_header->completed, s->serial, __ATOMIC_RELEASE);
 #ifdef __ANDROID__
         static int drawn = 0;
         if (drawn < 3 && ++drawn == 3) pnt_vk_loader::settle(true);
 #endif
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        if (g_header->waiting) wake(&g_header->completed);
+        if (__atomic_load_n(&g_header->waiting, __ATOMIC_ACQUIRE)) wake(&g_header->completed);
         std::lock_guard lk(g_mu);
         g_running.pop_front();
         g_idle.push_back(s);
@@ -1222,7 +1315,10 @@ VkCommandBuffer g_cmd;
 // over the GPU's result. Only GPU writes need a second pass after the fence.
 void track(Place p, u64 size, bool written = false) {
     g_now->before.add(p, size);
-    if (written) g_now->after.add(p, size);
+    if (written) {
+        ++g_now->uniform_epoch;
+        g_now->after.add(p, size);
+    }
 }
 
 Buffer* use_buffer(u32 id, bool written = false) {
@@ -1231,13 +1327,48 @@ Buffer* use_buffer(u32 id, bool written = false) {
     return b;
 }
 
+// Only the recorder retires resources. After the completion thread adds a
+// slot to g_idle, it no longer accesses the slot until the next submission.
+constexpr size_t kSubmissionSlots = 6;
+bool retire_slots(Submission* const* slots, size_t count) {
+    bool released = false;
+    for (size_t i = 0; i < count; ++i) {
+        auto* done = slots[i];
+        released |= !done->trash.empty();
+        for (auto& t : done->trash) t();
+        done->trash.clear();
+        done->queries.clear();
+        done->read_at.clear();
+        done->read_size.clear();
+        done->depths.clear();
+    }
+    return released;
+}
+
+bool retire_idle() {
+    Submission* slots[kSubmissionSlots];
+    size_t count;
+    {
+        std::lock_guard lk(g_mu);
+        count = g_idle.size();
+        std::copy(g_idle.begin(), g_idle.end(), slots);
+    }
+    return retire_slots(slots, count);
+}
+
 void start_submission() {
     Submission* s = nullptr;
+    Submission* retired[kSubmissionSlots];
+    size_t count;
     {
         std::unique_lock lk(g_mu);
-        g_cv.wait(lk, [] { return !g_idle.empty() || g_running.size() < 6; });
-        if (!g_idle.empty()) s = g_idle.back(), g_idle.pop_back();
+        g_cv.wait(lk, [&] { return !g_idle.empty() || g_running.size() < kSubmissionSlots; });
+        count = g_idle.size();
+        std::copy(g_idle.begin(), g_idle.end(), retired);
+        if (!g_idle.empty()) s = g_idle.front(), g_idle.erase(g_idle.begin());
     }
+    // Driver objects and query references must be released outside the queue lock.
+    retire_slots(retired, count);
     if (!s) {
         s = new Submission;
         VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -1247,16 +1378,14 @@ void start_submission() {
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         VK(vkCreateFence(g_dev, &fi, nullptr, &s->fence));
     } else {
-        for (auto& t : s->trash) t();
-        s->trash.clear();
-        s->queries.clear();
-        s->read_at.clear();
-        s->read_size.clear();
-        s->depths.clear();
-        vkResetFences(g_dev, 1, &s->fence);
-        vkResetCommandPool(g_dev, s->pool, 0);
-        for (auto p : s->pools) vkResetDescriptorPool(g_dev, p, 0);
+        VK(vkResetFences(g_dev, 1, &s->fence));
+        VK(vkResetCommandPool(g_dev, s->pool, 0));
+        for (auto p : s->pools) VK(vkResetDescriptorPool(g_dev, p, 0));
         s->pool_at = 0;
+        s->decode_used = 0;
+        s->uniform_current = s->uniform_page;
+        s->uniform_used = 0;
+        ++s->uniform_epoch;
     }
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     VK(vkBeginCommandBuffer(s->cmd, &bi));
@@ -1268,7 +1397,8 @@ void later(std::function<void()> f) { g_now->trash.push_back(std::move(f)); }
 
 VkDescriptorSet take_set(VkDescriptorSetLayout layout) {
     for (;; ++g_now->pool_at) {
-        if (g_now->pool_at == g_now->pools.size()) {
+        const bool fresh = g_now->pool_at == g_now->pools.size();
+        if (fresh) {
             constexpr u32 n = 1024;
             VkDescriptorPoolSize z[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, n * 4}, {VK_DESCRIPTOR_TYPE_SAMPLER, n * 4}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, n * 6},
                                         {VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, n}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, n * 2}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, n},
@@ -1280,20 +1410,38 @@ VkDescriptorSet take_set(VkDescriptorSetLayout layout) {
         }
         VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, g_now->pools[g_now->pool_at], 1, &layout};
         VkDescriptorSet s;
-        if (vkAllocateDescriptorSets(g_dev, &ai, &s) == VK_SUCCESS) return s;
+        const VkResult result = vkAllocateDescriptorSets(g_dev, &ai, &s);
+        if (result == VK_SUCCESS) return s;
+        if (fresh || (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)) die("vkAllocateDescriptorSets", result);
     }
 }
 
 // ---- barriers ----
 
+bool g_attachments_pending = false;  // not yet visible to stages before fragment processing
+
 void barrier() {  // everything before is seen by everything after
     VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT};
     vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    g_attachments_pending = false;
 }
 bool g_dirty = false;  // something was written since the last barrier
 void before_use() {
-    if (g_dirty) barrier();
+    if (g_dirty || g_attachments_pending) barrier();
     g_dirty = false;
+}
+
+void before_pass(bool full) {
+    if (full || g_dirty) return before_use();
+    if (!g_attachments_pending) return;
+    // Only attachments were written. Vertex processing can overlap the last
+    // pass, but arbitrary fragment sampling rules out a by-region dependency.
+    constexpr VkPipelineStageFlags stages = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    constexpr VkAccessFlags writes = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    constexpr VkAccessFlags reads = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, writes, reads | writes};
+    vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT, stages, 0, 1, &b, 0, nullptr, 0, nullptr);
 }
 
 // ---- pipelines ----
@@ -1345,6 +1493,8 @@ void make_set(Variant& v, VkShaderStageFlags stages) {
     for (auto& x : v.info.slots) {
         b.push_back({x.binding, descriptor_type(x.kind), x.count, stages, nullptr});
         if (x.kind == dxbc::Kind::Constants) v.constants.push_back(x);
+        if (x.binding >= dxbc::kUavs) v.uses_uav = v.full_sync = true;
+        if (x.kind == dxbc::Kind::Texture && stages != VK_SHADER_STAGE_FRAGMENT_BIT) v.full_sync = true;
     }
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, u32(b.size()), b.data()};
     VK(vkCreateDescriptorSetLayout(g_dev, &li, nullptr, &v.set));
@@ -1701,6 +1851,7 @@ u32 primitives_of(u32 topology, u32 count) {
 struct PassKey {
     VkFormat color[8], deep;
     u32 samples, clears;  // clears: a bit for each colour, 0x100 depth, 0x200 stencil
+    u32 read_only_depth;
 };
 struct PassHash {
     size_t operator()(const PassKey& k) const { return hash(&k, sizeof k); }
@@ -1725,7 +1876,10 @@ VkRenderPass render_pass(const PassKey& k) {
         color[i] = {VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_GENERAL};
         if (k.color[i]) color[i].attachment = add(k.color[i], k.clears >> i & 1, false), colors = i + 1;
     }
-    if (k.deep) deep.attachment = add(k.deep, k.clears & 0x100, k.clears & 0x200);
+    if (k.deep) {
+        deep.attachment = add(k.deep, k.clears & 0x100, k.clears & 0x200);
+        if (k.read_only_depth) a[deep.attachment].storeOp = a[deep.attachment].stencilStoreOp = VK_ATTACHMENT_STORE_OP_NONE;
+    }
     VkSubpassDescription s{};
     s.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
     s.colorAttachmentCount = colors;
@@ -1734,6 +1888,58 @@ VkRenderPass render_pass(const PassKey& k) {
     VkRenderPassCreateInfo i{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, nullptr, 0, n, a, 1, &s, 0, nullptr};
     VK(vkCreateRenderPass(g_dev, &i, nullptr, &it->second));
     return it->second;
+}
+
+// The render-pass path frequently returns to the same views. Keep a bounded
+// cache and retire framebuffer handles with the queue work that last used them.
+struct FramebufferKey {
+    VkRenderPass pass;
+    std::array<VkImageView, 9> views{};
+    u32 width, height, layers, count;
+    bool operator==(const FramebufferKey&) const = default;
+};
+struct CachedFramebuffer {
+    FramebufferKey key;
+    VkFramebuffer framebuffer;
+    u64 last_use;
+};
+constexpr size_t kFramebufferCacheSize = 64;
+std::vector<CachedFramebuffer> g_framebuffers;
+u64 g_framebuffer_use = 0;
+
+void retire_framebuffer(VkFramebuffer f) {
+    later([f] { vkDestroyFramebuffer(g_dev, f, nullptr); });
+}
+
+VkFramebuffer framebuffer(const VkFramebufferCreateInfo& info) {
+    FramebufferKey key{info.renderPass, {}, info.width, info.height, info.layers, info.attachmentCount};
+    if (info.attachmentCount) std::copy_n(info.pAttachments, info.attachmentCount, key.views.begin());
+    const u64 now = ++g_framebuffer_use;
+    auto found = std::find_if(g_framebuffers.begin(), g_framebuffers.end(), [&](const auto& f) { return f.key == key; });
+    if (found != g_framebuffers.end()) {
+        found->last_use = now;
+        return found->framebuffer;
+    }
+    if (g_framebuffers.size() == kFramebufferCacheSize) {
+        auto oldest = std::min_element(g_framebuffers.begin(), g_framebuffers.end(),
+            [](const auto& a, const auto& b) { return a.last_use < b.last_use; });
+        retire_framebuffer(oldest->framebuffer);
+        if (oldest != std::prev(g_framebuffers.end())) *oldest = std::move(g_framebuffers.back());
+        g_framebuffers.pop_back();
+    }
+    VkFramebuffer f;
+    VK(vkCreateFramebuffer(g_dev, &info, nullptr, &f));
+    g_framebuffers.push_back({key, f, now});
+    return f;
+}
+
+void forget_framebuffers(VkImageView view) {
+    if (!view) return;
+    std::erase_if(g_framebuffers, [&](const CachedFramebuffer& f) {
+        if (std::find(f.key.views.begin(), f.key.views.end(), view) == f.key.views.end()) return false;
+        retire_framebuffer(f.framebuffer);
+        return true;
+    });
 }
 
 struct Baked {  // what newer GPUs are told while drawing
@@ -1754,6 +1960,7 @@ struct PipelineKey {
 struct Pipeline {
     VkPipeline pipeline = {};
     VkPipelineLayout layout = {};
+    bool read_only_depth = false;
 };
 struct KeyHash {
     size_t operator()(const PipelineKey& k) const { return hash(&k, sizeof k); }
@@ -1902,6 +2109,7 @@ Pipeline make_pipeline(const PipelineKey& k) {
         ds.depthWriteEnable = k.baked.depth_write;
         ds.depthCompareOp = VkCompareOp(k.baked.depth_func);
         ds.stencilTestEnable = k.baked.stencil;
+        p.read_only_depth = !ds.stencilTestEnable && !(ds.depthTestEnable && ds.depthWriteEnable);
         ds.front = k.baked.face[0];
         ds.back = k.baked.face[1];
     }
@@ -1962,6 +2170,7 @@ struct Stage {
     u32 shader = 0;
     u32 constants[16] = {}, textures[128] = {}, samplers[16] = {};
     u32 constants_at[16] = {};         // where in its buffer each begins
+    u32 constants_size[16] = {};       // visible bytes, before clipping to the resource
     bool dirty = true;                 // the set has to be written again
     VkDescriptorSet set = {};          // the last one,
     Variant* set_for = nullptr;        // for this,
@@ -1987,6 +2196,11 @@ Context* g_ctx;
 // What the command buffer has. Everything is set again when `g_fresh` says so.
 struct Recorded {
     bool rendering = false;
+    bool detached = false;   // logical targets changed without a draw yet
+    bool attachmentless = false;
+    bool full_sync = false;
+    const View* color[8] = {};
+    const View* depth = nullptr;
     bool fresh = true;       // nothing is set in this command buffer
     bool state = true;       // some dynamic state changed
     bool vertices = true;
@@ -1998,7 +2212,8 @@ struct Recorded {
 
 struct Clear {
     std::shared_ptr<View> view;
-    ClearCmd is;
+    VkImageAspectFlags aspects;
+    VkClearValue value;
 };
 std::vector<Clear> g_clears;  // wait for the next rendering to their view
 
@@ -2013,12 +2228,85 @@ std::vector<ActiveQuery> g_queries;
 std::shared_ptr<QuerySlot> g_counting[kPools];
 bool g_restart = false;  // the queries that are open have to begin again
 
+void split_queries() {
+    g_restart = true;
+    for (auto& s : g_counting)
+        if (s) vkCmdEndQuery(g_cmd, s->in, s->at), s = nullptr;
+}
+
 void end_rendering() {
     if (!g_rec.rendering) return;
+    // Occlusion queries live entirely inside a render pass. A D3D query
+    // spanning passes is the sum of the slots recorded in those passes.
+    split_queries();
     if (g_old) vkCmdEndRenderPass(g_cmd);
     else vkCmdEndRendering(g_cmd);
     g_rec.rendering = false;
-    g_dirty = true;
+    g_rec.detached = false;
+    if (g_rec.full_sync) g_dirty = true;
+    else g_attachments_pending = true;
+}
+
+// D3D clients often unbind and restore attachments between draws. Keep the
+// tile contents only across state commands, with identical views in every slot.
+bool matches_pass(const TargetsCmd& t) {
+    auto same = [](const View* v, u32 id) { return id ? v && v->view && v == g_views.get(id) : !v; };
+    if (g_rec.attachmentless || !same(g_rec.depth, t.depth)) return false;
+    for (u32 i = 0; i < 8; ++i)
+        if (!same(g_rec.color[i], t.target[i])) return false;
+    return true;
+}
+
+bool state_only(Op op) {
+    switch (op) {
+    case Op::Pad: case Op::Targets: case Op::VertexBuffers: case Op::IndexBuffer:
+    case Op::Topology: case Op::Layout: case Op::Shader: case Op::Constants:
+    case Op::Textures: case Op::Samplers: case Op::Viewports: case Op::Scissors:
+    case Op::Blend: case Op::DepthState: case Op::Raster: case Op::MoveBuffer:
+        return true;
+    default: return false;
+    }
+}
+
+// STORE_OP_NONE preserves the old contents only if neither aspect is written.
+// Inspect just the contiguous, published suffix of the ring. Never wait for
+// more commands or split a pass to use NONE. A temporary unbind can be undone
+// by another Targets before the first non-state command (see run).
+bool depth_stays_read_only(std::span<const u8> next) {
+    auto read_only = [](u32 id) {
+        auto* d = g_depths.get(id);
+        return d && !d->is.stencil && !(d->is.enable && d->is.write);
+    };
+    u32 depth = g_ctx->depth;
+    if (!read_only(depth)) return false;
+    bool detached = false;
+    for (u32 i = 0; i < 128 && next.size() >= sizeof(Command); ++i) {
+        const auto* c = reinterpret_cast<const Command*>(next.data());
+        const u32 size = c->size;
+        if (size < sizeof(Command) || size > next.size() || (size & 7)) return false;
+        if (detached && !state_only(c->op)) return true;
+        switch (c->op) {
+        case Op::Flush: case Op::Context: case Op::DrawAuto:
+            return true;  // unconditional end_rendering before any further draws
+        case Op::Targets:
+            if (size < sizeof(TargetsCmd)) return false;
+            detached = !matches_pass(*static_cast<const TargetsCmd*>(c));
+            break;
+        case Op::DepthState:
+            if (size < sizeof(ObjectCmd)) return false;
+            depth = static_cast<const ObjectCmd*>(c)->id;
+            break;
+        case Op::Draw: case Op::DrawIndexed: case Op::DrawIndirect:
+            if (!read_only(depth)) return false;
+            break;
+        case Op::CreateBuffer: case Op::DestroyBuffer: case Op::BeginQuery: case Op::EndQuery:
+            break;
+        default:
+            if (!state_only(c->op)) return false;  // includes clears and depth/view lifetime changes
+        }
+        next = next.subspan(size);
+    }
+    return false;
 }
 
 VkClearValue clear_value(const ClearCmd& c, const View& v) {
@@ -2033,11 +2321,13 @@ VkClearValue clear_value(const ClearCmd& c, const View& v) {
     return x;
 }
 
-void render_to(const std::shared_ptr<View>* color, u32 n, const std::shared_ptr<View>& depth, VkExtent2D none) {
-    before_use();
+void render_to(const std::shared_ptr<View>* color, u32 n, const std::shared_ptr<View>& depth, VkExtent2D none, bool full = false,
+               std::span<const u8> next = {}) {
+    before_pass(full);
+    g_rec.full_sync = full;
     VkRenderingAttachmentInfo a[8], d{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, s;
     u32 w = ~0u, h = ~0u, layers = ~0u;
-    auto attach = [&](VkRenderingAttachmentInfo& i, const std::shared_ptr<View>& v, u32 aspect) {
+    auto attach = [&](VkRenderingAttachmentInfo& i, const std::shared_ptr<View>& v, VkImageAspectFlagBits aspect) {
         i = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         if (!v || !v->view) return;
         i.imageView = v->view;
@@ -2046,16 +2336,17 @@ void render_to(const std::shared_ptr<View>* color, u32 n, const std::shared_ptr<
         i.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         w = std::min(w, v->width), h = std::min(h, v->height), layers = std::min(layers, std::max(1u, v->is.count));
         for (auto& c : g_clears)
-            if (c.view == v && (!aspect || (c.is.flags & aspect))) {
+            if (c.view == v && (c.aspects & aspect)) {
                 i.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-                i.clearValue = clear_value(c.is, *v);
+                i.clearValue = c.value;
+                break;
             }
     };
-    for (u32 i = 0; i < n; ++i) attach(a[i], color[i], 0);
+    for (u32 i = 0; i < n; ++i) attach(a[i], color[i], VK_IMAGE_ASPECT_COLOR_BIT);
     VkRenderingInfo r{VK_STRUCTURE_TYPE_RENDERING_INFO};
     if (depth) {
-        attach(d, depth, 1);
-        attach(s, depth, 2);
+        attach(d, depth, VK_IMAGE_ASPECT_DEPTH_BIT);
+        attach(s, depth, VK_IMAGE_ASPECT_STENCIL_BIT);
         r.pDepthAttachment = &d;
         if (depth->image->aspects() & VK_IMAGE_ASPECT_STENCIL_BIT) r.pStencilAttachment = &s;
     }
@@ -2083,14 +2374,13 @@ void render_to(const std::shared_ptr<View>* color, u32 n, const std::shared_ptr<
             k.deep = depth->format;
             k.samples = depth->samples;
             k.clears |= (d.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? 0x100 : 0) | (r.pStencilAttachment && s.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR ? 0x200 : 0);
+            if (g_store_none && !(k.clears & 0x300) && !next.empty() && depth_stays_read_only(next)) k.read_only_depth = 1;
             clears[m].depthStencil = {d.clearValue.depthStencil.depth, r.pStencilAttachment ? s.clearValue.depthStencil.stencil : 0};
             views[m++] = d.imageView;
         }
         VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, nullptr, 0, render_pass(k), m, views,
                                    std::min(w, g_props.limits.maxFramebufferWidth), std::min(h, g_props.limits.maxFramebufferHeight), layers};
-        VkFramebuffer f;
-        VK(vkCreateFramebuffer(g_dev, &fi, nullptr, &f));
-        later([f] { vkDestroyFramebuffer(g_dev, f, nullptr); });
+        VkFramebuffer f = framebuffer(fi);
         VkRenderPassBeginInfo b{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, nullptr, fi.renderPass, f, {{0, 0}, {fi.width, fi.height}}, m, clears};
         vkCmdBeginRenderPass(g_cmd, &b, VK_SUBPASS_CONTENTS_INLINE);
         g_rec.rendering = true;
@@ -2104,17 +2394,17 @@ void render_to(const std::shared_ptr<View>* color, u32 n, const std::shared_ptr<
     g_rec.rendering = true;
 }
 
-// Does the clears that no rendering has taken up.
+// render_to consumes all pending aspects of this view, so keep it alive across the erase.
+void flush_clear(std::shared_ptr<View> v) {
+    if (v->is.kind == ViewKind::Depth) render_to(nullptr, 0, v, {});
+    else render_to(&v, 1, nullptr, {});
+    end_rendering();
+}
+
 void flush_clears() {
     if (g_clears.empty()) return;
     end_rendering();
-    while (!g_clears.empty()) {
-        auto v = g_clears.front().view;  // in their order: two can be of views of the same image
-        if (v->is.kind == ViewKind::Depth) render_to(nullptr, 0, v, {});
-        else render_to(&v, 1, nullptr, {});
-        end_rendering();
-        std::erase_if(g_clears, [&](auto& c) { return c.view == v; });
-    }
+    while (!g_clears.empty()) flush_clear(g_clears.front().view);
 }
 // Before anything that is not drawing.
 void outside() {
@@ -2123,28 +2413,63 @@ void outside() {
     before_use();
 }
 
+// Buffer-only transfers cannot observe pending image clears. Keep those for
+// the next attachment load, while still ordering all recorded GPU commands.
+void buffer_transfer() {
+    end_rendering();
+    before_use();
+}
+
 VkSampleCountFlagBits samples_of(u32 n) { return VkSampleCountFlagBits(n ? n : 1); }
 
-bool begin_rendering() {
+// Both loadOp and vkCmdClearAttachments are confined to the smallest attachment in render_to.
+// Return the colour slot (ignored for depth) only if the pass covers the whole view.
+u32 clear_slot(const View& v) {
+    if (g_old && (v.width > g_props.limits.maxFramebufferWidth || v.height > g_props.limits.maxFramebufferHeight)) return VK_ATTACHMENT_UNUSED;
     auto& t = g_ctx->targets;
-    if (g_rec.rendering) return true;
-    std::shared_ptr<View> c[8], d = t.depth ? g_views[t.depth] : nullptr;
-    u32 n = 0;
+    u32 slot = VK_ATTACHMENT_UNUSED;
+    auto covers = [&](u32 id, u32 i) {
+        const View* a = g_views.get(id);
+        if (!a || !a->view) return true;
+        if (a == &v) slot = i;
+        return a->width >= v.width && a->height >= v.height && std::max(1u, a->is.count) >= std::max(1u, v.is.count);
+    };
+    if (!covers(t.depth, 0)) return VK_ATTACHMENT_UNUSED;
     for (u32 i = 0; i < 8; ++i)
-        if (t.target[i] && (c[i] = g_views[t.target[i]])) n = i + 1;
-    // A clear of a view that is not among them could be of the same image.
-    for (auto& x : g_clears) {
-        bool here = x.view == d;
-        for (u32 i = 0; i < n; ++i) here |= x.view == c[i];
-        if (!here) {
-            flush_clears();
-            break;
-        }
+        if (t.target[i] && !covers(t.target[i], i)) return VK_ATTACHMENT_UNUSED;
+    return slot;
+}
+
+void begin_rendering(bool full, std::span<const u8> next) {
+    auto& t = g_ctx->targets;
+    // Even the second draw in a pass can switch to a vertex shader that
+    // samples an earlier target. Complete the outstanding dependency first.
+    if (full && g_attachments_pending) end_rendering();
+    if (g_rec.rendering) {
+        g_rec.full_sync |= full;
+        return;
+    }
+    std::shared_ptr<View> c[8], d = t.depth ? g_views[t.depth] : nullptr;
+    if (d && !d->view) d.reset();
+    u32 n = 0;
+    for (u32 i = 0; i < 8; ++i) {
+        if (!t.target[i] || !(c[i] = g_views[t.target[i]])) continue;
+        if (c[i]->view) n = i + 1;
+        else c[i].reset();
+    }
+    // Only one view per image can be pending. Keep loadOp=CLEAR for the draw even if
+    // other images need clearing first.
+    for (size_t i = 0; i < g_clears.size();) {
+        const auto& v = g_clears[i].view;
+        if (clear_slot(*v) != VK_ATTACHMENT_UNUSED) ++i;
+        else flush_clear(v);
     }
     VkExtent2D none{1, 1};
     if (g_ctx->viewports.count) none = {u32(std::max(1.f, g_ctx->viewports.v[0][0] + g_ctx->viewports.v[0][2])), u32(std::max(1.f, g_ctx->viewports.v[0][1] + g_ctx->viewports.v[0][3]))};
-    render_to(c, n, d, none);
-    return true;
+    g_rec.attachmentless = !n && !d;
+    for (u32 i = 0; i < 8; ++i) g_rec.color[i] = c[i].get();
+    g_rec.depth = d.get();
+    render_to(c, n, d, none, full, next);
 }
 
 // ---- views ----
@@ -2183,9 +2508,9 @@ VkImageView make_view(const ViewCmd& c, Image& im, u32 dimension, VkFormat* form
         const VkComponentSwizzle was[] = {i.components.r, i.components.g, i.components.b, i.components.a};
         VkComponentSwizzle* now[] = {&i.components.r, &i.components.g, &i.components.b, &i.components.a};
         for (u32 k = 0; k < 4; ++k) {
-            const u32 from = c.swizzle >> (8 * k) & 7;
+            const u32 from = c.swizzle >> (8 * k) & 0xff;
             if (from == 1 || from == 2) *now[k] = from == 1 ? VK_COMPONENT_SWIZZLE_ZERO : VK_COMPONENT_SWIZZLE_ONE;
-            else if (from >= 3) *now[k] = was[from - 3] ? was[from - 3] : VkComponentSwizzle(VK_COMPONENT_SWIZZLE_R + from - 3);
+            else if (from >= 3 && from <= 6) *now[k] = was[from - 3] ? was[from - 3] : VkComponentSwizzle(VK_COMPONENT_SWIZZLE_R + from - 3);
         }
     }
     if (im.is.dimension == 3 && c.kind != ViewKind::Target) i.viewType = VK_IMAGE_VIEW_TYPE_3D;
@@ -2205,6 +2530,27 @@ VkImageView make_view(const ViewCmd& c, Image& im, u32 dimension, VkFormat* form
         return {};
     }
     return v;
+}
+
+void materialize(Image& im, const TransferCmd* upload = nullptr);
+
+// An SRV bind alone does not read the image. A transfer may have bound the
+// image since the view was requested. BC decoding can submit commands, so
+// call it before recording work that belongs to the consuming draw or dispatch.
+bool prepare_texture_views(Stage& s, const Variant& variant) {
+    if (!s.dirty && s.set_for == &variant) return false;
+    bool changed = false;
+    for (const auto& slot : variant.info.slots) {
+        if (slot.kind != dxbc::Kind::Texture || slot.binding < dxbc::kResources || slot.binding >= dxbc::kUavs) continue;
+        View* v = g_views.get(s.textures[slot.slot]);
+        if (!v || !v->deferred) continue;
+        materialize(*v->image);
+        v->view = make_view(v->is, *v->image, v->is.dimension, &v->format);
+        v->deferred = !v->view;
+        changed |= v->view != VK_NULL_HANDLE;
+    }
+    if (changed) s.dirty = true;
+    return changed;
 }
 
 // The driver interface does not say whether a view is of an array: the shader does.
@@ -2233,7 +2579,8 @@ void create_view(const ViewCmd& c) {
         auto im = g_images[c.resource];
         if (!im) return;
         v->image = im;
-        v->view = make_view(c, *im, c.dimension, &v->format);
+        if (im->memory.block != ~0u) v->view = make_view(c, *im, c.dimension, &v->format);
+        else v->deferred = true;
         v->width = im->width(c.mip);
         v->height = im->height(c.mip);
         v->samples = std::max(1u, im->is.samples);
@@ -2327,18 +2674,71 @@ void make_nothing() {
     g_dirty = true;
 }
 
-// Binds the set of one stage for shader variant v. Returns whether anything was written.
-void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipelineBindPoint point, const u32* uavs, u32 uav_start, u32 uav_count) {
-    u32 offsets[16], n = 0;
+std::pair<VkBuffer, void*> scratch(u64 size, VkBufferUsageFlags usage, bool persistent = false);
+
+struct UniformBindings {
     VkBuffer buffers[16];
-    bool same = !s.dirty && s.set_for == v;
-    for (auto& c : v->constants) {
-        Buffer* b = use_buffer(s.constants[c.slot]);
-        buffers[n] = b ? g_arenas[b->at.arena].buffer : VkBuffer{};
-        offsets[n] = b ? b->at.offset + s.constants_at[c.slot] : 0;
-        if (same && buffers[n] != s.set_buffers[n]) same = false;
-        ++n;
+    u32 offsets[16];
+};
+
+// Only short or unaligned windows need a copy. Pad on the GPU, before the pass,
+// so even a just-written buffer reads zero past the D3D window on devices without
+// robustBufferAccess2. Keep one page per submission and retire overflow at its fence.
+void prepare_uniforms(const Stage& s, const Variant& v, UniformBindings& out, bool& copying) {
+    constexpr u32 page = 256 << 10;
+    const u32 mask = u32(g_props.limits.minUniformBufferOffsetAlignment) - 1;
+    for (size_t n = 0; n < v.constants.size(); ++n) {
+        const auto& c = v.constants[n];
+        const Buffer* b = g_buffers.get(s.constants[c.slot]);
+        u32 first = s.constants_at[c.slot];
+        out.buffers[n] = {};
+        out.offsets[n] = 0;
+        if (!b || first >= b->size || !b->at.arena || b->at.arena >= std::size(g_arenas)) continue;
+        const auto& a = g_arenas[b->at.arena];
+        u64 at = u64(b->at.offset) + first;
+        if (!a.buffer || at >= a.size || at > ~0u || (at & 3)) continue;
+        u32 bytes = std::min({c.bytes, s.constants_size[c.slot], b->size - first, u32(std::min<u64>(65536, a.size - at))}) & ~3u;
+        if (!bytes) continue;
+        track({b->at.arena, u32(at)}, bytes);
+        if (bytes == c.bytes && !(at & mask)) {
+            out.buffers[n] = a.buffer;
+            out.offsets[n] = u32(at);
+            continue;
+        }
+        auto& cached = g_now->padded[u32(v.info.stage)][c.slot];
+        if (cached.epoch == g_now->uniform_epoch && cached.arena == b->at.arena && cached.offset == at &&
+            cached.bytes == bytes && cached.declared == c.bytes) {
+            out.buffers[n] = cached.buffer;
+            out.offsets[n] = cached.pos;
+            continue;
+        }
+        if (!copying) buffer_transfer();
+        copying = true;
+        auto& dest = g_now->uniform_current;
+        u32 pos = (g_now->uniform_used + mask) & ~mask;
+        if (!dest || pos + c.bytes > page) {
+            dest = scratch(page, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, !g_now->uniform_page).first;
+            if (!g_now->uniform_page) g_now->uniform_page = dest;
+            pos = 0;
+        }
+        VkBufferCopy copy{at, pos, bytes};
+        vkCmdCopyBuffer(g_cmd, a.buffer, dest, 1, &copy);
+        if (bytes < c.bytes) vkCmdFillBuffer(g_cmd, dest, pos + bytes, c.bytes - bytes, 0);
+        g_now->uniform_used = pos + c.bytes;
+        cached = {g_now->uniform_epoch, b->at.arena, u32(at), bytes, c.bytes, dest, pos};
+        out.buffers[n] = dest;
+        out.offsets[n] = pos;
+        g_dirty = true;
     }
+}
+
+// The descriptor range is fixed by the shader variant, even for padded windows.
+void bind_stage(Stage& s, Variant* v, const UniformBindings& uniform, VkPipelineLayout layout, u32 set, VkPipelineBindPoint point, const u32* uavs, u32 uav_start, u32 uav_count) {
+    const auto* buffers = uniform.buffers;
+    const auto* offsets = uniform.offsets;
+    u32 n = u32(v->constants.size());
+    bool same = !s.dirty && s.set_for == v;
+    if (same && memcmp(buffers, s.set_buffers, n * sizeof *buffers)) same = false;
     if (!same) {
         s.set = {};
         if (!v->info.slots.empty()) {
@@ -2366,7 +2766,7 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
                 }
                 switch (x.kind) {
                 case dxbc::Kind::Constants:
-                    bi.push_back({buffers[cb] ? buffers[cb] : g_nothing[0].buffer, 0, buffers[cb] ? 65536 : VK_WHOLE_SIZE});
+                    bi.push_back({buffers[cb] ? buffers[cb] : g_nothing[0].buffer, 0, buffers[cb] ? x.bytes : VK_WHOLE_SIZE});
                     ++cb;
                     d.pBufferInfo = &bi.back();
                     break;
@@ -2702,13 +3102,13 @@ void set_vertices() {
 }
 
 bool g_streaming = false;
+bool g_draw_uav = false;
 
 // At the first draw: a query with nothing in it makes PowerVR lose the device.
 void start_queries() {
     if (!g_restart) return;
     g_restart = false;
     if (g_queries.empty()) return;
-    end_rendering();
     for (auto& q : g_queries) {
         auto& s = g_counting[q.pool()];
         if (!s) {
@@ -2721,12 +3121,42 @@ void start_queries() {
     }
 }
 
-bool before_draw() {
+bool step_instances(u32 first, u32 count);
+
+bool before_draw(u32 first, u32 count, bool& stepped, std::span<const u8> next) {
     if (!g_ctx || !prepare_pipeline()) return false;
     auto& x = *g_ctx;
-    // Moving buffers and textures into place may need work outside of rendering: there is none now.
+    for (u32 i = 0; i < 5; ++i)
+        if (g_vs[i]) prepare_texture_views(x.stage[i], *g_vs[i]);
+    stepped = step_instances(first, count);
+    UniformBindings uniform[5];
+    bool copying = false;
+    Shader* so = g_shaders.get(x.stage[2].shader);
+    bool full = so && !so->so.empty();
+    g_draw_uav = false;
+    for (u32 i = 0; i < 5; ++i) {
+        if (!g_vs[i]) continue;
+        // Only an attachment can need the pending attachment dependency.
+        // A static sampled texture cannot have been written by an earlier pass.
+        if (!full && g_vs[i]->full_sync) {
+            full = g_vs[i]->uses_uav;
+            for (auto& slot : g_vs[i]->info.slots) {
+                if (full || slot.kind != dxbc::Kind::Texture) continue;
+                const View* v = g_views.get(x.stage[i].textures[slot.slot]);
+                if (v && v->image && (v->image->is.bind != 8 || v->image->other)) full = true;
+            }
+        }
+        g_draw_uav |= g_vs[i]->uses_uav;
+        prepare_uniforms(x.stage[i], *g_vs[i], uniform[i], copying);
+    }
+    // Shader storage accesses are not ordered by attachment dependencies.
+    // Order both previous reads before this write and this write before later reads.
+    if (g_draw_uav) end_rendering();
+    // The published suffix follows the entire draw. Only its last iteration
+    // can start a NONE pass, after any internal transfers and pass restarts.
+    if (g_first_pass || !g_pipe->read_only_depth) next = {};
+    begin_rendering(full, next);
     start_queries();
-    begin_rendering();
     if (g_rec.pipeline != g_pipe->pipeline) {
         vkCmdBindPipeline(g_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe->pipeline);
         g_rec.pipeline = g_pipe->pipeline;
@@ -2735,10 +3165,9 @@ bool before_draw() {
         g_rec.layout = g_pipe->layout;
     }
     for (u32 i = 0; i < 5; ++i)
-        if (g_vs[i]) bind_stage(x.stage[i], g_vs[i], g_pipe->layout, set_of(i), VK_PIPELINE_BIND_POINT_GRAPHICS, x.targets.uav, x.targets.uav_start, x.targets.uav_count);
+        if (g_vs[i]) bind_stage(x.stage[i], g_vs[i], uniform[i], g_pipe->layout, set_of(i), VK_PIPELINE_BIND_POINT_GRAPHICS, x.targets.uav, x.targets.uav_start, x.targets.uav_count);
     if (g_rec.state) set_state();
     if (g_rec.vertices) set_vertices();
-    Shader* so = g_shaders.get(x.stage[2].shader);
     g_streaming = false;
     if (so && !so->so.empty() && !our_streams() && !g_first_pass) {
         VkBuffer b[4], c[4];
@@ -2770,13 +3199,16 @@ void after_draw() {
         u32 n = 0;
         for (; n < 4 && g_buffers.get(g_ctx->streams.buffer[n]); ++n) c[n] = g_arenas[g_ctx->streams.counter[n].arena].buffer, co[n] = g_ctx->streams.counter[n].offset;
         p_end_xfb(g_cmd, 0, n, c, co);
+    }
+    if (g_streaming || g_draw_uav) {
+        ++g_now->uniform_epoch;
         end_rendering();  // the next draw may go on where this one stopped
         g_dirty = true;
     }
 }
 
 // Memory of our own, such as for texels on their way to an image. Lives until the submission is done.
-std::pair<VkBuffer, void*> scratch(u64 size, VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT) {
+std::pair<VkBuffer, void*> scratch(u64 size, VkBufferUsageFlags usage, bool persistent) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, size, usage};
     VkBuffer b;
     VkDeviceMemory m;
@@ -2788,7 +3220,7 @@ std::pair<VkBuffer, void*> scratch(u64 size, VkBufferUsageFlags usage = VK_BUFFE
     VK(vkAllocateMemory(g_dev, &ma, nullptr, &m));
     VK(vkBindBufferMemory(g_dev, b, m, 0));
     VK(vkMapMemory(g_dev, m, 0, VK_WHOLE_SIZE, 0, &p));
-    later([b, m] {
+    if (!persistent) later([b, m] {
         vkDestroyBuffer(g_dev, b, nullptr);
         vkFreeMemory(g_dev, m, nullptr);
     });
@@ -2810,7 +3242,7 @@ bool step_instances(u32 first, u32 count) {
             if (from < q->size) r.push_back({q->at.offset + from, u64(first + i) * v.stride, std::min<u64>(v.stride, q->size - from)});
         }
         if (r.empty()) continue;
-        if (!any) outside();
+        if (!any) buffer_transfer();
         any = true;
         VkBuffer b = scratch(u64(first + count) * v.stride, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT).first;
         vkCmdCopyBuffer(g_cmd, g_arenas[q->at.arena].buffer, b, u32(r.size()), r.data());
@@ -2822,23 +3254,23 @@ bool step_instances(u32 first, u32 count) {
 
 // Everything around a draw, whose commands f gives.
 template <typename F>
-void draw(F f, u32 first = 0, u32 count = 0) {
+void draw(F f, u32 first = 0, u32 count = 0, std::span<const u8> next = {}) {
     if (!g_ctx) return;
-    bool stepped = step_instances(first, count);
     g_passes = two_passes() ? 2 : 1;
     for (u32 i = 0; i < g_passes; ++i) {
         g_first_pass = g_passes == 2 && i == 0;
         if (g_passes == 2) g_rec.pipeline_dirty = true;
-        if (!before_draw()) break;
+        bool stepped = false;
+        if (!before_draw(first, count, stepped, next)) break;
         f();
         after_draw();
+        if (stepped) {
+            std::fill_n(g_stepped, 33, Stepped{});
+            g_rec.vertices = true;
+        }
     }
     if (g_passes == 2) g_rec.pipeline_dirty = true;
     g_passes = 1;
-    if (stepped) {
-        std::fill_n(g_stepped, 33, Stepped{});
-        g_rec.vertices = true;
-    }
 }
 
 u32 g_flushed = 0;  // the serial of the last submission
@@ -2956,6 +3388,8 @@ void stream_out(const DrawCmd& k) {
     if (geometry) keys[1].texels = x.stage[2].texels;
     Merged* m = merged(vertex, geometry, keys, x.layout, x.topology, g_index_bits, x.stage[2].shader);
     if (!m) return;
+    prepare_texture_views(x.stage[1], m->vertex);
+    if (geometry) prepare_texture_views(x.stage[2], m->geometry);
 
     static VkBuffer records;
     static VkDeviceMemory memory;
@@ -2982,10 +3416,17 @@ void stream_out(const DrawCmd& k) {
     for (u64 first = 0; first < total; first += batch) {
         const u32 n = u32(std::min(batch, total - first));
         outside();
+        // Each batch starts a new submission. Prepare both stages' constant windows
+        // together so the dispatch sees the padded copies through one barrier.
+        UniformBindings vertex_uniform, geometry_uniform;
+        bool copying = false;
+        prepare_uniforms(x.stage[1], m->vertex, vertex_uniform, copying);
+        if (geometry) prepare_uniforms(x.stage[2], m->geometry, geometry_uniform, copying);
+        if (copying) before_use();
         vkCmdBindPipeline(g_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m->pipeline);
         x.stage[1].bound = x.stage[2].bound = false;
-        bind_stage(x.stage[1], &m->vertex, m->pipeline_layout, set_of(1), VK_PIPELINE_BIND_POINT_COMPUTE, nullptr, 0, 0);
-        if (geometry) bind_stage(x.stage[2], &m->geometry, m->pipeline_layout, set_of(2), VK_PIPELINE_BIND_POINT_COMPUTE, nullptr, 0, 0);
+        bind_stage(x.stage[1], &m->vertex, vertex_uniform, m->pipeline_layout, set_of(1), VK_PIPELINE_BIND_POINT_COMPUTE, nullptr, 0, 0);
+        if (geometry) bind_stage(x.stage[2], &m->geometry, geometry_uniform, m->pipeline_layout, set_of(2), VK_PIPELINE_BIND_POINT_COMPUTE, nullptr, 0, 0);
         bind_fetch(*m, k, primitives, VK_PIPELINE_BIND_POINT_COMPUTE, m->pipeline_layout, records, n, u32(first));
         for (u32 i = 0; i < 4; ++i)
             if (use_buffer(x.streams.buffer[i], true)) track(x.streams.counter[i], 4, true);
@@ -3016,12 +3457,12 @@ bool makes_geometry() {
     return s && (our_geometry() || our_streams());
 }
 
-void draw_vertices(const DrawCmd& k, bool indexed) {
+void draw_vertices(const DrawCmd& k, bool indexed, std::span<const u8> next = {}) {
     auto plain = [&] {
         if (indexed) vkCmdDrawIndexed(g_cmd, k.count, k.instances, k.start, k.base, k.first_instance);
         else vkCmdDraw(g_cmd, k.count, k.instances, k.start, k.first_instance);
     };
-    if (!makes_geometry()) return draw(plain, k.first_instance, k.instances);
+    if (!makes_geometry()) return draw(plain, k.first_instance, k.instances, next);
     auto& x = *g_ctx;
     const u32 bits = !indexed ? 0 : x.index_format == 42 ? 32 : 16;
     if (bits != g_index_bits) g_rec.pipeline_dirty = true;
@@ -3030,7 +3471,7 @@ void draw_vertices(const DrawCmd& k, bool indexed) {
         if (x.topology < 33) stream_out(k);
         else log("[gpu] stream output after tessellation: this GPU has none, and ours is only for vertex and geometry shaders");
     }
-    if (!our_geometry()) return draw(plain, k.first_instance, k.instances);
+    if (!our_geometry()) return draw(plain, k.first_instance, k.instances, next);
     const u32 primitives = primitives_of(x.topology, k.count);
     if (!primitives) return;
     draw([&] {
@@ -3038,7 +3479,7 @@ void draw_vertices(const DrawCmd& k, bool indexed) {
         const u64 n = u64(primitives) * g_merged->is.vertices;
         bind_fetch(*g_merged, k, primitives, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe->layout);
         vkCmdDraw(g_cmd, u32(std::min<u64>(n, ~0u)), k.instances, 0, 0);
-    }, k.first_instance, k.instances);
+    }, k.first_instance, k.instances, next);
 }
 
 bool before_dispatch() {
@@ -3052,30 +3493,31 @@ bool before_dispatch() {
     if (!v) return false;
     auto& p = compute_pipeline(v);
     if (!p.pipeline) return false;
+    prepare_texture_views(s, *v);
     outside();
+    UniformBindings uniform;
+    bool copying = false;
+    prepare_uniforms(s, *v, uniform, copying);
+    if (copying) before_use();
     vkCmdBindPipeline(g_cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
     s.bound = false;
-    bind_stage(s, v, p.layout, 0, VK_PIPELINE_BIND_POINT_COMPUTE, g_ctx->compute.uav, g_ctx->compute.start, g_ctx->compute.count);
+    bind_stage(s, v, uniform, p.layout, 0, VK_PIPELINE_BIND_POINT_COMPUTE, g_ctx->compute.uav, g_ctx->compute.start, g_ctx->compute.count);
+    if (v->uses_uav) ++g_now->uniform_epoch;
     return true;
 }
 
-// ---- queries ----
-
-void split_queries() {
-    g_restart = true;
-    for (auto& s : g_counting)
-        if (s) vkCmdEndQuery(g_cmd, s->in, s->at), s = nullptr;
-}
-
+// ---- submissions ----
 
 void flush(u32 serial) {
     g_flushed = serial;
     flush_clears();
     end_rendering();
-    split_queries();
-    barrier();
-    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
-    vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &b, 0, nullptr, 0, nullptr);
+    // Publish to both subsequent submissions and mapped host readers at once.
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT,
+                      VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                         0, 1, &b, 0, nullptr, 0, nullptr);
+    g_attachments_pending = false;
     g_dirty = false;
     VK(vkEndCommandBuffer(g_cmd));
     g_now->serial = serial;
@@ -3116,42 +3558,181 @@ VkBufferImageCopy region(const TransferCmd& c, const Image& im) {
     return r;
 }
 
-void upload_decoded(const TransferCmd& k, const Image& im) {
-    static constexpr u32 kTexel[8] = {0, 4, 4, 4, 1, 2, 8, 4};
-    u32 which = im.format.decode, texel = kTexel[which], block = im.format.bytes, bw = (k.w + 3) / 4, bh = (k.h + 3) / 4, row = bw * 4 * texel;
-    auto [buffer, p] = scratch(u64(row) * bh * 4 * k.d);
-    auto* to = static_cast<u8*>(p);
-    std::vector<u8> line(bw * block);
+// The page belongs to one command buffer and is rewound only after its fence.
+// Large images are transferred in strips, keeping all six buffers under 24 MiB
+// of decoded staging space even for arrays and 3D textures.
+u32 decode_rows(u32 step, u32 rows) {
+    if (!step || step > kDecodePage) die("decoded row too large");
+    g_now->decode_used = (g_now->decode_used + 15) & ~15u;
+    if (kDecodePage - g_now->decode_used < step) flush(g_flushed);
+    if (!g_now->decode_buffer) {
+        auto [buffer, p] = scratch(kDecodePage, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+        g_now->decode_buffer = buffer;
+        g_now->decode_map = static_cast<u8*>(p);
+    }
+    return std::min(rows, (kDecodePage - g_now->decode_used) / step);
+}
+
+// A staging range can be uploaded repeatedly before a fence. Convert into our
+// own page so D24 and the high stencil byte stay intact in the caller's memory.
+void upload_depths(const TransferCmd& k, const Image& im) {
+    VkBufferImageCopy r = region(k, im);
+    r.bufferRowLength = r.bufferImageHeight = 0;
+    const u32 step = k.w * 4;
     for (u32 z = 0; z < k.d; ++z)
-        for (u32 y = 0; y < bh; ++y) {
-            memcpy(line.data(), g_arenas[k.at.arena].map + k.at.offset + u64(z) * k.slice_pitch + u64(y) * k.row_pitch, line.size());
-            for (u32 x = 0; x < bw; ++x) {
-                u8 a[16][4];
-                u16 h[16][4];
-                const u8* from = &line[x * block];
-                bool is_signed = im.is.format == 81 || im.is.format == 84 || im.is.format == 96;
-                switch (which) {
-                case 4: bptc::decode_bc4(from, is_signed, a[0], 1); break;
-                case 5:
-                    bptc::decode_bc4(from, is_signed, a[0], 2);
-                    bptc::decode_bc4(from + 8, is_signed, a[0] + 1, 2);
-                    break;
-                case 6: bptc::decode_bc6h(from, is_signed, h); break;
-                case 7: bptc::decode_bc7(from, a); break;
-                default: bptc::decode_bc123(from, int(which), a);
+        for (u32 y = 0; y < k.h;) {
+            const u32 rows = decode_rows(step, k.h - y);
+            u8* dest = g_now->decode_map + g_now->decode_used;
+            for (u32 i = 0; i < rows; ++i) {
+                const u8* src = g_arenas[k.at.arena].map + k.at.offset + u64(z) * k.slice_pitch + u64(y + i) * k.row_pitch;
+                for (u32 x = 0; x < k.w; ++x, src += 4, dest += 4) {
+                    u32 v;
+                    memcpy(&v, src, 4);
+                    const float f = float((v & 0xFFFFFF) / 16777215.0);
+                    memcpy(dest, &f, 4);
                 }
-                const u8* texels = which == 6 ? reinterpret_cast<u8*>(h) : a[0];
-                for (u32 i = 0; i < 4; ++i)
-                    memcpy(to + (u64(z) * bh * 4 + y * 4 + i) * row + x * 4 * texel, texels + i * 4 * texel, 4 * texel);
             }
+            r.bufferOffset = g_now->decode_used;
+            r.imageOffset = {int(k.x), int(k.y + y), int(k.z + z)};
+            r.imageExtent = {k.w, rows, 1};
+            vkCmdCopyBufferToImage(g_cmd, g_now->decode_buffer, im.image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+            g_now->decode_used += rows * step;
+            g_dirty = true;
+            y += rows;
         }
-    VkBufferImageCopy r{};
-    r.bufferRowLength = bw * 4;
-    r.bufferImageHeight = bh * 4;
-    r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, k.mip, k.layer, 1};
-    r.imageOffset = {int(k.x), int(k.y), int(k.z)};
-    r.imageExtent = {std::min(k.w, im.width(k.mip) - k.x), std::min(k.h, im.height(k.mip) - k.y), k.d};  // whole blocks may reach over the edge
-    vkCmdCopyBufferToImage(g_cmd, buffer, im.image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+}
+
+void upload_decoded(const TransferCmd& k, const Image& im, const u8* src) {
+    static constexpr u32 kTexel[8] = {0, 4, 4, 4, 1, 2, 8, 4};
+    const u32 which = im.format.decode, texel = kTexel[which], block = im.format.bytes;
+    const u32 bw = (k.w + 3) / 4, bh = (k.h + 3) / 4, row = bw * 4 * texel;
+    if (!bw || !bh || !k.d || k.x >= im.width(k.mip) || k.y >= im.height(k.mip)) return;
+    if (!row || row > kDecodePage / 4) die("BC row too large");
+    const bool sign = im.is.format == 81 || im.is.format == 84 || im.is.format == 96;
+    static std::vector<u8> line;  // read a write-combined source in one pass
+    line.resize(bw * block);
+    const u32 step = row * 4;
+    for (u32 z = 0; z < k.d; ++z) {
+        for (u32 y = 0; y < bh && y * 4 < im.height(k.mip) - k.y;) {
+            const u32 count = decode_rows(step, bh - y);
+            u8* to = g_now->decode_map + g_now->decode_used;
+            for (u32 part = 0; part < count; ++part) {
+                memcpy(line.data(), src + u64(z) * k.slice_pitch + u64(y + part) * k.row_pitch, line.size());
+                for (u32 x = 0; x < bw; ++x) {
+                    u8 a[16][4];
+                    u16 h[16][4];
+                    const u8* from = &line[x * block];
+                    switch (which) {
+                    case 4: bptc::decode_bc4(from, sign, a[0], 1); break;
+                    case 5: bptc::decode_bc5(from, sign, a[0]); break;
+                    case 6: bptc::decode_bc6h(from, sign, h); break;
+                    case 7: bptc::decode_bc7(from, a); break;
+                    default: bptc::decode_bc123(from, int(which), a);
+                    }
+                    const u8* pixels = which == 6 ? reinterpret_cast<u8*>(h) : a[0];
+                    for (u32 i = 0; i < 4; ++i)
+                        memcpy(to + (part * 4 + i) * row + x * 4 * texel, pixels + i * 4 * texel, 4 * texel);
+                }
+            }
+            VkBufferImageCopy r{};
+            r.bufferOffset = g_now->decode_used;
+            r.bufferRowLength = bw * 4;
+            r.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, k.mip, k.layer, 1};
+            r.imageOffset = {int(k.x), int(k.y + y * 4), int(k.z + z)};
+            r.imageExtent = {std::min(k.w, im.width(k.mip) - k.x),
+                             std::min(count * 4, std::min(k.h, im.height(k.mip) - k.y) - y * 4), 1};
+            vkCmdCopyBufferToImage(g_cmd, g_now->decode_buffer, im.image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+            g_now->decode_used += count * step;
+            g_dirty = true;
+            y += count;
+        }
+    }
+}
+
+void bind_image(Image& image, const VkMemoryRequirements& r, bool overwrite = false) {
+    auto* im = &image;
+    im->memory = take_memory(r, g_uncompressed && r.size >= 256 << 10);
+    for (VkImage x : {im->image, im->other})
+        if (x) VK(vkBindImageMemory(g_dev, x, g_blocks[im->memory.block].memory, im->memory.offset));
+    end_rendering();
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, 0, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                           VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, im->image, {im->aspects(), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS}};
+    for (VkImage x : {im->image, im->other})
+        if (b.image = x; x) vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    // Windows hands out memory that is zero, and programs count on it. Here it can be what an image before left, or, with the
+    // compression of Mali, what is no picture at all. Blocks cannot be cleared.
+    if (!overwrite && (im->format.block == 1 || im->format.decode)) {
+        barrier();
+        const VkImageSubresourceRange all{im->aspects(), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+        VkClearColorValue none{};
+        if (lacks("zero")) none = {{1, 0, 1, 1}};
+        const VkClearDepthStencilValue near{};
+        if (im->aspects() & VK_IMAGE_ASPECT_COLOR_BIT) vkCmdClearColorImage(g_cmd, im->image, VK_IMAGE_LAYOUT_GENERAL, &none, 1, &all);
+        else vkCmdClearDepthStencilImage(g_cmd, im->image, VK_IMAGE_LAYOUT_GENERAL, &near, 1, &all);
+        barrier();
+        g_dirty = false;  // the initialization barrier already covers all writes
+    }
+}
+
+// Preserve the order of partial updates by taking the normal path as soon as
+// one appears. Whole replacements only need the latest data per level/layer.
+bool keep_packed(Image& im, const TransferCmd& k, const u8* src) {
+    if (im.memory.block != ~0u || k.x || k.y || k.z || k.w != im.width(k.mip) || k.h != im.height(k.mip) || k.d != im.depth(k.mip)) return false;
+    const u32 row = ((k.w + 3) / 4) * im.format.bytes, rows = (k.h + 3) / 4;
+    const u64 slice = u64(row) * rows;
+    if (slice > UINT32_MAX || !row || k.row_pitch < row) return false;
+    auto it = std::find_if(im.packed.begin(), im.packed.end(), [&](auto& p) { return p.transfer.mip == k.mip && p.transfer.layer == k.layer; });
+    auto& level = it == im.packed.end() ? im.packed.emplace_back() : *it;
+    if (!level.bytes) level.bytes.reset(new u8[slice * k.d]);
+    level.transfer = k;
+    level.transfer.row_pitch = row;
+    level.transfer.slice_pitch = u32(slice);
+    for (u32 z = 0; z < k.d; ++z) {
+        u8* dest = level.bytes.get() + z * slice;
+        const u8* from = src + u64(z) * k.slice_pitch;
+        if (k.row_pitch == row) memcpy(dest, from, slice);
+        else for (u32 y = 0; y < rows; ++y) memcpy(dest + u64(y) * row, from + u64(y) * k.row_pitch, row);
+    }
+    return true;
+}
+
+// A direct transfer writes one mip of one layer. Require the entire image
+// and a complete source footprint before omitting the initial clear.
+bool full_upload(const Image& im, const TransferCmd& k) {
+    if (im.format.decode || im.is.mips != 1 || im.is.layers != 1 || k.mip || k.layer || k.x || k.y || k.z ||
+        k.w != im.is.width || k.h != im.is.height || k.d != 1) return false;
+    const u64 row = u64(k.w) * im.format.bytes;
+    if (!row || !k.h || k.row_pitch < row || k.row_pitch % im.format.bytes) return false;
+    const u64 span = u64(k.h - 1) * k.row_pitch + row;
+    return k.slice_pitch >= span && k.slice_pitch % k.row_pitch == 0 && u64(k.at.offset) + span <= g_arenas[k.at.arena].size;
+}
+
+void materialize(Image& im, const TransferCmd* upload) {
+    if (im.memory.block != ~0u) return;
+    VkMemoryRequirements r;
+    vkGetImageMemoryRequirements(g_dev, im.image, &r);
+    if (upload && full_upload(im, *upload)) {
+        // bind_image transitions fresh memory. ImageUploads orders the copy
+        // without flushing unrelated attachment clears or previous uploads.
+        bind_image(im, r, true);
+        return;
+    }
+    outside();
+    // keep_packed accepts only complete subresources and replaces duplicates.
+    // When every mip and layer is present, the following uploads overwrite
+    // every texel before the first reader. Keep zero initialization for holes.
+    const u32 layers = im.is.dimension == 3 ? 1 : im.is.layers;
+    const bool complete = !im.packed.empty() && im.packed.size() == u64(layers) * im.is.mips &&
+        std::all_of(im.packed.begin(), im.packed.end(), [&](const PackedLevel& p) {
+            return p.transfer.layer < layers && p.transfer.mip < im.is.mips;
+        });
+    bind_image(im, r, complete);
+    before_use();
+    for (auto& p : im.packed) {
+        upload_decoded(p.transfer, im, p.bytes.get());
+        p.bytes.reset();
+    }
+    im.packed.clear();
 }
 
 // Between three 32-bit numbers of the program and the four that the image has (g_no_rgb32).
@@ -3226,6 +3807,13 @@ void create_image(const ImageCmd& c) {
         log("[gpu] an image of format %u, %ux%u, bind %x cannot be made (%d)", c.format, c.width, c.height, c.bind, r);
         return;
     }
+    g_images[c.id] = im;
+    // Only BC keeps packed data. Ordinary sampled images bind on the first
+    // transfer or use, without retaining staging memory or copying uploads.
+    if (c.bind == 8 && c.samples <= 1) {
+        if (im->format.block > 1 && im->format.decode && u64(c.width) * c.height >= 128 * 128) return;
+        if (c.dimension == 2 && !im->deep && im->format.block == 1 && !im->format.decode && im->format.bytes) return;
+    }
     VkMemoryRequirements r;
     vkGetImageMemoryRequirements(g_dev, im->image, &r);
     if (pair) {
@@ -3235,28 +3823,7 @@ void create_image(const ImageCmd& c) {
         vkGetImageMemoryRequirements(g_dev, im->other, &o);
         r = {std::max(r.size, o.size), std::max(r.alignment, o.alignment), r.memoryTypeBits & o.memoryTypeBits};
     }
-    im->memory = take_memory(r, g_uncompressed && r.size >= 256 << 10);
-    for (VkImage x : {im->image, im->other})
-        if (x) VK(vkBindImageMemory(g_dev, x, g_blocks[im->memory.block].memory, im->memory.offset));
-    end_rendering();
-    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, 0, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                           VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, im->image, {im->aspects(), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS}};
-    for (VkImage x : {im->image, im->other})
-        if (b.image = x; x) vkCmdPipelineBarrier(g_cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
-    // Windows hands out memory that is zero, and programs count on it. Here it can be what an image before left, or, with the
-    // compression of Mali, what is no picture at all. Blocks cannot be cleared.
-    if (im->format.block == 1 || im->format.decode) {
-        barrier();
-        const VkImageSubresourceRange all{im->aspects(), 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-        VkClearColorValue none{};
-        if (lacks("zero")) none = {{1, 0, 1, 1}};
-        const VkClearDepthStencilValue near{};
-        if (im->aspects() & VK_IMAGE_ASPECT_COLOR_BIT) vkCmdClearColorImage(g_cmd, im->image, VK_IMAGE_LAYOUT_GENERAL, &none, 1, &all);
-        else vkCmdClearDepthStencilImage(g_cmd, im->image, VK_IMAGE_LAYOUT_GENERAL, &near, 1, &all);
-        barrier();
-        g_dirty = true;
-    }
-    g_images[c.id] = im;
+    bind_image(*im, r);
 }
 
 void generate_mips(const View& v) {
@@ -3277,6 +3844,11 @@ void generate_mips(const View& v) {
 }
 
 void drop_image(const std::shared_ptr<Image>& im) {
+    im->packed.clear();
+    if (g_old && !g_framebuffers.empty())
+        for (const auto& v : g_views.at)
+            if (v && v->image == im && (v->is.kind == ViewKind::Target || v->is.kind == ViewKind::Depth))
+                forget_framebuffers(v->view);
     later([im] {
         vkDestroyImage(g_dev, im->image, nullptr);
         vkDestroyImage(g_dev, im->other, nullptr);
@@ -3299,10 +3871,65 @@ static Image* resolve_target(const Image& im) {
     return g_resolve_image.get();
 }
 
+#ifdef __ANDROID__
+// Keep the Android power HAL in charge of clocks and thermal limits. The
+// submitting process created our socket pair. Its leader drives translated
+// applications, while this thread records their Vulkan command buffers.
+// Resolve the API lazily so devices before Android 13 still load pntgpu.
+void report_frame() {
+    static bool disabled;
+    if (disabled || g_probe) return;
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    const int64_t now = t.tv_sec * 1000000000LL + t.tv_nsec;
+    static int64_t last;
+    const int64_t elapsed = now - last;
+    last = now;
+    static int steady;
+    if (elapsed < 2000000 || elapsed > 125000000) {
+        steady = 0;
+        return;
+    }
+    if (steady < 8) {
+        ++steady;
+        return;
+    }
+    static APerformanceHintSession* session;
+    static decltype(&APerformanceHint_reportActualWorkDuration) report;
+    static decltype(&APerformanceHint_closeSession) close_session;
+    if (!session) {
+        disabled = true;
+        ucred peer{};
+        socklen_t len = sizeof peer;
+        if (getsockopt(kSocketFd, SOL_SOCKET, SO_PEERCRED, &peer, &len) || peer.uid != getuid() || peer.pid <= 1) return;
+        void* lib = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) return;
+        auto manager = reinterpret_cast<decltype(&APerformanceHint_getManager)>(dlsym(lib, "APerformanceHint_getManager"));
+        auto create = reinterpret_cast<decltype(&APerformanceHint_createSession)>(dlsym(lib, "APerformanceHint_createSession"));
+        report = reinterpret_cast<decltype(report)>(dlsym(lib, "APerformanceHint_reportActualWorkDuration"));
+        close_session = reinterpret_cast<decltype(close_session)>(dlsym(lib, "APerformanceHint_closeSession"));
+        if (!manager || !create || !report || !close_session) return;
+        auto* m = manager();
+        if (!m) return;
+        const int32_t ids[] = {peer.pid, gettid()};
+        session = create(m, ids, 2, 16666667);
+        if (!session) return;
+        disabled = false;
+    }
+    if (report(session, elapsed)) {
+        close_session(session);
+        disabled = true;
+    }
+}
+#else
+void report_frame() {}
+#endif
+
 void present(const PresentCmd& c) {
     if (!c.width || !c.height) return;
     Image* im = g_images.get(c.image);
     if (!im) return;
+    materialize(*im);
     outside();
     VkImage from = im->image;
     const bool msaa = im->is.samples > 1;
@@ -3325,6 +3952,7 @@ void present(const PresentCmd& c) {
     vkCmdCopyImageToBuffer(g_cmd, from, VK_IMAGE_LAYOUT_GENERAL, g_arenas[c.to.arena].buffer, 1, &r);
     if (msaa) barrier();  // ensure copy completes before the next present reuses g_resolve_image
     g_dirty = true;
+    report_frame();
     g_now->read_at.push_back(c.to);
     g_now->read_size.push_back(bytes);
 }
@@ -3413,8 +4041,66 @@ template <typename T>
 const T& as(const Command* c) { return *static_cast<const T*>(c); }
 
 
-void run(const Command* c) {
+// Copies may use different buffer IDs for the same memory. Compare the
+// resolved byte ranges and allow shared reads, but order every overlap
+// involving a write. Keep a fixed limit on both storage and scan time.
+struct BufferCopies {
+    struct Copy { Place src, dst; u32 bytes; } pending[32];
+    u32 count = 0;
+
+    void begin(Place src, Place dst, u32 bytes) {
+        auto conflicts = [&](const Copy& prev) {
+            auto overlap = [&](Place a, Place b) {
+                return a.arena == b.arena && a.offset < u64(b.offset) + prev.bytes && b.offset < u64(a.offset) + bytes;
+            };
+            return overlap(src, prev.dst) || overlap(dst, prev.src) || overlap(dst, prev.dst);
+        };
+        if (!count || count == std::size(pending) || std::any_of(pending, pending + count, conflicts)) {
+            buffer_transfer();
+            count = 0;
+        }
+        pending[count++] = {src, dst, bytes};
+    }
+};
+
+// Consecutive uploads read shared staging buffers and write only image
+// memory. Keep the full dependency for repeated destinations, including the
+// two views of a paired image. No other command may extend the batch.
+struct ImageUploads {
+    Piece pending[16];
+    u32 count = 0;
+
+    void begin(const Image& im) {
+        const Piece& dst = im.memory;
+        auto overlaps = [&](const Piece& p) {
+            return p.block == dst.block && p.offset < dst.offset + dst.size && dst.offset < p.offset + p.size;
+        };
+        if (!count || count == std::size(pending) || std::any_of(pending, pending + count, overlaps) ||
+            std::any_of(g_clears.begin(), g_clears.end(), [&](const Clear& c) { return overlaps(c.view->image->memory); })) {
+            end_rendering();
+            // Leave unrelated loadOp clears on their attachments.
+            for (size_t i = 0; i < g_clears.size();) {
+                auto& v = g_clears[i].view;
+                if (overlaps(v->image->memory)) flush_clear(v);
+                else ++i;
+            }
+            before_use();
+            count = 0;
+        }
+        pending[count++] = dst;
+    }
+};
+
+void run(const Command* c, std::span<const u8> next = {}) {
+    // Only cross commands that cannot issue GPU work. g_dirty remains
+    // set until the batch is made visible to the next consumer.
+    static ImageUploads uploads;
+    if (c->op != Op::ImageUpload) uploads.count = 0;
+    static BufferCopies copies;
+    if (c->op != Op::CopyBuffer && c->op != Op::Pad && c->op != Op::CreateBuffer &&
+        c->op != Op::MoveBuffer && c->op != Op::DestroyBuffer) copies.count = 0;
     auto& x = *g_ctx;
+    if (g_rec.detached && !state_only(c->op)) end_rendering();
     switch (c->op) {
     case Op::Pad: break;
     case Op::Flush: flush(as<FlushCmd>(c).serial); break;
@@ -3448,6 +4134,7 @@ void run(const Command* c) {
         break;
     }
     case Op::CreateBuffer: {
+        ++g_now->uniform_epoch;
         auto& k = as<BufferCmd>(c);
         auto b = std::make_shared<Buffer>();
         *b = {k.at, k.size_bytes, k.bind, k.stride};
@@ -3455,6 +4142,7 @@ void run(const Command* c) {
         break;
     }
     case Op::MoveBuffer: {
+        ++g_now->uniform_epoch;
         auto& k = as<BufferCmd>(c);
         if (Buffer* b = g_buffers.get(k.id)) {
             b->at = k.at;
@@ -3471,7 +4159,12 @@ void run(const Command* c) {
         u32 id = as<ObjectCmd>(c).id;
         flush_clears();
         if (auto v = g_views[id]) {
+            if (g_rec.rendering && (g_rec.depth == v.get() || std::find(g_rec.color, g_rec.color + 8, v.get()) != g_rec.color + 8)) {
+                end_rendering();
+                g_rec.pipeline_dirty = g_rec.state = true;
+            }
             g_views[id] = nullptr;
+            forget_framebuffers(v->view);
             later([v] {
                 if (v->view) vkDestroyImageView(g_dev, v->view, nullptr);
                 for (VkBufferView x : v->texels) vkDestroyBufferView(g_dev, x, nullptr);
@@ -3535,12 +4228,34 @@ void run(const Command* c) {
         Image* im = g_images.get(k.image);
         if (!im) break;
         bool up = c->op == Op::ImageUpload;
-        outside();
         if (im->format.decode) {
-            if (im->format.decode == 8) transfer_padded(k, *im, up), g_dirty = true;
-            else if (up) upload_decoded(k, *im), g_dirty = true;
-            else log("[gpu] reading back format %u is not implemented", im->is.format);
+            uploads.count = 0;
+            if (im->format.decode == 8) {
+                outside();
+                transfer_padded(k, *im, up);
+                g_dirty = true;
+            } else if (up) {
+                const u8* src = g_arenas[k.at.arena].map + k.at.offset;
+                if (keep_packed(*im, k, src)) break;
+                materialize(*im);
+                outside();
+                upload_decoded(k, *im, src);
+            } else log("[gpu] reading back format %u is not implemented", im->is.format);
             break;
+        }
+        if (im->memory.block == ~0u) materialize(*im, up ? &k : nullptr);
+        if (up && !im->deep && !im->other) uploads.begin(*im);
+        else {
+            uploads.count = 0;
+            outside();
+        }
+        if (im->aspects() & VK_IMAGE_ASPECT_STENCIL_BIT) log("[gpu] a transfer of a depth and stencil buffer has only its depth");
+        if (g_no_d24 && im->is.format >= 44 && im->is.format <= 47 && (im->aspects() & VK_IMAGE_ASPECT_DEPTH_BIT)) {
+            if (up) {
+                upload_depths(k, *im);
+                break;
+            }
+            g_now->depths.push_back({k.at, k.row_pitch, k.slice_pitch, k.w, k.h, k.d});
         }
         auto r = region(k, *im);
         if (g_arenas[k.at.arena].sync_cache && k.w && k.h && k.d) {
@@ -3555,17 +4270,9 @@ void run(const Command* c) {
         u64 bytes = u64(k.slice_pitch ? k.slice_pitch : k.row_pitch) * k.d;
         sync_range(k.at, bytes, true);
         VkBuffer b = g_arenas[k.at.arena].buffer;
-        VkBufferImageCopy rs[2] = {r, r};
-        u32 n = 1;
-        if (im->aspects() & VK_IMAGE_ASPECT_STENCIL_BIT) log("[gpu] a transfer of a depth and stencil buffer has only its depth");
-        if (g_no_d24 && im->is.format >= 44 && im->is.format <= 47 && (im->aspects() & VK_IMAGE_ASPECT_DEPTH_BIT)) {  // R24G8 and its kin
-            const Depths d{k.at, k.row_pitch, k.slice_pitch, k.w, k.h, k.d};
-            if (up) convert(d, true);
-            g_now->depths.push_back(d);
-        }
-        if (up) vkCmdCopyBufferToImage(g_cmd, b, im->image, VK_IMAGE_LAYOUT_GENERAL, n, rs);
+        if (up) vkCmdCopyBufferToImage(g_cmd, b, im->image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
         else {
-            vkCmdCopyImageToBuffer(g_cmd, im->image, VK_IMAGE_LAYOUT_GENERAL, b, n, rs);
+            vkCmdCopyImageToBuffer(g_cmd, im->image, VK_IMAGE_LAYOUT_GENERAL, b, 1, &r);
             g_now->read_at.push_back(k.at);
             g_now->read_size.push_back(bytes);
         }
@@ -3576,8 +4283,8 @@ void run(const Command* c) {
         auto& k = as<CopyBufferCmd>(c);
         Buffer *to = g_buffers.get(k.to), *from = g_buffers.get(k.from);
         if (!to || !k.bytes) break;
-        outside();
         Place src = from ? Place{from->at.arena, from->at.offset + k.from_offset} : k.place, dst{to->at.arena, to->at.offset + k.to_offset};
+        copies.begin(src, dst, k.bytes);
         track(src, k.bytes);
         track(dst, k.bytes, true);
         sync_range(src, k.bytes, true);
@@ -3592,6 +4299,8 @@ void run(const Command* c) {
         auto& k = as<CopyImageCmd>(c);
         Image *to = g_images.get(k.to), *from = g_images.get(k.from);
         if (!to || !from) break;
+        materialize(*from);
+        materialize(*to);
         outside();
         VkImageCopy r{{from->aspects(), k.from_mip, k.from_layer, 1}, {int(k.fx), int(k.fy), int(k.fz)}, {to->aspects(), k.to_mip, k.to_layer, 1}, {int(k.x), int(k.y), int(k.z)}, {k.w, k.h, k.d}};
         vkCmdCopyImage(g_cmd, from->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
@@ -3602,6 +4311,8 @@ void run(const Command* c) {
         auto& k = as<CopyImageCmd>(c);
         Image *to = g_images.get(k.to), *from = g_images.get(k.from);
         if (!to || !from) break;
+        materialize(*from);
+        materialize(*to);
         outside();
         VkImageResolve r{{VK_IMAGE_ASPECT_COLOR_BIT, k.from_mip, k.from_layer, 1}, {}, {VK_IMAGE_ASPECT_COLOR_BIT, k.to_mip, k.to_layer, 1}, {}, {to->width(k.to_mip), to->height(k.to_mip), 1}};
         vkCmdResolveImage(g_cmd, from->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
@@ -3609,7 +4320,10 @@ void run(const Command* c) {
         break;
     }
     case Op::GenerateMips:
-        if (View* v = g_views.get(as<ObjectCmd>(c).id)) generate_mips(*v);
+        if (View* v = g_views.get(as<ObjectCmd>(c).id); v && v->image) {
+            materialize(*v->image);
+            generate_mips(*v);
+        }
         break;
 
     case Op::VertexBuffers: {
@@ -3634,10 +4348,13 @@ void run(const Command* c) {
     }
     case Op::Constants: {
         auto& k = as<BindCmd>(c);
+        if (k.stage >= kStages || k.start >= 16 || k.count > 16 - k.start || k.parts > 2 ||
+            k.size < sizeof k + k.count * (k.parts + 1) * sizeof(u32)) break;
         auto* ids = reinterpret_cast<const u32*>(&k + 1);
-        for (u32 i = 0; i < k.count && k.start + i < 16; ++i) {
+        for (u32 i = 0; i < k.count; ++i) {
             x.stage[k.stage].constants[k.start + i] = ids[i];
             x.stage[k.stage].constants_at[k.start + i] = k.parts ? ids[k.count + i] : 0;
+            x.stage[k.stage].constants_size[k.start + i] = k.parts == 2 ? ids[2 * k.count + i] : 65536;
         }
         break;
     }
@@ -3665,12 +4382,16 @@ void run(const Command* c) {
     }
     case Op::Targets: {
         auto& k = as<TargetsCmd>(c);
-        bool same = !memcmp(k.target, x.targets.target, sizeof k.target) && k.depth == x.targets.depth;
-        if (!same) end_rendering();
-        if (k.uav_count || x.targets.uav_count) {
+        auto writes = [](const TargetsCmd& t) {
+            return std::any_of(t.uav, t.uav + t.uav_count, [](u32 id) { return id != 0; });
+        };
+        if (writes(k) || writes(x.targets)) {
             end_rendering();
             g_dirty = true;
             for (int i = 0; i < 5; ++i) x.stage[i].dirty = true;
+        } else if (g_rec.rendering) {
+            g_rec.detached = !matches_pass(k);
+            if (g_rec.detached && (!g_queries.empty() || !g_clears.empty() || g_dirty)) end_rendering();
         }
         x.targets = k;
         for (u32 i = 0; i < k.uav_count; ++i)
@@ -3696,7 +4417,11 @@ void run(const Command* c) {
             }
         break;
     }
-    case Op::Viewports: x.viewports = as<ViewportsCmd>(c); g_rec.state = true; break;
+    case Op::Viewports:
+        if (g_rec.rendering && g_rec.attachmentless) end_rendering();
+        x.viewports = as<ViewportsCmd>(c);
+        g_rec.state = true;
+        break;
     case Op::Scissors: x.scissors = as<ScissorsCmd>(c); g_rec.state = true; break;
     case Op::Blend: {
         auto& k = as<BlendStateCmd>(c);
@@ -3706,7 +4431,11 @@ void run(const Command* c) {
         break;
     }
     case Op::DepthState: x.depth = as<ObjectCmd>(c).id, x.stencil_ref = as<ObjectCmd>(c).value; g_rec.state = true; break;
-    case Op::Raster: x.raster = as<ObjectCmd>(c).id; g_rec.pipeline_dirty = g_rec.state = true; break;
+    case Op::Raster:
+        if (g_rec.rendering && g_rec.attachmentless && x.raster != as<ObjectCmd>(c).id) end_rendering();
+        x.raster = as<ObjectCmd>(c).id;
+        g_rec.pipeline_dirty = g_rec.state = true;
+        break;
     case Op::StreamTargets: {
         auto& k = as<StreamTargetsCmd>(c);
         x.streams = k;
@@ -3721,77 +4450,95 @@ void run(const Command* c) {
     }
 
     case Op::ClearTarget:
-    case Op::ClearDepth: {
-        auto& k = as<ClearCmd>(c);
+    case Op::ClearDepth:
+    case Op::ClearRects: {
+        auto* rects = c->op == Op::ClearRects ? &as<ClearRectsCmd>(c) : nullptr;
+        auto& k = rects ? rects->all : as<ClearCmd>(c);
         auto v = g_views[k.view];
         if (!v || !v->view) break;
-        bool deep = c->op == Op::ClearDepth;
-        if (g_rec.rendering) {  // a target of the rendering that is on can be cleared there
-            VkClearAttachment a{};
-            bool here = deep && x.targets.depth == k.view;
-            for (u32 i = 0; i < 8 && !deep; ++i)
-                if (x.targets.target[i] == k.view) here = true, a.colorAttachment = i;
-            if (here) {
-                a.aspectMask = deep ? ((k.flags & 1 ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | (k.flags & 2 ? VK_IMAGE_ASPECT_STENCIL_BIT : 0)) & v->image->aspects() : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT);
-                a.clearValue = clear_value(k, *v);
-                VkClearRect r{{{0, 0}, {v->width, v->height}}, 0, std::max(1u, v->is.count)};
-                if (a.aspectMask) vkCmdClearAttachments(g_cmd, 1, &a, 1, &r);
+        const bool deep = v->is.kind == ViewKind::Depth;  // ClearRects can target depth and stencil too
+        VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT;
+        if (deep) {
+            aspects = ((k.flags & 1 ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | (k.flags & 2 ? VK_IMAGE_ASPECT_STENCIL_BIT : 0)) & v->image->aspects();
+            if (!aspects) break;
+        }
+        auto* r = rects ? reinterpret_cast<const int32_t(*)[4]>(rects + 1) : nullptr;
+        bool whole = !rects;
+        if (rects) {
+            // All rectangles share the same clear value. One covering the view is a full clear.
+            bool any = false;
+            for (u32 i = 0; i < rects->count; ++i) {
+                if (r[i][0] <= 0 && r[i][1] <= 0 && r[i][2] >= int32_t(v->width) && r[i][3] >= int32_t(v->height)) {
+                    whole = true;
+                    break;
+                }
+                if (std::max(0, r[i][0]) < std::min(int32_t(v->width), r[i][2]) &&
+                    std::max(0, r[i][1]) < std::min(int32_t(v->height), r[i][3])) any = true;
+            }
+            if (!whole && !any) break;
+        }
+        VkClearValue value = clear_value(k, *v);
+        u32 slot = g_rec.rendering ? clear_slot(*v) : VK_ATTACHMENT_UNUSED;
+        bool here = slot != VK_ATTACHMENT_UNUSED;
+        if (!here) {
+            end_rendering();
+            // Don't combine clears across an intervening write through another view, even
+            // when the depth and stencil clears of this view arrive separately.
+            auto old = std::find_if(g_clears.begin(), g_clears.end(), [&](auto& o) { return o.view->image == v->image; });
+            if (old != g_clears.end()) {
+                if (old->view != v) flush_clear(old->view);
+                else if (whole) {
+                    if (aspects & VK_IMAGE_ASPECT_COLOR_BIT) old->value = value;
+                    if (aspects & VK_IMAGE_ASPECT_DEPTH_BIT) old->value.depthStencil.depth = value.depthStencil.depth;
+                    if (aspects & VK_IMAGE_ASPECT_STENCIL_BIT) old->value.depthStencil.stencil = value.depthStencil.stencil;
+                    old->aspects |= aspects;
+                    break;
+                }
+            }
+            if (whole) {
+                g_clears.push_back({v, aspects, value});
                 break;
             }
-            end_rendering();
-        }
-        // A clear of all replaces those before it.
-        std::erase_if(g_clears, [&](auto& o) { return o.view == v && (!deep || !(o.is.flags & ~k.flags)); });
-        g_clears.push_back({v, k});
-        break;
-    }
-    case Op::ClearUav: clear_uav(as<ClearCmd>(c)); break;
-    case Op::ClearRects: {
-        auto& k = as<ClearRectsCmd>(c);
-        auto v = g_views[k.all.view];
-        if (!v || !v->view) break;
-        VkClearAttachment a{VK_IMAGE_ASPECT_COLOR_BIT, 0, clear_value(k.all, *v)};
-        const bool deep = v->is.kind == ViewKind::Depth;
-        if (deep) a.aspectMask = ((k.all.flags & 1 ? VK_IMAGE_ASPECT_DEPTH_BIT : 0) | (k.all.flags & 2 ? VK_IMAGE_ASPECT_STENCIL_BIT : 0)) & v->image->aspects();
-        if (!a.aspectMask) break;
-        bool here = deep && g_rec.rendering && x.targets.depth == k.all.view;
-        for (u32 i = 0; i < 8 && g_rec.rendering && !deep; ++i)
-            if (x.targets.target[i] == k.all.view) here = true, a.colorAttachment = i;
-        if (!here) {
-            // One that waits, through another view of the image, would come after this.
-            if (std::any_of(g_clears.begin(), g_clears.end(), [&](auto& o) { return o.view != v && o.view->image == v->image; })) flush_clears();
-            end_rendering();
             if (deep) render_to(nullptr, 0, v, {});
             else render_to(&v, 1, nullptr, {});
+            slot = 0;
         }
-        auto* r = reinterpret_cast<const int32_t(*)[4]>(&k + 1);
-        for (u32 i = 0; i < k.count; ++i) {
-            int32_t l = std::max(0, r[i][0]), t = std::max(0, r[i][1]), w = std::min(int32_t(v->width), r[i][2]) - l, h = std::min(int32_t(v->height), r[i][3]) - t;
-            if (w <= 0 || h <= 0) continue;
-            VkClearRect one{{{l, t}, {u32(w), u32(h)}}, 0, std::max(1u, v->is.count)};
+        VkClearAttachment a{aspects, slot, value};
+        VkClearRect one{{{0, 0}, {v->width, v->height}}, 0, std::max(1u, v->is.count)};
+        if (whole) {
             vkCmdClearAttachments(g_cmd, 1, &a, 1, &one);
+        } else {
+            for (u32 i = 0; i < rects->count; ++i) {
+                int32_t l = std::max(0, r[i][0]), t = std::max(0, r[i][1]);
+                int32_t right = std::min(int32_t(v->width), r[i][2]), bottom = std::min(int32_t(v->height), r[i][3]);
+                if (right <= l || bottom <= t) continue;
+                one.rect = {{l, t}, {u32(right - l), u32(bottom - t)}};
+                vkCmdClearAttachments(g_cmd, 1, &a, 1, &one);
+            }
         }
         if (!here) end_rendering();
         break;
     }
+    case Op::ClearUav: clear_uav(as<ClearCmd>(c)); break;
 
     case Op::Draw: {
         auto& k = as<DrawCmd>(c);
-        draw_vertices(k, false);
+        draw_vertices(k, false, next);
         break;
     }
     case Op::DrawIndexed: {
         auto& k = as<DrawCmd>(c);
-        if (x.index) draw_vertices(k, true);
+        if (x.index) draw_vertices(k, true, next);
         break;
     }
     case Op::DrawIndirect: {
         auto& k = as<IndirectCmd>(c);
-        Buffer* b = use_buffer(k.buffer);
+        Buffer* b = g_buffers.get(k.buffer);
         if (g_dirty) end_rendering();
         if (!b) break;
         VkBuffer q = g_arenas[b->at.arena].buffer;
         if (makes_geometry()) {
+            track(b->at, b->size);
             flush_and_wait();
             Place at{b->at.arena, u32(b->at.offset + k.offset)};
             u32 v[5] = {};
@@ -3805,6 +4552,7 @@ void run(const Command* c) {
             break;
         }
         draw([&] {
+            track(b->at, b->size);
             if (k.indexed) vkCmdDrawIndexedIndirect(g_cmd, q, b->at.offset + k.offset, 1, 20);
             else vkCmdDrawIndirect(g_cmd, q, b->at.offset + k.offset, 1, 16);
         });
@@ -3825,8 +4573,10 @@ void run(const Command* c) {
             if (count) draw_vertices(d, false);
             break;
         }
-        track(k.counter, 4);
-        draw([&] { p_draw_xfb(g_cmd, 1, 0, g_arenas[k.counter.arena].buffer, k.counter.offset, k.to, std::max(1u, k.offset)); });
+        draw([&] {
+            track(k.counter, 4);
+            p_draw_xfb(g_cmd, 1, 0, g_arenas[k.counter.arena].buffer, k.counter.offset, k.to, std::max(1u, k.offset));
+        });
         break;
     }
     case Op::Dispatch: {
@@ -3836,8 +4586,11 @@ void run(const Command* c) {
     }
     case Op::DispatchIndirect: {
         auto& k = as<IndirectCmd>(c);
-        Buffer* b = use_buffer(k.buffer);
-        if (b && before_dispatch()) vkCmdDispatchIndirect(g_cmd, g_arenas[b->at.arena].buffer, b->at.offset + k.offset), g_dirty = true;
+        if (Buffer* b = g_buffers.get(k.buffer); b && before_dispatch()) {
+            track(b->at, b->size);
+            vkCmdDispatchIndirect(g_cmd, g_arenas[b->at.arena].buffer, b->at.offset + k.offset);
+            g_dirty = true;
+        }
         break;
     }
     case Op::CopyCount: {
@@ -3855,8 +4608,6 @@ void run(const Command* c) {
 
     case Op::BeginQuery: {
         auto& k = as<QueryCmd>(c);
-        flush_clears();
-        end_rendering();
         split_queries();
         std::erase_if(g_queries, [&](auto& q) { return q.id == k.id; });
         g_queries.push_back({k.id, QueryType(k.type), {}, {}});
@@ -3870,8 +4621,6 @@ void run(const Command* c) {
             f.slots.push_back(std::make_shared<QuerySlot>(TimestampPool));
             vkCmdWriteTimestamp(g_cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, f.slots[0]->in, f.slots[0]->at);
         } else {
-            flush_clears();
-            end_rendering();
             split_queries();
             for (auto& q : g_queries)
                 if (q.id == k.id) f.slots = q.slots, memcpy(f.value, q.value, sizeof f.value);
@@ -3915,10 +4664,12 @@ void run(const Command* c) {
         }
         while (tail != head) {
             auto* c = reinterpret_cast<const Command*>(g_ring + (tail & (kRingSize - 1)));
-            if (c->size < sizeof(Command) || c->size > kRingSize || (c->size & 7)) die("a broken command", int(c->op));
-            if (g_verbose) log("[gpu] command %u, %u bytes", u32(c->op), c->size);
-            run(c);
-            tail += c->size;
+            const u32 size = c->size;
+            const u32 contiguous = std::min(head - tail, kRingSize - (tail & (kRingSize - 1)));
+            if (size < sizeof(Command) || size > contiguous || (size & 7)) die("a broken command", int(c->op));
+            if (g_verbose) log("[gpu] command %u, %u bytes", u32(c->op), size);
+            run(c, {reinterpret_cast<const u8*>(c) + size, contiguous - size});
+            tail += size;
             __atomic_store_n(&g_header->tail, tail, __ATOMIC_RELEASE);
         }
     }
@@ -4452,12 +5203,15 @@ int main(int argc, char** argv) {
     if (m == MAP_FAILED) return 1;
     g_header = static_cast<Header*>(m);
     g_ring = static_cast<u8*>(m) + kHeader;
+#ifndef __APPLE__
+    std::thread(watch_disconnect, kSocketFd).detach();
+#endif
     init_device();
     init_pipeline_cache();
     init_crashes();
     begin();
     std::thread(socket_thread).detach();
-    g_header->ready = 1;
+    __atomic_store_n(&g_header->ready, 1, __ATOMIC_RELEASE);
     wake(&g_header->ready);
     ring_loop();
 }

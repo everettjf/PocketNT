@@ -23,7 +23,7 @@ bool gpu_remote_info(::gpu::DeviceInfo& info);  // asks the computer around this
 u32 gpu_submitted();
 bool gpu_done(u32 serial);
 bool gpu_lost();  // the Vulkan process has ended: what it was drawing is not whole
-void gpu_wait(u32 serial);
+bool gpu_wait(u32 serial);  // false on device loss, even when completed has advanced
 
 bool gpu_enabled();
 u32 gpu_luid_low();

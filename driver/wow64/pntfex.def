@@ -1,0 +1,24 @@
+LIBRARY pntfex.dll
+EXPORTS
+    BTCpuFlushInstructionCache2=pntfxlib.BTCpuFlushInstructionCache2
+    BTCpuFlushInstructionCacheHeavy=pntfxlib.BTCpuFlushInstructionCacheHeavy
+    BTCpuGetBopCode=pntfxlib.BTCpuGetBopCode
+    BTCpuGetContext=pntfxlib.BTCpuGetContext
+    BTCpuIsProcessorFeaturePresent=pntfxlib.BTCpuIsProcessorFeaturePresent
+    BTCpuNotifyMapViewOfSection=pntfxlib.BTCpuNotifyMapViewOfSection
+    BTCpuNotifyMemoryAlloc=pntfxlib.BTCpuNotifyMemoryAlloc
+    BTCpuNotifyMemoryDirty=pntfxlib.BTCpuNotifyMemoryDirty
+    BTCpuNotifyMemoryFree=pntfxlib.BTCpuNotifyMemoryFree
+    BTCpuNotifyMemoryProtect=pntfxlib.BTCpuNotifyMemoryProtect
+    BTCpuNotifyProcessExecuteFlagsChange=pntfxlib.BTCpuNotifyProcessExecuteFlagsChange
+    BTCpuNotifyReadFile=pntfxlib.BTCpuNotifyReadFile
+    BTCpuNotifyUnmapViewOfSection=pntfxlib.BTCpuNotifyUnmapViewOfSection
+    BTCpuProcessInit=ProcessStart
+    BTCpuProcessTerm
+    BTCpuResetToConsistentState=pntfxlib.BTCpuResetToConsistentState
+    BTCpuSetContext=pntfxlib.BTCpuSetContext
+    BTCpuSimulate=pntfxlib.BTCpuSimulate
+    BTCpuSuspendLocalThread=pntfxlib.BTCpuSuspendLocalThread
+    BTCpuThreadInit=ThreadStart
+    BTCpuThreadTerm=pntfxlib.BTCpuThreadTerm
+    BTCpuUpdateProcessorInformation=pntfxlib.BTCpuUpdateProcessorInformation

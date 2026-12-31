@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <string_view>
+#include <vector>
 
 #include "../boot.hpp"
 #include "../ke.hpp"
@@ -488,50 +489,30 @@ NTSYS(NtYieldExecution) {
 NTSYS(NtWaitForAlertByThreadId) {
     Clock::time_point deadline;
     bool timed = deadline_of(c.arg(1), deadline);
-    Thread* me = c.th;
-    std::unique_lock lk(wait_mutex());
-    Waiter waiter;
-    waiter.alert = me;
-    for (;;) {
-        if (ends_in_call(*me)) return st::THREAD_IS_TERMINATING;
-        if (me->id_alert) {
-            me->id_alert = false;
-            return st::ALERTED;
-        }
-        if (timed) {
-            if (Clock::now() >= deadline) return st::TIMEOUT;
-            waiter.wait(lk, &deadline);
-        } else {
-            waiter.wait(lk);
-        }
+    if (g_ec && c.th->control.load()) {
+        std::lock_guard lk(wait_mutex());
+        if (ends_in_call(*c.th)) return st::THREAD_IS_TERMINATING;
     }
+    const auto result = c.th->id_alert.wait(timed ? &deadline : nullptr);
+    if (result == IdAlert::Terminated) return st::THREAD_IS_TERMINATING;
+    return result == IdAlert::Alerted ? st::ALERTED : st::TIMEOUT;
 }
 
-NTSYS(NtAlertThreadByThreadId) {
-    auto th = find_thread(c.arg(0));
+static NTSTATUS alert_by_id(u64 tid) {
+    auto th = find_thread(tid);
     if (!th) return st::INVALID_CID;
-    std::lock_guard lk(wait_mutex());
-    th->id_alert = true;
     wake_alerted(*th);
     return st::SUCCESS;
 }
 
-// (ThreadId, Lock): the lock is a hint for priority inheritance; waking the thread is what matters.
-NTSYS(NtAlertThreadByThreadIdEx) {
-    auto th = find_thread(c.arg(0));
-    if (!th) return st::INVALID_CID;
-    std::lock_guard lk(wait_mutex());
-    th->id_alert = true;
-    wake_alerted(*th);
-    return st::SUCCESS;
-}
+NTSYS(NtAlertThreadByThreadId) { return alert_by_id(c.arg(0)); }
+// (ThreadId, Lock): the lock is a hint for priority inheritance.
+NTSYS(NtAlertThreadByThreadIdEx) { return alert_by_id(c.arg(0)); }
 
 NTSYS(NtAlertMultipleThreadByThreadId) {
     u64 ids = c.arg(0);
     u32 n = c.arg32(1);
-    std::lock_guard lk(wait_mutex());
-    for (u32 i = 0; i < n; ++i)
-        if (auto th = find_thread(gp<u64>(ids)[i])) th->id_alert = true, wake_alerted(*th);
+    for (u32 i = 0; i < n; ++i) alert_by_id(gp<u64>(ids)[i]);
     return st::SUCCESS;
 }
 
@@ -539,8 +520,21 @@ NTSYS(NtAlertMultipleThreadByThreadId) {
 
 struct KeyedEvent : Object {
     KeyedEvent() : Object(ObjType::KeyedEvent) {}
-    std::vector<std::pair<u64, Thread*>> waiting;   // key, waiter
-    std::vector<std::pair<u64, Thread*>> released;  // key, releaser waiting for a waiter
+
+    // Each blocked call owns its entry. Under wait_mutex() either the partner removes
+    // it and signals it, or the call removes itself on timeout before releasing the lock.
+    struct Pending {
+        u64 key;
+        std::vector<Pending*>& queue;
+        Waiter waiter;
+        bool matched = false;
+
+        Pending(u64 key, std::vector<Pending*>& queue) : key(key), queue(queue) { queue.push_back(this); }
+        ~Pending() {
+            if (!matched) std::erase(queue, this);
+        }
+    };
+    std::vector<Pending*> waiting, released;
 };
 
 NTSYS(NtCreateKeyedEvent) {
@@ -553,42 +547,32 @@ NTSYS(NtOpenKeyedEvent) {
 }
 
 static NTSTATUS keyed(Call& c, bool release) {
+    // A null handle selects the process's default keyed event. Both halves
+    // of a rendezvous must see the same queues, including WOW64.
+    static const auto process_event = std::make_shared<KeyedEvent>();
     NTSTATUS s;
-    auto ke = ref_as<KeyedEvent>(c.arg(0), ObjType::KeyedEvent, s);
+    auto ke = c.arg(0) ? ref_as<KeyedEvent>(c.arg(0), ObjType::KeyedEvent, s) : process_event;
     if (!ke) return s;
     u64 key = c.arg(1);
+    if (key & 1) return st::INVALID_PARAMETER;
     Clock::time_point deadline;
     bool timed = deadline_of(c.arg(3), deadline);
     auto& mine = release ? ke->released : ke->waiting;
     auto& other = release ? ke->waiting : ke->released;
     std::unique_lock lk(wait_mutex());
     for (auto it = other.begin(); it != other.end(); ++it) {
-        if (it->first == key) {
-            other.erase(it);
-            wake_waiters();
-            // The partner sees its entry gone and returns.
-            return st::SUCCESS;
-        }
+        auto* partner = *it;
+        if (partner->key != key) continue;
+        other.erase(it);
+        partner->matched = true;
+        partner->waiter.cv.notify_one();
+        return st::SUCCESS;
     }
-    mine.emplace_back(key, c.th);
-    auto present = [&] {
-        for (auto& e : mine)
-            if (e.first == key && e.second == c.th) return true;
-        return false;
-    };
-    while (present()) {
-        if (timed) {
-            if (wait_cv().wait_until(lk, deadline) == std::cv_status::timeout && present()) {
-                for (auto it = mine.begin(); it != mine.end(); ++it)
-                    if (it->first == key && it->second == c.th) {
-                        mine.erase(it);
-                        break;
-                    }
-                return st::TIMEOUT;
-            }
-        } else {
-            wait_cv().wait(lk);
-        }
+    KeyedEvent::Pending pending(key, mine);
+    while (!pending.matched) {
+        if (ends_in_call(*c.th) || c.th->exited) return st::THREAD_IS_TERMINATING;
+        if (timed && Clock::now() >= deadline) return st::TIMEOUT;
+        pending.waiter.wait(lk, timed ? &deadline : nullptr);
     }
     return st::SUCCESS;
 }

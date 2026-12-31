@@ -16,6 +16,8 @@
 
 namespace {
 
+constexpr HRESULT kDeviceLost = HRESULT(0x88760868);  // D3DERR_DEVICELOST
+
 // ---- formats ----
 
 // What a view's red, green, blue and alpha read as: ViewCmd::swizzle.
@@ -240,6 +242,7 @@ struct Device9 {
     void* kernel[16];                    // D3DDDI_DEVICECALLBACKS, those in use
     HANDLE present = nullptr;
     Pace pace{};
+    u32 pending_polls = 0;
 
     u32 dirty = DAll;
     u32 rs[256] = {};
@@ -297,13 +300,14 @@ struct Use : Locked {
     Device9& d;
     explicit Use(HANDLE h) : Use(dev(h)) {}
     explicit Use(Device9& d) : Locked(*d.client), d(d) {
-        if (c.context == d.context) return;
+        if (c.context == d.context || c.lost()) return;
         auto* k = c.command<ContextCmd>(Op::Context);
         k->id = d.context, k->end = 0;
         c.push();
         c.context = d.context;
         d.forget();
     }
+    HRESULT allocation_error() const { return c.reader_alive() ? E_OUTOFMEMORY : kDeviceLost; }
     template <typename T>
     T& add(Op op, u32 extra = 0) { return *c.command<T>(op, extra); }
     void object(Op op, u32 id, u32 value = 0) {
@@ -335,14 +339,17 @@ struct Part3 { u32 x, y, z, w, h, d; };
 HRESULT upload(Use& u, Texture9& t, u32 sub, const Part3& p, const u8* from, u32 row, u32 slice) {
     if (!p.w || !p.h || !p.d) return S_OK;
     const auto f = format_info(t.form->dxgi);
-    const u32 bytes = (p.w + f.block - 1) / f.block * f.bytes, rows = (p.h + f.block - 1) / f.block, total = bytes * rows * p.d;
-    Slice s = u.c.take(total, Upload);
-    if (!s) return E_OUTOFMEMORY;
+    const u64 bytes64 = (u64(p.w) + f.block - 1) / f.block * f.bytes;
+    const u32 rows = (p.h - 1) / f.block + 1;
+    if (bytes64 > UINT32_MAX / rows / p.d) return E_OUTOFMEMORY;
+    const u32 bytes = u32(bytes64), total = bytes * rows * p.d;
+    Slice s = u.c.take_texels(total);
+    if (!s) return u.allocation_error();
     copy_rows(u.c.at(s), bytes, bytes * rows, from, row, slice, bytes, rows, p.d);
     transfer(u, Op::ImageUpload, t, sub, p.x, p.y, p.z, p.w, p.h, p.d, s.place(), bytes, bytes * rows);
-    u.c.give(s);
+    u.c.give_texels(s);
     if (total >= 65536) u.c.wake();
-    return S_OK;
+    return u.c.lost() ? kDeviceLost : S_OK;
 }
 void drawn_on(Texture9& t, u32 sub) {
     if (sub < t.fresh.size()) t.fresh[sub] = 0;
@@ -397,25 +404,35 @@ void create_image(Use& u, Texture9& t) {
 }
 
 HRESULT make_surface(Device9& d, Texture9& t, HANDLE runtime) {
-    auto* s = new Surface;
     const auto f = format_info(t.form->dxgi);
-    s->pitch = t.width * f.bytes;
+    const u64 pitch = u64(t.width) * f.bytes;
+    if (!pitch || !t.height || pitch > UINT32_MAX / t.height) return E_INVALIDARG;
+    auto* s = new Surface;
+    s->pitch = u32(pitch);
     const u32 bytes = s->pitch * t.height;
     u32 share = 0;
+    const void* memory = nullptr;
+    HRESULT e = S_OK;
     {
         Use u(d);
         s->memory = u.c.take(bytes, Readback);
-        if (runtime && s->memory) g_shares.sweep(u), share = g_shares.add(t.id);
+        if (!s->memory) e = u.allocation_error();
+        else {
+            memory = u.c.at(s->memory);
+            if (runtime) g_shares.sweep(u), share = g_shares.add(t.id);
+        }
     }
-    HRESULT e = E_OUTOFMEMORY;
     if (s->memory) {
         SharedTexture what{{0, t.width, t.height, 1, t.form->dxgi, s->pitch, bytes, 1}, GetCurrentProcessId(), t.id, 0, share, 3, t.depth, t.mips, t.layers, t.samples, 0x28};
-        AllocationInfo info{0, d.client->at(s->memory), &what, sizeof what, 0, 0};
+        AllocationInfo info{0, memory, &what, sizeof what, 0, 0};
         AllocateArgs a{nullptr, 0, runtime, 0, 1, &info};
         e = reinterpret_cast<HRESULT (WINAPI*)(HANDLE, AllocateArgs*)>(d.kernel[0])(d.runtime, &a);
         s->allocation = info.handle;
         Use u(d);
-        if (share && e >= 0) g_shares.find(t.id)->allocation = info.handle;
+        if (share) {
+            t.shared = true;
+            if (e >= 0) g_shares.find(t.id)->allocation = info.handle;
+        }
         if (e < 0) u.c.give(s->memory);
     }
     if (e < 0) {
@@ -424,7 +441,6 @@ HRESULT make_surface(Device9& d, Texture9& t, HANDLE runtime) {
         return e;
     }
     t.surface = s;
-    t.shared = share;
     return S_OK;
 }
 
@@ -442,6 +458,7 @@ u32 new_buffer(Use& u, u32 bytes, const Slice& s, u32 bind) {
     return id;
 }
 
+HRESULT WINAPI destroy_resource(HANDLE h, HANDLE o);
 HRESULT WINAPI create_resource(HANDLE h, CreateResourceArgs* a) {
     Device9& d = dev(h);
     auto* t = new Texture9;
@@ -486,10 +503,7 @@ HRESULT WINAPI create_resource(HANDLE h, CreateResourceArgs* a) {
     }
     if (a->flags & (FShared | FPrimary))
         if (HRESULT e = make_surface(d, *t, a->flags & FShared ? a->resource : nullptr); e < 0) {
-            Use u(d);
-            u.object(Op::DestroyImage, t->id);
-            u.c.free_id(Images, t->id);
-            delete t;
+            destroy_resource(h, t);  // Also undo a share registered before the allocation callback.
             return e;
         }
     if (t->shared) d.all_shared.push_back(t);
@@ -502,7 +516,7 @@ HRESULT WINAPI open_resource(HANDLE h, OpenResourceArgs* a) {
     const Form* form = nullptr;
     for (auto& f : kForms)
         if (s && !form && (f.dxgi == s->what[4] || (f.srgb && f.srgb == s->what[4]))) form = &f;
-    if (!form || s->process != GetCurrentProcessId() || !g_shares.open(s->image, s->serial)) {
+    if (!form || s->process != GetCurrentProcessId() || s->colors || !g_shares.open(s->image, s->colors, s->serial)) {
         say("[pntd3d] a shared texture cannot be opened");
         return E_INVALIDARG;
     }
@@ -524,7 +538,7 @@ void drop_views(Use& u, Texture9& t) {
 HRESULT WINAPI destroy_resource(HANDLE h, HANDLE o) {
     Device9& d = dev(h);
     Texture9* t = tex(o);
-    UINT allocation = t->opened;
+    UINT allocations[2], count = 0;
     {
         Use u(d);
         for (auto& x : d.textures) if (x == t) x = nullptr;
@@ -543,15 +557,15 @@ HRESULT WINAPI destroy_resource(HANDLE h, HANDLE o) {
         }
         u.c.give(t->memory);
         if (t->surface) {
-            u.c.shown(2000000);
-            u.c.give(t->surface->memory);
-            allocation = t->surface->allocation;
+            if (t->surface->release(u.c)) u.c.give(t->surface->memory);
+            if (t->surface->allocation) allocations[count++] = t->surface->allocation;
             delete t->surface;
         }
+        if (t->opened) allocations[count++] = t->opened;
         d.forget();  // the numbers can be others' soon
     }
-    if (allocation) {
-        struct { HANDLE resource; UINT count; const UINT* list; } a{nullptr, 1u, &allocation};
+    if (count) {
+        struct { HANDLE resource; UINT count; const UINT* list; } a{nullptr, count, allocations};
         reinterpret_cast<HRESULT (WINAPI*)(HANDLE, const void*)>(d.kernel[1])(d.runtime, &a);
     }
     if (t->plain) destroy_resource(h, t->plain);
@@ -569,7 +583,7 @@ bool in_use(Use& u, const Texture9& b) { return b.busy && (b.busy == u.c.serial(
 // Buffers go to other memory instead of waiting for the GPU.
 bool move_away(Use& u, Texture9& b, bool with_contents) {
     if (!in_use(u, b)) return true;
-    if (with_contents && b.written && !u.c.done(b.written)) u.c.wait(b.written);
+    if (with_contents && b.written && !u.c.done(b.written) && !u.c.wait(b.written)) return false;
     Slice s = u.c.take(b.bytes + 16, Upload);
     if (!s) return false;
     if (with_contents) memcpy(u.c.at(s), u.c.at(b.memory), b.bytes);
@@ -579,22 +593,25 @@ bool move_away(Use& u, Texture9& b, bool with_contents) {
     return true;
 }
 // Pictures that were on their way to the program's memory.
-void arrive(Use& u, Texture9& t) {
+bool arrive(Use& u, Texture9& t) {
     for (auto& w : t.waiting) {
-        u.c.wait(w.serial);
+        if (!w.from) continue;
+        if (!u.c.wait(w.serial)) return false;
         const auto f = format_info(t.form->dxgi);
         auto& p = t.parts[w.sub];
         copy_rows(p.memory + size_t(w.y / f.block) * p.row + w.x / f.block * f.bytes, p.row, 0, u.c.at(w.from), w.row, 0, w.bytes, w.rows, 1);
         u.c.give(w.from);
+        w.from = {};
     }
     t.waiting.clear();
+    return true;
 }
 
 HRESULT WINAPI lock(HANDLE h, LockArgs* a) {
     Use u(h);
     Texture9& t = *tex(a->resource);
     if (t.system) {
-        arrive(u, t);
+        if (!arrive(u, t)) return kDeviceLost;
         if (a->flags & LNotifyOnly || a->sub >= t.parts.size()) return S_OK;
         auto& p = t.parts[a->sub];
         a->data = p.memory, a->row = p.row, a->slice = p.slice;
@@ -605,9 +622,9 @@ HRESULT WINAPI lock(HANDLE h, LockArgs* a) {
         const u32 from = a->flags & LRange ? a->range.offset : 0, size = a->flags & LRange && a->range.size ? a->range.size : t.bytes;
         if (!(a->flags & (LReadOnly | LNoOverwrite)) || (a->flags & LDiscard)) {
             const bool all = a->flags & LDiscard || (a->flags & LWriteOnly && !from && size >= t.bytes);
-            if (!move_away(u, t, !all)) return E_OUTOFMEMORY;
+            if (!move_away(u, t, !all)) return u.allocation_error();
         } else if (t.written && !u.c.done(t.written)) {
-            u.c.wait(t.written);
+            if (!u.c.wait(t.written)) return kDeviceLost;
         }
         a->data = u.c.at(t.memory) + from, a->row = a->slice = t.bytes;
         return S_OK;
@@ -622,7 +639,7 @@ HRESULT WINAPI lock(HANDLE h, LockArgs* a) {
     const bool part = a->flags & (LArea | LBox);
     if (!(a->flags & LDiscard) && (!t.fresh[a->sub] || t.shared) && !(a->flags & LWriteOnly && part)) {
         transfer(u, Op::ImageReadback, t, a->sub, 0, 0, 0, p.w, p.h, p.d, t.memory.place(p.offset), p.row, p.slice);
-        if (!u.c.wait(u.c.serial())) return HRESULT(0x88760868);  // D3DERR_DEVICELOST
+        if (!u.c.wait(u.c.serial())) return kDeviceLost;
         t.fresh[a->sub] = 1;
     }
     if (a->flags & LDiscard) t.fresh[a->sub] = !part;
@@ -915,6 +932,7 @@ void bind_new(Use& u, Op op, u32 stage, u32* cur, const u32* now, u32 used) {
 }
 void set_targets(Use& u, const u32 (&ids)[5]) {
     if (!memcmp(u.d.cur.targets, ids, sizeof ids)) return;
+    u.c.pass_boundary();
     memcpy(u.d.cur.targets, ids, sizeof ids);
     auto& k = u.add<TargetsCmd>(Op::Targets);
     memset(static_cast<void*>(k.target), 0, sizeof k - sizeof(Command));
@@ -1334,6 +1352,7 @@ void draw_command(Use& u, Op op, u32 count, u32 instances, u32 start, int base) 
     auto& k = u.add<DrawCmd>(op);
     k.count = count, k.instances = instances, k.start = start, k.base = base, k.first_instance = 0, k.pad = 0;
     u.c.push();
+    u.c.drew();
 }
 u32 instances_of(const Device9& d, const Layout9& l) { return l.instanced && d.streams[0].divider & 0x40000000 ? max_u(1, d.streams[0].divider & 0x3FFFFFFF) : 1; }
 
@@ -1543,13 +1562,13 @@ void copy_image(Use& u, Op op, const Texture9& from, u32 from_sub, u32 fx, u32 f
     drawn_on(to, to_sub);
 }
 // The same picture with one sample for each pixel.
-Texture9& resolved(Use& u, Texture9& t) {
+Texture9& resolved(Use& u, Texture9& t, u32 sub = 0) {
     if (!t.plain) {
         t.plain = new Texture9;
         t.plain->form = t.form, t.plain->width = t.width, t.plain->height = t.height, t.plain->flags = FTarget;
         create_image(u, *t.plain);
     }
-    copy_image(u, Op::Resolve, t, 0, 0, 0, *t.plain, 0, 0, 0, t.width, t.height);
+    copy_image(u, Op::Resolve, t, sub, 0, 0, *t.plain, 0, 0, 0, t.width, t.height);
     return *t.plain;
 }
 HRESULT blt(Use& u, Texture9& from, u32 from_sub, RECT f, Texture9& to, u32 to_sub, RECT r, bool smooth) {
@@ -1557,7 +1576,7 @@ HRESULT blt(Use& u, Texture9& from, u32 from_sub, RECT f, Texture9& to, u32 to_s
     if (f.right <= f.left || f.bottom <= f.top || r.right == r.left || r.bottom == r.top) return S_OK;
     if (from.system) {
         if (from_sub >= from.parts.size()) return E_INVALIDARG;
-        arrive(u, from);
+        if (!arrive(u, from)) return kDeviceLost;
         const auto i = format_info(from.form->dxgi);
         auto& p = from.parts[from_sub];
         if (to.system || w != u32(r.right - r.left) || h != u32(r.bottom - r.top) || to.form->dxgi != from.form->dxgi) {
@@ -1656,7 +1675,7 @@ HRESULT WINAPI buf_blt(HANDLE h, const BufBltArgs* a) {
         to.busy = to.written = u.c.serial();
         return S_OK;
     }
-    if (!move_away(u, to, size < to.bytes)) return E_OUTOFMEMORY;
+    if (!move_away(u, to, size < to.bytes)) return u.allocation_error();
     memcpy(u.c.at(to.memory) + a->offset, data, size);
     return S_OK;
 }
@@ -1713,7 +1732,11 @@ HRESULT WINAPI query_data(HANDLE h, const QueryDataArgs* a) {
     auto& q = *static_cast<Query9*>(a->query);
     if (q.ended && q.kind != QFrequency && q.kind != QDisjoint) {
         if (q.serial == u.c.serial()) u.c.flush();
-        if (!u.c.done(q.serial)) return u.c.lost() ? HRESULT(0x88760868) : S_FALSE;
+        if (u.c.lost()) return kDeviceLost;
+        if (!u.c.done(q.serial)) {
+            if (!(++u.d.pending_polls & 63) && !u.c.poll_submission(q.serial)) return kDeviceLost;
+            return S_FALSE;
+        }
     }
     const u64 v = measured(q) && q.result ? reinterpret_cast<QueryResult*>(u.c.at(q.result))->value[0] : 0;
     switch (q.kind) {
@@ -1739,16 +1762,15 @@ HRESULT WINAPI flush1(HANDLE h, UINT) {
     else u.c.flush();
     return S_OK;
 }
-HRESULT WINAPI present(HANDLE h, const PresentArgs* a) {
-    Device9& d = dev(h);
-    if (!a->count || !a->from[0].resource) return S_OK;
-    Texture9* t = tex(a->from[0].resource);
-    d.pace.before(*d.client);
+// Resolve and convert before Shown. The runtime can reenter during allocation.
+HRESULT prepare_source(Device9& d, const PresentSource& src, Texture9*& t) {
+    t = tex(src.resource);
+    if (!t || !t->form || t->system || t->buffer || !t->mips || src.sub / t->mips >= t->layers || src.sub % t->mips) return E_INVALIDARG;
     const u32 format = t->form->dxgi;
     const bool shown = format == 85 || format == 87 || format == 88 || format == 24 || format == 28 || format == 10;
     if (t->samples > 1 || !shown) {
         Use u(d);
-        Texture9* from = t->samples > 1 ? &resolved(u, *t) : t;
+        Texture9* from = t->samples > 1 ? &resolved(u, *t, src.sub) : t;
         if (!shown) {  // in colors that the kernel knows
             Texture9*& to = from->plain;
             if (!to) {
@@ -1757,20 +1779,41 @@ HRESULT WINAPI present(HANDLE h, const PresentArgs* a) {
                 create_image(u, *to);
             }
             const RECT all{0, 0, LONG(t->width), LONG(t->height)};
-            quad(u, single_view(u, *from, 0), t->width, t->height, all, *to, 0, all, false);
+            quad(u, single_view(u, *from, from == t ? src.sub : 0), t->width, t->height, all, *to, 0, all, false);
             from = to;
         }
         t = from;
     }
-    if (!t->surface)
-        if (HRESULT e = make_surface(d, *t, nullptr); e < 0) return e;
+    return t->surface ? S_OK : make_surface(d, *t, nullptr);
+}
+HRESULT WINAPI present(HANDLE h, const PresentArgs* a) {
+    Device9& d = dev(h);
+    if (!a->count) return S_OK;
+    if (!a->from) return E_INVALIDARG;
+    if (!a->from[0].resource) return S_OK;
+    if (d.client->lost()) return kDeviceLost;
+    Texture9* single;
+    std::vector<Texture9*> batch;
+    if (a->count > 1) batch.resize(a->count);
+    Texture9** sources = a->count == 1 ? &single : batch.data();
+    for (UINT i = 0; i < a->count; ++i)
+        if (HRESULT e = prepare_source(d, a->from[i], sources[i]); e < 0) return e;
+    int spare;
+    if (!d.pace.before(*d.client, spare)) return kDeviceLost;
+    Texture9* t = sources[a->count - 1];
     {
         Use u(d);
-        auto& k = u.add<PresentCmd>(Op::Present);
-        k.image = t->id, k.layer = 0, k.to = t->surface->memory.place(), k.pitch = t->surface->pitch, k.width = t->width, k.height = t->height, k.pad = 0;
-        u.c.push();
-        t->surface->serial = u.c.flush();
-        if (u.c.lost()) return HRESULT(0x88760868);
+        for (UINT i = 0; i < a->count; ++i)
+            if (!sources[i]->surface->reclaim(u.c)) return kDeviceLost;
+        for (UINT i = 0; i < a->count; ++i) {
+            const auto& image = *sources[i];
+            const UINT layer = sources[i] == tex(a->from[i].resource) ? a->from[i].sub / image.mips : 0;
+            image.surface->copy_out(u.c, image.id, layer, image.width, image.height);
+        }
+        const u32 serial = u.c.flush();
+        if (u.c.lost()) return kDeviceLost;
+        if (a->count == 1 && !a->to) t->surface->lent = u.c.lend_frame(t->surface->allocation, serial);
+        if (u.c.lost()) return kDeviceLost;
     }
     const LONGLONG sent = ticks();
     PresentCallbackArgs p;
@@ -1778,7 +1821,7 @@ HRESULT WINAPI present(HANDLE h, const PresentArgs* a) {
     p.from = t->surface->allocation, p.context = d.present;
     if (auto* to = tex(a->to)) p.to = to->surface ? to->surface->allocation : 0;
     const HRESULT e = reinterpret_cast<HRESULT (WINAPI*)(HANDLE, PresentCallbackArgs*)>(d.kernel[5])(d.runtime, &p);
-    d.pace.after(*d.client, sent);
+    d.pace.after(*d.client, sent, spare);
     return e;
 }
 HRESULT WINAPI set_display_mode(HANDLE h, const DisplayModeArgs* a) {

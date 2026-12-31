@@ -9,7 +9,9 @@
 namespace dxbc {
 namespace {
 
-bool g_check_buffers = false, g_kill = false, g_work = false, g_no_clip = false, g_no_cull = false, g_no_geometry = false, g_one_viewport = false;
+bool g_kill = false, g_work = false, g_no_clip = false, g_no_cull = false;
+bool g_no_geometry = false, g_one_viewport = false;
+bool g_robust_images = false, g_robust_mips = false, g_alpha_to_blue = true;
 u32 g_view_bits = 27;
 
 using namespace spv;
@@ -111,18 +113,30 @@ private:
     Stage stage_;
 
     // --- what was declared ---
+    struct DescriptorLoad { u32 label = 0, value = 0; };
     struct Resource {
         Kind kind = Kind::Texture;
         Dim dim = Unknown;
         T t = F;
         u32 image = 0, var = 0, stride = 0;
+        u32 shared_words = 0;  // fixed-size group memory instead of a buffer view
         u32 parts = 1;  // of a typed buffer
         u32 counter = 0;
+        // Only view metadata, never the contents or the result of a bounds check.
+        struct Queries {
+            u32 block = 0, levels = 0, samples = 0, size = 0, lod = 0, count = 0;
+        } queries;
+        DescriptorLoad texture;
+        u32 sampled = 0, sampler = 0, sampled_label = 0;
     };
-    std::map<u32, u32> cbs_, samplers_;
+    struct Constants { u32 var = 0, rows = 0; } icb_;
+    std::map<u32, Constants> cbs_;
+    struct Sampler { u32 var = 0; DescriptorLoad load; };
+    std::map<u32, Sampler> samplers_;
     std::map<u32, Resource> srvs_, uavs_, groups_;
     std::map<u32, u32> uav_use_;  // 1 read, 2 atomic, 4 its counter
-    u32 icb_ = 0;
+    bool typed_stores_ = false;
+    bool has_ld_ = false;
     bool calls_ = false;
     bool index_in_ = false, index_out_ = false, index_pc_ = false;
 
@@ -148,9 +162,15 @@ private:
     // --- functions ---
     u32 temps_n_ = 0;
     std::vector<u32> temps_;
+    struct TempConstants {
+        u32 block = 0;
+        std::array<std::optional<u32>, 4> imm;  // raw bits from plain MOVs in this DXBC block
+    };
+    std::vector<TempConstants> temp_constants_;
     struct IndexTemp { u32 size = 0, var = 0; };
     std::map<u32, IndexTemp> x_;
     bool in_function_ = false, open_ = false;
+    u32 block_ = 0;  // start of a straight-line stretch of DXBC
     std::vector<u32> bodies_;           // the functions the entry point calls, in order
     std::map<u32, u32> labels_;
     struct Phase { u32 fn, instances; bool control; };
@@ -185,11 +205,29 @@ private:
         return opcode(t) == CUSTOMDATA ? std::max(2u, code_[at + 1]) : std::max(1u, t >> 24 & 0x7F);
     }
 
+    void check_constant_buffer(u32 at) {
+        u32 words = length(at);
+        if (words < 4 || words > end_ - at) fail("invalid constant buffer declaration length");
+        // The opcode and operand may both have extensions. Leave two immediate indices for cb#[rows].
+        u32 indices = at + words - 2;
+        auto next_token = [&](u32 pos) {
+            while (pos < indices && code_[pos] >> 31) ++pos;
+            if (pos == indices) fail("truncated constant buffer declaration");
+            return pos + 1;
+        };
+        u32 arg = next_token(at), t = code_[arg];
+        if (next_token(arg) != indices || (t >> 12 & 0xff) != CONSTANT_BUFFER || (t >> 20 & 3) != 2 || (t >> 22 & 0x3f))
+            fail("invalid constant buffer declaration");
+    }
+
     void prescan() {
         if (inner_ && stage_ == Stage::Geometry) index_in_ = true;  // its inputs are in an array of ours
         for (u32 at = 2; at < end_; at += length(at)) {
             u32 op = opcode(code_[at]);
+            if (op == DCL_CONSTANT_BUFFER) check_constant_buffer(at);
             if (op == CALL || op == CALLC || op == LABEL) calls_ = true;
+            if (op == LD) has_ld_ = true;
+            if (op == STORE_UAV_TYPED) typed_stores_ = true;
             if (op == DCL_INDEX_RANGE) {
                 u32 save = at_;
                 at_ = at + 1;
@@ -298,8 +336,7 @@ private:
     void begin() {  // the first instruction of a function
         if (in_function_) {
             if (!open_) {  // after a break or return: nobody gets here, but it has to be a block
-                m_.label(m_.id());
-                open_ = true;
+                label(m_.id());
             }
             return;
         }
@@ -311,12 +348,16 @@ private:
     void start_function(u32 fn) {
         u32 v = m_.void_();
         m_.put(OpFunction, {v, fn, 0, m_.type(OpTypeFunction, {v})});
-        m_.label(m_.id());
-        in_function_ = open_ = true;
+        label(m_.id());
+        in_function_ = true;
         if (calls_ && !temps_.empty()) return;
+        allocate_temps();
+        for (auto& [i, x] : x_) x.var = local(m_.array(m_.f32(4), x.size));
+    }
+    void allocate_temps() {
         temps_.assign(temps_n_, 0);
         for (u32& t : temps_) t = local(m_.f32(4));
-        for (auto& [i, x] : x_) x.var = local(m_.array(m_.f32(4), x.size));
+        if (has_ld_) temp_constants_.resize(temps_n_);
     }
     u32 local(u32 t) {
         if (calls_) return m_.global(Private, t);  // subroutines share them
@@ -338,6 +379,7 @@ private:
     }
     void label(u32 l) {
         m_.label(l);
+        block_ = l;
         open_ = true;
     }
 
@@ -358,12 +400,41 @@ private:
         if (i >= temps_.size()) fail("a temporary register that was not declared");
         return temps_[i];
     }
+    void forget_temp_constants() {
+        for (TempConstants& t : temp_constants_) t.block = 0;
+    }
+    std::optional<u32> immediate(const Operand& o, u32 lane) {
+        if (o.neg || o.abs) return {};
+        u32 c = o.swizzle[lane];
+        if (o.type == IMMEDIATE32) return o.imm[c];
+        if (o.type != TEMP || o.dims != 1 || o.idx[0].relative || o.idx[0].imm >= temp_constants_.size()) return {};
+        const TempConstants& t = temp_constants_[o.idx[0].imm];
+        return t.block == block_ ? t.imm[c] : std::nullopt;
+    }
+    void record_temp_write(const Operand& to, const Operand* move) {
+        if (to.dims != 1 || to.idx[0].relative) {
+            forget_temp_constants();
+            return;
+        }
+        TempConstants& t = temp_constants_[to.idx[0].imm];  // checked by place(to)
+        if (t.block != block_) {
+            if (!move) return;
+            t.block = block_;
+            t.imm = {};
+        }
+        // A swizzled self-copy reads all its sources before writing any lane.
+        auto next = t.imm;
+        for (u32 i = 0; i < 4; ++i)
+            if (to.mask >> i & 1) next[i] = move ? immediate(*move, i) : std::nullopt;
+        t.imm = next;
+    }
 
     struct Place {
         u32 pointer = 0;  // to a vector of four
         Storage storage = Private;
         T t = F;
         u32 value = 0;    // or this scalar, in every component
+        u32 valid = 0;    // a constant register was in range
     };
 
     u32 patch_vertex(const Index& x) { return index(x); }
@@ -382,13 +453,22 @@ private:
             p.storage = local_storage();
             return p;
         case INDEXABLE_TEMP: chain(x_[o.idx[0].imm].var, local_storage(), {index(o.idx[1])}); return p;
-        case CONSTANT_BUFFER: {
-            auto it = cbs_.find(o.idx[0].imm);
-            if (it == cbs_.end()) fail("a constant buffer that was not declared");
-            chain(it->second, Uniform, {m_.cu(0), index(o.idx[1])});
+        case CONSTANT_BUFFER: case IMMEDIATE_CONSTANT_BUFFER: {
+            bool uniform = o.type == CONSTANT_BUFFER;
+            const Constants& cb = uniform ? cbs_[o.idx[0].imm] : icb_;
+            if (!cb.rows) fail("a constant buffer that was not declared");
+            const Index& x = o.idx[uniform ? 1 : 0];
+            u32 row = index(x);
+            if (x.relative || x.imm >= cb.rows) {
+                // Keep the pointer in the declared array. Mask the read without splitting
+                // the block between an OpSampledImage and its use by a sample instruction.
+                p.valid = m_.op(OpULessThan, m_.bool_(), {row, m_.cu(cb.rows)});
+                row = m_.op(OpSelect, m_.uint(), {p.valid, row, m_.cu(0)});
+            }
+            if (uniform) chain(cb.var, Uniform, {m_.cu(0), row});
+            else chain(cb.var, Private, {row});
             return p;
         }
-        case IMMEDIATE_CONSTANT_BUFFER: chain(icb_, Private, {index(o.idx[0])}); return p;
         case INPUT:
         case INPUT_CONTROL_POINT: {
             if (o.dims == 2) {  // [vertex][register]
@@ -483,6 +563,7 @@ private:
                 }
             }
             v = as(v, have, t, n);
+            if (p.valid) v = m_.op(OpSelect, type(t, n), {p.valid, v, m_.null(type(t, n))});
         }
         if (o.abs) v = m_.glsl(FAbs, type(F, n), {t == F ? v : as(v, t, F, n)}), v = as(v, F, t, n);
         if (o.neg) v = t == F ? m_.op(OpFNegate, type(F, n), {v}) : m_.op(OpSNegate, type(t, n), {v});
@@ -490,10 +571,12 @@ private:
     }
     u32 scalar(const Operand& o, T t) { return src(o, 1, t); }
 
-    void store(const Operand& o, u32 v, T t, bool saturate = false) {
+    u32 clamp01(u32 v, int n) { return m_.glsl(NClamp, m_.f32(n), {v, fs(0, n), fs(1, n)}); }
+
+    void store(const Operand& o, u32 v, T t, bool saturate = false, const Operand* move = nullptr) {
         if (o.type == NUL) return;
         int n = count(o.mask);
-        if (saturate) v = m_.glsl(NClamp, type(F, n), {v, fs(0, n), fs(1, n)});
+        if (saturate) v = clamp01(v, n);
         if (o.type == OUTPUT_DEPTH || o.type == OUTPUT_DEPTH_GREATER_EQUAL || o.type == OUTPUT_DEPTH_LESS_EQUAL) {
             m_.put(OpStore, {depth_, as(v, t, F, 1)});
             return;
@@ -503,9 +586,15 @@ private:
             m_.put(OpStore, {q, as(v, t, I, 1)});
             return;
         }
-        v = as(v, t, F, n);
+        store_register(o, as(v, t, F, n), saturate ? nullptr : move);
+    }
+    // Normally v contains just the written lanes. A masked float resource
+    // result can supply all four lanes directly to the destination merge.
+    void store_register(const Operand& o, u32 v, const Operand* move, const Operand* res = nullptr) {
+        int n = count(o.mask);
         Place p = place(o);
         if (!p.pointer) fail("a destination that cannot be written");
+        if (has_ld_ && o.type == TEMP) record_temp_write(o, move);
         if (n == 4) {
             m_.put(OpStore, {p.pointer, v});
         } else if (n == 1) {
@@ -514,17 +603,22 @@ private:
         } else {
             u32 old = m_.op(OpLoad, m_.f32(4), {p.pointer});
             std::vector<u32> a{old, v};
-            for (u32 i = 0, k = 4; i < 4; ++i) a.push_back(o.mask >> i & 1 ? k++ : i);
+            for (u32 i = 0, k = 4; i < 4; ++i) {
+                if (!(o.mask >> i & 1)) a.push_back(i);
+                else a.push_back(res ? 4 + res->swizzle[i] : k++);
+            }
             m_.put(OpStore, {p.pointer, m_.op(OpVectorShuffle, m_.f32(4), a)});
         }
     }
     // A result of four components, through the swizzle of the resource it came from.
     void store4(const Operand& to, const Operand& res, u32 v, T t) {
         if (to.type == NUL) return;
+        int n = count(to.mask);
+        if (n == 4 && res.swizzle == std::array<u8, 4>{0, 1, 2, 3}) return store(to, v, t);
+        if (t == F && (n == 2 || n == 3)) return store_register(to, v, nullptr, &res);
         std::vector<u32> a{v, v};
         for (u32 i = 0; i < 4; ++i)
             if (to.mask >> i & 1) a.push_back(res.swizzle[i]);
-        int n = count(to.mask);
         store(to, n == 1 ? part(v, a[2], t) : m_.op(OpVectorShuffle, type(t, n), a), t);
     }
 
@@ -651,6 +745,18 @@ private:
         return m_.op(OpLoad, m_.f32(), {q});
     }
 
+    // For a stage without Geometry, use the same capabilities on both sides of the link.
+    bool layers_ = false;
+    void layer_capability(u32 name) {
+        if (g_spirv >= 0x00010500) {
+            m_.cap(name == N_LAYER ? 69 : 70);  // ShaderLayer, ShaderViewportIndex
+        } else if (!layers_) {
+            m_.ext("SPV_EXT_shader_viewport_index_layer");
+            m_.cap(5254);
+            layers_ = true;
+        }
+    }
+
     void load_inputs() {
         if (arrayed_input()) {
             if (in_array_)
@@ -698,10 +804,15 @@ private:
                     one(builtin_uint(BSampleId));
                     break;
                 case N_LAYER:
-                    m_.cap(g_no_geometry ? 69 : 2);
+                    if (g_no_geometry) layer_capability(s.name);
+                    else m_.cap(2);
                     one(builtin_uint(BLayer));
                     break;
                 case N_VIEWPORT:
+                    if (g_one_viewport) {
+                        one(m_.cu(0));
+                        break;
+                    }
                     m_.cap(57);  // MultiViewport
                     one(builtin_uint(BViewportIndex));
                     break;
@@ -785,17 +896,8 @@ private:
                 case N_LAYER:
                 case N_VIEWPORT: {
                     if (s.name == N_VIEWPORT && g_one_viewport) break;
-                    if (stage_ != Stage::Geometry || inner_) {
-                        if (g_spirv >= 0x00010500) {
-                            m_.cap(s.name == N_LAYER ? 69 : 70);  // ShaderLayer, ShaderViewportIndex
-                        } else {
-                            if (!layers_) m_.ext("SPV_EXT_shader_viewport_index_layer");
-                            layers_ = true;
-                            m_.cap(5254);
-                        }
-                    } else {
-                        m_.cap(s.name == N_LAYER ? 2 : 57);
-                    }
+                    if (stage_ != Stage::Geometry || inner_) layer_capability(s.name);
+                    else m_.cap(s.name == N_LAYER ? 2 : 57);
                     u32 v = m_.op(OpBitcast, m_.sint(), {part(whole(), u32(__builtin_ctz(s.mask)), F)});
                     m_.put(OpStore, {builtin(s.name == N_LAYER ? BLayer : BViewportIndex, Output, m_.sint()), v});
                     break;
@@ -828,7 +930,7 @@ private:
     void declare_stream_out() {
         if (key_.so.empty()) return;
         m_.cap(53);  // TransformFeedback
-        if (stage_ != Stage::Geometry || true) m_.mode(11);  // Xfb
+        m_.mode(11);  // Xfb
         u32 at = 16;
         for (auto& s : key_.so) {
             if (s.reg == 0xFF) continue;
@@ -993,7 +1095,7 @@ private:
     // primitive, which it fetches itself, then the geometry shader, and keeps the one that it is: a corner of the n-th triangle, line or point.
     // As a compute shader the same writes down all that comes out, for stream output on a GPU without transform feedback.
 
-    bool draws_ = false, layers_ = false;  // draws_: the outputs go to the rasterizer
+    bool draws_ = false;                  // the outputs go to the rasterizer
     u32 number_ = 0, instances_ = 0;       // private: the number of the vertex and the instance, as the shader sees them
     u32 primitive_ = 0, copy_ = 0;         // of the primitive, and of the geometry shader's instance
     u32 slot_ = 0;                         // which vertex of the primitive it is
@@ -1138,10 +1240,10 @@ private:
 
     // ---- declarations ----
 
-    void slot(Kind k, Dim d, u32 i, u32 base, u32 var, u32 count = 1) {
+    void slot(Kind k, Dim d, u32 i, u32 base, u32 var, u32 count = 1, u32 bytes = 0) {
         m_.decorate(var, DescriptorSet, {set_});
         m_.decorate(var, Binding, {base + i});
-        info_.slots.push_back({k, d, u8(i), base + i, count});
+        info_.slots.push_back({k, d, u8(i), base + i, count, bytes});
     }
 
     u32 image_type(Dim d, T t, bool storage, u32 format) {
@@ -1150,6 +1252,7 @@ private:
         if (d == Buffer) m_.cap(storage ? 47 : 46);
         if (d == Tex1D || d == Tex1DArray) m_.cap(storage ? 44 : 43);
         if (d == CubeArray) m_.cap(storage ? 34 : 45);
+        if (d == Tex2DMSArray) m_.cap(48);  // ImageMSArray
         return m_.type(OpTypeImage, {type(t, 1), kDims[d], 0, array, ms, storage ? 2u : 1u, format});
     }
 
@@ -1172,10 +1275,7 @@ private:
         switch (op) {
         case DCL_TEMPS:
             temps_n_ = code_[at_];
-            if (calls_ && temps_.empty()) {
-                temps_.assign(temps_n_, 0);
-                for (u32& t : temps_) t = m_.global(Private, m_.f32(4));
-            }
+            if (calls_ && temps_.empty()) allocate_temps();
             break;
         case DCL_INDEXABLE_TEMP: {
             IndexTemp& x = x_[code_[at_]];
@@ -1185,24 +1285,28 @@ private:
         }
         case DCL_GLOBAL_FLAGS: early_z_ = token >> 13 & 1; break;
         case DCL_CONSTANT_BUFFER: {
+            constexpr u32 row_bytes = 16;
             Operand o = operand();
             u32 i = o.idx[0].imm, n = o.idx[1].imm;
-            if (!n) n = 4096;
+            if (i >= kSamplers - kConstants) fail("constant buffer slot out of range");
+            if (cbs_.contains(i)) fail("duplicate constant buffer declaration");
+            if (!n) n = 4096;  // unspecified size uses the full buffer
+            if (n > 4096) fail("constant buffer size out of range");
             u32 a = m_.own_type(OpTypeArray, {m_.f32(4), m_.cu(n)});
-            m_.decorate(a, ArrayStride, {16});
+            m_.decorate(a, ArrayStride, {row_bytes});
             u32 s = m_.own_type(OpTypeStruct, {a});
             m_.decorate(s, Block);
             m_.decorate_member(s, 0, Offset, {0});
             u32 v = m_.global(Uniform, s);
-            slot(Kind::Constants, Buffer, i, kConstants, v);
-            cbs_[i] = v;
+            slot(Kind::Constants, Buffer, i, kConstants, v, 1, n * row_bytes);
+            cbs_[i] = {v, n};
             break;
         }
         case DCL_SAMPLER: {
             Operand o = operand();
             u32 i = o.idx[0].imm, v = m_.global(UniformConstant, m_.type(OpTypeSampler, {}));
             slot(Kind::Sampler, Unknown, i, kSamplers, v);
-            samplers_[i] = v;
+            samplers_[i] = {v, {}};
             break;
         }
         case DCL_RESOURCE: {
@@ -1276,7 +1380,8 @@ private:
             r.t = U;
             r.stride = op == DCL_TGSM_STRUCTURED ? code_[at_] : 0;
             u32 bytes = r.stride ? r.stride * code_[at_ + 1] : code_[at_];
-            r.var = m_.global(Workgroup, m_.array(m_.uint(), std::max(1u, bytes / 4)));
+            r.shared_words = std::max(1u, bytes / 4);
+            r.var = m_.global(Workgroup, m_.array(m_.uint(), r.shared_words));
             groups_[o.idx[0].imm] = r;
             break;
         }
@@ -1392,7 +1497,7 @@ private:
             rows.push_back(m_.constant(m_.f32(4), c));
         }
         u32 t = m_.array(m_.f32(4), u32(rows.size()));
-        icb_ = m_.global(Private, t, m_.constant(t, rows));
+        icb_ = {m_.global(Private, t, m_.constant(t, rows)), u32(rows.size())};
     }
 
     // ---- instructions ----
@@ -1583,7 +1688,7 @@ private:
             if (c) {
                 branch(no);
                 label(no);
-            }
+            } else forget_temp_constants();  // CALL shares r# without starting a new block.
             return true;
         }
         case DISCARD: {
@@ -1644,6 +1749,20 @@ private:
         return false;
     }
 
+    // An out-of-view read returns zero and a write has no effect. A select after the access
+    // would still issue it. The body may itself end in a merge (e.g. a split buffer view).
+    template<class Emit>
+    u32 guarded(u32 in, u32 result_type, Emit emit) {
+        const u32 before = m_.current_label(), yes = m_.id(), merge = m_.id();
+        m_.put(OpSelectionMerge, {merge, 0});
+        m_.put(OpBranchConditional, {in, yes, merge});
+        m_.label(yes);
+        u32 value = emit(), after = m_.current_label();
+        m_.put(OpBranch, {merge});
+        m_.label(merge);
+        return result_type ? m_.op(OpPhi, result_type, {value, after, m_.null(result_type), before}) : 0;
+    }
+
     // ---- textures ----
 
     static u32 coords(Dim d) {
@@ -1660,24 +1779,132 @@ private:
         auto& set = o.type == UNORDERED_ACCESS_VIEW ? uavs_ : o.type == THREAD_GROUP_SHARED_MEMORY ? groups_ : srvs_;
         auto it = set.find(o.idx[0].imm);
         if (it == set.end()) fail("a resource that was not declared");
-        return it->second;
+        Resource& r = it->second;
+        // Internal guards rejoin the same DXBC block. Cache only values computed
+        // before such a guard or at its merge, so they dominate subsequent uses.
+        if (r.queries.block != block_) r.queries = {block_};
+        return r;
     }
     u32 prefix_of(const Operand& o, const Resource& r) {
         if (r.kind != Kind::TypedBuffer) return 0;
         auto it = key_.texels.find(o.idx[0].imm);
         return it == key_.texels.end() ? 0 : it->second.prefix;
     }
-    u32 image(const Resource& r, u32 part = 0) {
+    // Different image/sampler pairs can share a descriptor load. Only reuse
+    // the handle within this SPIR-V block, never a sample or a texel value.
+    u32 descriptor(DescriptorLoad& load, u32 type, u32 var) {
+        if (load.label != m_.current_label()) load = {m_.current_label(), m_.op(OpLoad, type, {var})};
+        return load.value;
+    }
+    u32 image(Resource& r, u32 part = 0) {
+        if (r.kind == Kind::Texture && r.parts == 1) return descriptor(r.texture, r.image, r.var);
         return m_.op(OpLoad, r.image, {r.parts > 1 ? m_.op(OpAccessChain, m_.pointer(UniformConstant, r.image), {r.var, m_.cu(part)}) : r.var});
     }
-    // How many texels a typed buffer has, with those before its first.
-    u32 texel_count(const Resource& r) {
+    u32 sampled_image(Resource& r, const Operand& smp) {
+        // OpSampledImage and all its consumers must be in the same SPIR-V block.
+        Sampler& sampler = samplers_[smp.idx[0].imm];
+        if (r.sampled_label != m_.current_label() || r.sampler != sampler.var) {
+            r.sampled_label = m_.current_label();
+            r.sampler = sampler.var;
+            u32 s = descriptor(sampler.load, m_.type(OpTypeSampler, {}), sampler.var);
+            r.sampled = m_.op(OpSampledImage, m_.type(OpTypeSampledImage, {r.image}), {image(r), s});
+        }
+        return r.sampled;
+    }
+    // The last view can be short. Do not expose the alignment prefix, even for an empty view.
+    u32 texel_count(Resource& r, u32 prefix) {
+        if (r.queries.count) return r.queries.count;
         m_.cap(50);  // ImageQuery
         u32 n = m_.op(OpBitcast, m_.uint(), {m_.op(OpImageQuerySize, m_.sint(), {image(r, r.parts - 1)})});
-        return r.parts > 1 ? m_.op(OpIAdd, m_.uint(), {n, m_.cu((r.parts - 1) << g_view_bits)}) : n;
+        if (r.parts > 1) n = plus(n, (r.parts - 1) << g_view_bits);
+        if (prefix) {
+            u32 p = m_.cu(prefix);
+            n = m_.op(OpISub, m_.uint(), {m_.glsl(UMax, m_.uint(), {n, p}), p});
+        }
+        return r.queries.count = n;
+    }
+    u32 image_samples(Resource& r, u32 img = 0) {
+        if (!r.queries.samples) {
+            m_.cap(50);
+            r.queries.samples = m_.op(OpImageQuerySamples, m_.sint(), {img ? img : image(r)});
+        }
+        return r.queries.samples;
+    }
+    u32 image_levels(Resource& r, u32 img) {
+        m_.cap(50);  // ImageQuery
+        if (!r.queries.levels) r.queries.levels = m_.op(OpImageQueryLevels, m_.sint(), {img});
+        return r.queries.levels;
+    }
+    u32 valid_mip(Resource& r, u32 img, u32 lod) {
+        return m_.op(OpULessThan, m_.bool_(), {lod, image_levels(r, img)});
+    }
+    static u32 size_components(Dim d) { return d == Cube ? 2 : d == CubeArray ? 3 : coords(d); }
+    u32 image_size(Resource& r, u32 img, u32 lod = 0) {
+        auto& q = r.queries;
+        if (q.size && q.lod == lod) return q.size;  // SPIR-V id, not the source register
+        m_.cap(50);
+        u32 t = m_.sint(size_components(r.dim));
+        q.lod = lod;
+        if (!lod) return q.size = m_.op(OpImageQuerySize, t, {img});
+        // OpImageQuerySizeLod itself needs a valid level even with robustImageAccess2.
+        auto query = [&] { return m_.op(OpImageQuerySizeLod, t, {img, lod}); };
+        return q.size = lod == m_.ci(0) ? query() : guarded(valid_mip(r, img, lod), t, query);
+    }
+    // Integer loads and UAV accesses include the array layer. Unsigned comparisons also reject
+    // negative coordinates. Filtered samples use the sampler's addressing modes instead.
+    u32 in_image(Resource& r, u32 img, u32 xy, u32 lod = 0) {
+        u32 n = coords(r.dim);
+        u32 size = image_size(r, img, lod);
+        u32 in = m_.op(OpULessThan, m_.bool_(n), {xy, size});
+        return n > 1 ? m_.op(OpAll, m_.bool_(), {in}) : in;
+    }
+    static bool robust_image(const Resource& r) {
+        if (!g_robust_images) return false;
+        switch (r.dim) {
+        case Tex1D: case Tex1DArray: case Tex2D: case Tex2DArray: case Tex3D: return true;
+        case Tex2DMS: case Tex2DMSArray: return r.kind == Kind::Texture;
+        default: return false;  // In particular, texel buffers need their own checks.
+        }
+    }
+    // Follow store4's swizzle even for a single destination component.
+    static u32 read_mask(const Operand& to, const Operand& res) {
+        u32 mask = 0;
+        for (u32 i = 0; i < 4; ++i)
+            if (to.mask >> i & 1) mask |= 1u << res.swizzle[i];
+        return mask;
+    }
+    u32 load_image(Resource& r, const Operand& to, const Operand& res, u32 img, u32 xy, u32 lod = 0, u32 sample = 0) {
+        u32 t = type(r.t, 4), in = 0;
+        bool uav = res.type == UNORDERED_ACCESS_VIEW;
+        // A robust read may return one in alpha. The 4444 fallback can map it to blue.
+        const u32 may_be_one = !uav && r.t == F && g_alpha_to_blue ? 0xC : 0x8;
+        // Vulkan allows a read to forward an earlier out-of-bounds write in this invocation.
+        // SRVs cannot overlap a writable view. Keep UAV reads guarded across slots and calls
+        // when typed stores are possible. Image atomics always have their own guard.
+        if (!robust_image(r) || (read_mask(to, res) & may_be_one) || (uav && typed_stores_)) {
+            in = in_image(r, img, xy, lod);
+        } else if (lod && !g_robust_mips && lod != m_.ci(0)) {
+            in = valid_mip(r, img, lod);
+        }
+        // An invalid sample alone can give undefined results even with robust coordinates.
+        if (sample && sample != m_.ci(0)) {
+            u32 samples = image_samples(r, img);
+            u32 valid = m_.op(OpULessThan, m_.bool_(), {sample, samples});
+            in = in ? m_.op(OpLogicalAnd, m_.bool_(), {in, valid}) : valid;
+        }
+        auto load = [&] {
+            if (uav) return m_.op(OpImageRead, t, {img, xy});
+            return m_.op(OpImageFetch, t, {img, xy, sample ? 64u : 2u, sample ? sample : lod});
+        };
+        // With coordinate robustness and a known valid mip the fetch is safe
+        // for every lane. Mask the entire result, including a synthesized alpha,
+        // without splitting the block shared with later texture samples.
+        if (in && !uav && !sample && lod == m_.ci(0) && robust_image(r))
+            return m_.op(OpSelect, t, {in, load(), m_.null(t)});
+        return in ? guarded(in, t, load) : load();
     }
     // A texel of a buffer in several views. The views are named one by one, since not every GPU can compute which it is.
-    u32 fetch_part(const Resource& r, u32 at) {
+    u32 fetch_part(Resource& r, u32 at) {
         const u32 t = type(r.t, 4), i = m_.op(OpBitcast, m_.uint(), {at});
         const u32 which = m_.op(OpShiftRightLogical, m_.uint(), {i, m_.cu(g_view_bits)});
         const u32 in = m_.op(OpBitcast, m_.sint(), {m_.op(OpBitwiseAnd, m_.uint(), {i, m_.cu((1u << g_view_bits) - 1)})});
@@ -1711,7 +1938,7 @@ private:
         case SAMPLE: case SAMPLE_B: case SAMPLE_L: case SAMPLE_D: case SAMPLE_C: case SAMPLE_C_LZ: {
             Operand to = operand(), at = operand(), res = operand(), smp = operand();
             Resource& r = resource(res);
-            u32 si = m_.op(OpSampledImage, m_.type(OpTypeSampledImage, {r.image}), {image(r), m_.op(OpLoad, m_.type(OpTypeSampler, {}), {samplers_[smp.idx[0].imm]})});
+            u32 si = sampled_image(r, smp);
             u32 xy = src(at, low(coords(r.dim)), F), t4 = type(r.t, 4);
             std::vector<u32> a{si, xy}, more;
             u32 bits = 0;
@@ -1745,7 +1972,7 @@ private:
             Operand res = operand(), smp = operand();
             Resource& r = resource(res);
             bool compare = op == GATHER4_C || op == GATHER4_PO_C;
-            u32 si = m_.op(OpSampledImage, m_.type(OpTypeSampledImage, {r.image}), {image(r), m_.op(OpLoad, m_.type(OpTypeSampler, {}), {samplers_[smp.idx[0].imm]})});
+            u32 si = sampled_image(r, smp);
             std::vector<u32> a{si, src(at, low(coords(r.dim)), F)};
             a.push_back(compare ? scalar(operand(), F) : m_.cu(smp.swizzle[0]));
             if (programmed) {
@@ -1762,8 +1989,6 @@ private:
         case LD: case LD_MS: {
             Operand to = operand(), at = operand(), res = operand();
             Resource& r = resource(res);
-            std::vector<u32> a;
-            if (r.parts == 1) a.push_back(image(r));
             u32 xy = src(at, low(coords(r.dim)), I);
             if (offsets) {  // added here: a constant offset is not allowed with every image
                 int n = int(coords(r.dim)), s = int(spatial(r.dim));
@@ -1771,17 +1996,23 @@ private:
                 for (int i = 0; i < n; ++i) p.push_back(m_.ci(i < s ? off[i] : 0));
                 xy = m_.op(OpIAdd, m_.sint(n), {xy, n == 1 ? p[0] : m_.constant(m_.sint(n), p)});
             }
-            // Fetch from the aligned view, but check the original index against the D3D view.
-            u32 prefix = prefix_of(res, r);
-            a.push_back(prefix ? m_.op(OpIAdd, m_.sint(), {xy, m_.ci(prefix)}) : xy);
-            if (op == LD_MS) a.push_back(64), a.push_back(scalar(operand(), I));
-            else if (r.dim != Buffer) a.push_back(2), a.push_back(src(at, 8, I));
-            u32 v = r.parts > 1 ? fetch_part(r, a[0]) : m_.op(OpImageFetch, type(r.t, 4), a);
-            if (r.dim == Buffer && (g_check_buffers || prefix)) {
-                u32 end = texel_count(r);
-                if (prefix) end = m_.op(OpISub, m_.uint(), {end, m_.cu(prefix)});
-                u32 in = m_.op(OpULessThan, m_.bool_(), {m_.op(OpBitcast, m_.uint(), {xy}), end});
-                v = m_.op(OpSelect, type(r.t, 4), {m_.op(OpCompositeConstruct, m_.bool_(4), {in, in, in, in}), v, m_.null(type(r.t, 4))});
+            u32 v;
+            if (r.dim == Buffer) {
+                u32 t = type(r.t, 4);
+                u32 prefix = prefix_of(res, r), end = texel_count(r, prefix);
+                u32 in = m_.op(OpULessThan, m_.bool_(), {as(xy, I, U, 1), end});
+                v = guarded(in, t, [&] {
+                    u32 at = prefix ? m_.op(OpIAdd, m_.sint(), {xy, m_.ci(prefix)}) : xy;
+                    return r.parts > 1 ? fetch_part(r, at) : m_.op(OpImageFetch, t, {image(r), at});
+                });
+            } else {
+                u32 img = image(r), lod = 0, sample = 0;
+                if (op == LD) {
+                    // Use the same integer constant (and bounds checks) as a literal LOD.
+                    auto bits = immediate(at, 3);
+                    lod = bits ? number(*bits, I) : src(at, 8, I);
+                } else sample = scalar(operand(), I);
+                v = load_image(r, to, res, img, xy, lod, sample);
             }
             store4(to, res, v, r.t);
             return true;
@@ -1789,40 +2020,49 @@ private:
         case LD_UAV_TYPED: {
             Operand to = operand(), at = operand(), res = operand();
             Resource& r = resource(res);
-            store4(to, res, m_.op(OpImageRead, type(r.t, 4), {image(r), src(at, low(coords(r.dim)), I)}), r.t);
+            u32 img = image(r), xy = src(at, low(coords(r.dim)), I);
+            store4(to, res, load_image(r, to, res, img, xy), r.t);
             return true;
         }
         case STORE_UAV_TYPED: {
             Operand res = operand(), at = operand(), v = operand();
             Resource& r = resource(res);
-            m_.put(OpImageWrite, {image(r), src(at, low(coords(r.dim)), I), src(v, 0xF, r.t)});
+            u32 img = image(r), xy = src(at, low(coords(r.dim)), I);
+            auto write = [&] {
+                m_.put(OpImageWrite, {img, xy, src(v, 0xF, r.t)});
+                return 0u;
+            };
+            if (robust_image(r)) write();  // Out-of-view image stores are discarded.
+            else guarded(in_image(r, img, xy), 0, write);
             return true;
         }
         case RESINFO: {
             Operand to = operand(), level = operand(), res = operand();
             Resource& r = resource(res);
-            m_.cap(50);  // ImageQuery
             u32 kind = token >> 11 & 3;  // 0 float, 1 reciprocal, 2 integer
             bool storage = res.type == UNORDERED_ACCESS_VIEW, ms = r.dim == Tex2DMS || r.dim == Tex2DMSArray;
-            int n = int(r.dim == Cube ? 2 : r.dim == CubeArray ? 3 : coords(r.dim));
-            u32 img = image(r);
-            u32 lv = src(level, 1, I);
-            u32 size = storage || ms ? m_.op(OpImageQuerySize, m_.sint(n), {img}) : m_.op(OpImageQuerySizeLod, m_.sint(n), {img, lv});
-            u32 levels = storage || ms ? m_.ci(1) : m_.op(OpImageQueryLevels, m_.sint(), {img});
-            std::vector<u32> p;
-            for (int i = 0; i < 3; ++i) {
-                u32 v = i < n ? (n == 1 ? size : part(size, u32(i), I)) : m_.ci(0);
-                if (r.dim == CubeArray && i == 2) v = m_.op(OpBitcast, m_.sint(), {m_.op(OpUDiv, m_.uint(), {m_.op(OpBitcast, m_.uint(), {v}), m_.cu(1)})});
-                bool layer = u32(i) >= spatial(r.dim == Cube || r.dim == CubeArray ? Tex2D : r.dim);
+            u32 n = size_components(r.dim), used = read_mask(to, res);
+            u32 axes = spatial(r.dim == Cube || r.dim == CubeArray ? Tex2D : r.dim);
+            u32 img = image(r), size = 0;
+            if (used & low(n)) size = image_size(r, img, storage || ms ? 0 : scalar(level, I));
+            // Query only the requested fields. A size at level zero needs no level count.
+            u32 values[4] = {};
+            for (u32 i = 0; i < 4; ++i) {
+                if (!(used >> i & 1)) continue;
+                u32 v;
+                if (i == 3) v = storage || ms ? m_.ci(1) : image_levels(r, img);
+                else v = i < n ? (n == 1 ? size : part(size, i, I)) : m_.ci(0);
                 if (kind != 2) {
                     v = m_.op(OpConvertSToF, m_.f32(), {v});
-                    if (kind == 1 && !layer) v = m_.op(OpFDiv, m_.f32(), {m_.cf(1), v});
+                    if (kind == 1 && i < axes) v = m_.op(OpFDiv, m_.f32(), {m_.cf(1), v});
                 }
-                p.push_back(v);
+                values[i] = v;
             }
-            p.push_back(kind == 2 ? levels : m_.op(OpConvertSToF, m_.f32(), {levels}));
+            std::vector<u32> p;
+            for (u32 i = 0; i < 4; ++i)
+                if (to.mask >> i & 1) p.push_back(values[res.swizzle[i]]);
             T t = kind == 2 ? I : F;
-            store4(to, res, vec(p, t), t);
+            store(to, vec(p, t), t);
             return true;
         }
         case BUFINFO: {
@@ -1830,11 +2070,10 @@ private:
             Resource& r = resource(res);
             u32 v;
             if (r.kind == Kind::TypedBuffer || r.kind == Kind::ImageBuffer) {
-                v = texel_count(r);
-                if (u32 prefix = prefix_of(res, r)) v = m_.op(OpISub, m_.uint(), {v, m_.cu(prefix)});
+                v = texel_count(r, prefix_of(res, r));
             } else {
-                v = m_.op(OpArrayLength, m_.uint(), {r.var, 0});
-                v = r.stride ? m_.op(OpUDiv, m_.uint(), {v, m_.cu(r.stride / 4)}) : m_.op(OpIMul, m_.uint(), {v, m_.cu(4)});
+                v = buffer_count(r);
+                if (!r.stride) v = m_.op(OpIMul, m_.uint(), {v, m_.cu(4)});
             }
             int n = count(to.mask);
             store(to, n == 1 ? v : m_.op(OpCompositeConstruct, m_.uint(n), std::vector<u32>(n, v)), U);
@@ -1842,11 +2081,7 @@ private:
         }
         case SAMPLE_INFO: {
             Operand to = operand(), res = operand();
-            u32 n = m_.ci(1);
-            if (res.type == RESOURCE) {
-                m_.cap(50);
-                n = m_.op(OpImageQuerySamples, m_.sint(), {image(resource(res))});
-            }
+            u32 n = res.type == RESOURCE ? image_samples(resource(res)) : m_.ci(1);
             bool integer = token >> 11 & 3;
             u32 v = integer ? m_.op(OpBitcast, m_.f32(), {n}) : m_.op(OpConvertSToF, m_.f32(), {n});
             store4(to, res, vec({v, m_.cf(0), m_.cf(0), m_.cf(0)}, F), F);
@@ -1854,14 +2089,14 @@ private:
         }
         case SAMPLE_POS: {
             Operand to = operand(), res = operand(), which = operand();
-            store4(to, res, sample_position(res.type == RESOURCE ? m_.op(OpImageQuerySamples, m_.sint(), {image(resource(res))}) : m_.ci(1), scalar(which, U)), F);
+            store4(to, res, sample_position(res.type == RESOURCE ? image_samples(resource(res)) : m_.ci(1), scalar(which, U)), F);
             return true;
         }
         case LOD: {
             Operand to = operand(), at = operand(), res = operand(), smp = operand();
             Resource& r = resource(res);
             m_.cap(50);
-            u32 si = m_.op(OpSampledImage, m_.type(OpTypeSampledImage, {r.image}), {image(r), m_.op(OpLoad, m_.type(OpTypeSampler, {}), {samplers_[smp.idx[0].imm]})});
+            u32 si = sampled_image(r, smp);
             u32 v = m_.op(OpImageQueryLod, m_.f32(2), {si, src(at, low(spatial(r.dim)), F)});
             store4(to, res, vec({part(v, 0, F), part(v, 1, F), m_.cf(0), m_.cf(0)}, F), F);
             return true;
@@ -1888,17 +2123,53 @@ private:
 
     // ---- buffers ----
 
-    // The address, in words, of byte `offset` of element `element`.
-    u32 word(const Resource& r, u32 element, u32 offset) {
-        u32 v = offset;
-        if (r.stride) v = m_.op(OpIAdd, m_.uint(), {m_.op(OpIMul, m_.uint(), {element, m_.cu(r.stride)}), offset});
-        return m_.op(OpShiftRightLogical, m_.uint(), {v, m_.cu(2)});
-    }
-    u32 word_pointer(const Operand& res, const Resource& r, u32 at) {
-        if (res.type == THREAD_GROUP_SHARED_MEMORY) return m_.op(OpAccessChain, m_.pointer(Workgroup, m_.uint()), {r.var, at});
-        return m_.op(OpAccessChain, m_.pointer(StorageBuffer, m_.uint()), {r.var, m_.cu(0), at});
-    }
     u32 plus(u32 a, u32 k) { return k ? m_.op(OpIAdd, m_.uint(), {a, m_.cu(k)}) : a; }
+
+    // Whole structures, or words for a raw buffer. The descriptor length stays
+    // fixed even when a store or an atomic changes the data in the buffer.
+    u32 buffer_count(Resource& r) {
+        if (r.queries.count) return r.queries.count;
+        u32 n = r.shared_words ? m_.cu(r.shared_words) : m_.op(OpArrayLength, m_.uint(), {r.var, 0});
+        u32 step = r.stride / 4;
+        if (step > 1) {
+            if (step & (step - 1)) n = m_.op(OpUDiv, m_.uint(), {n, m_.cu(step)});
+            else n = m_.op(OpShiftRightLogical, m_.uint(), {n, m_.cu(__builtin_ctz(step))});
+        }
+        return r.queries.count = n;
+    }
+
+    // Raw accesses may straddle the end of the view, so test each addressed word. For a
+    // structure, test the element before multiplying (a large index could wrap to zero)
+    // and the largest field offset once for the whole instruction.
+    template<class Emit>
+    u32 access_words(Resource& r, u32 element, u32 offset, const std::vector<u32>& lanes, bool read, Emit emit) {
+        if (lanes.empty() || bool(element) != bool(r.stride) || r.stride % 4) fail("invalid buffer access");
+        u32 n = buffer_count(r);
+        u32 field = m_.op(OpShiftRightLogical, m_.uint(), {offset, m_.cu(2)});
+        auto access = [&](u32 first) {
+            std::vector<u32> values;
+            for (u32 i = 0; i < lanes.size(); ++i) {
+                u32 at = plus(first, lanes[i]);
+                auto one = [&] {
+                    u32 p = r.shared_words ? m_.op(OpAccessChain, m_.pointer(Workgroup, m_.uint()), {r.var, at})
+                                           : m_.op(OpAccessChain, m_.pointer(StorageBuffer, m_.uint()), {r.var, m_.cu(0), at});
+                    return emit(p, i);
+                };
+                u32 v = r.stride ? one() : guarded(m_.op(OpULessThan, m_.bool_(), {at, n}), read ? m_.uint() : 0, one);
+                if (read) values.push_back(v);
+            }
+            return read ? vec(values, U) : 0u;
+        };
+        if (!r.stride) return access(field);
+        u32 step = m_.cu(r.stride / 4);
+        u32 last = plus(field, *std::max_element(lanes.begin(), lanes.end()));
+        u32 valid = m_.op(OpULessThan, m_.bool_(), {element, n});
+        u32 fits = m_.op(OpULessThan, m_.bool_(), {last, step});
+        return guarded(m_.op(OpLogicalAnd, m_.bool_(), {valid, fits}), read ? m_.uint(u32(lanes.size())) : 0, [&] {
+            u32 base = m_.op(OpIMul, m_.uint(), {element, step});
+            return access(m_.op(OpIAdd, m_.uint(), {base, field}));
+        });
+    }
 
     bool memory(u32 op, u32 token) {
         (void)token;
@@ -1908,11 +2179,12 @@ private:
             if (op == LD_STRUCTURED) off = operand();
             Operand res = operand();
             Resource& r = resource(res);
-            u32 w = op == LD_STRUCTURED ? word(r, scalar(at, U), scalar(off, U)) : word(r, 0, scalar(at, U));
-            std::vector<u32> p;
+            std::vector<u32> lanes;
             for (u32 i = 0; i < 4; ++i)
-                if (to.mask >> i & 1) p.push_back(m_.op(OpLoad, m_.uint(), {word_pointer(res, r, plus(w, res.swizzle[i]))}));
-            store(to, vec(p, U), U);
+                if (to.mask >> i & 1) lanes.push_back(res.swizzle[i]);
+            u32 element = op == LD_STRUCTURED ? scalar(at, U) : 0, offset = scalar(element ? off : at, U);
+            u32 v = access_words(r, element, offset, lanes, true, [&](u32 p, u32) { return m_.op(OpLoad, m_.uint(), {p}); });
+            store(to, v, U);
             return true;
         }
         case STORE_RAW: case STORE_STRUCTURED: {
@@ -1920,10 +2192,14 @@ private:
             if (op == STORE_STRUCTURED) off = operand();
             Operand v = operand();
             Resource& r = resource(res);
-            u32 w = op == STORE_STRUCTURED ? word(r, scalar(at, U), scalar(off, U)) : word(r, 0, scalar(at, U));
-            u32 k = 0;
+            std::vector<u32> lanes, components;
             for (u32 i = 0; i < 4; ++i)
-                if (res.mask >> i & 1) m_.put(OpStore, {word_pointer(res, r, plus(w, k++)), src(v, 1u << i, U)});
+                if (res.mask >> i & 1) lanes.push_back(u32(lanes.size())), components.push_back(i);
+            u32 element = op == STORE_STRUCTURED ? scalar(at, U) : 0, offset = scalar(element ? off : at, U);
+            access_words(r, element, offset, lanes, false, [&](u32 p, u32 i) {
+                m_.put(OpStore, {p, src(v, 1u << components[i], U)});
+                return 0u;
+            });
             return true;
         }
         case IMM_ALLOC: case IMM_CONSUME: {
@@ -1943,17 +2219,24 @@ private:
         if (gives) to = operand();
         Operand res = operand(), at = operand();
         Resource& r = resource(res);
-        u32 p;
-        bool typed = r.kind == Kind::Image || r.kind == Kind::ImageBuffer;
-        if (typed && res.type == UNORDERED_ACCESS_VIEW) {
-            p = m_.op(OpImageTexelPointer, m_.pointer(Storage(11), type(r.t, 1)), {r.var, src(at, low(coords(r.dim)), I), m_.cu(0)});
-        } else if (r.stride) {  // the address has the element in x and the byte in y
-            p = word_pointer(res, r, word(r, src(at, 1, U), src(at, 2, U)));
+        u32 scope = m_.cu(res.type == THREAD_GROUP_SHARED_MEMORY ? 2 : 1), v;
+        if (r.kind == Kind::Image || r.kind == Kind::ImageBuffer) {
+            u32 xy = src(at, low(coords(r.dim)), I), ty = type(r.t, 1);
+            v = guarded(in_image(r, image(r), xy), gives ? ty : 0, [&] {
+                u32 p = m_.op(OpImageTexelPointer, m_.pointer(Storage(11), ty), {r.var, xy, m_.cu(0)});
+                return atomic(op, p, scope, r.t);
+            });
         } else {
-            p = word_pointer(res, r, word(r, 0, scalar(at, U)));
+            // The address of a structure has the element in x and the byte in y.
+            u32 element = r.stride ? src(at, 1, U) : 0, offset = src(at, r.stride ? 2 : 1, U);
+            v = access_words(r, element, offset, {0}, gives, [&](u32 p, u32) { return atomic(op, p, scope, U); });
         }
-        T t = typed ? r.t : U;
-        u32 ty = type(t, 1), scope = m_.cu(res.type == THREAD_GROUP_SHARED_MEMORY ? 2 : 1), none = m_.cu(0), v;
+        if (gives) store(to, v, r.t);
+        return true;
+    }
+
+    u32 atomic(u32 op, u32 p, u32 scope, T t) {
+        u32 ty = type(t, 1), none = m_.cu(0), v;
         if (op == ATOMIC_CMP_STORE || op == IMM_CMP_EXCH) {
             u32 cmp = scalar(operand(), t), x = scalar(operand(), t);
             v = m_.op(OpAtomicCompareExchange, ty, {p, scope, none, none, x, cmp});
@@ -1973,29 +2256,60 @@ private:
             }
             v = m_.op(o, ty, {p, scope, none, x});
         }
-        if (gives) store(to, v, t);
-        return true;
+        return v;
     }
 
     // ---- arithmetic ----
 
+    // Reuse a modified source only within one instruction, with the same read mask and type.
+    static bool direct_temp(const Operand& a) { return a.type == TEMP && a.dims == 1 && !a.idx[0].relative; }
+    static bool same_temp(const Operand& a, const Operand& b) {
+        return direct_temp(a) && direct_temp(b) && a.idx[0].imm == b.idx[0].imm && a.comps == b.comps && a.mode == b.mode &&
+               a.mask == b.mask && a.swizzle == b.swizzle && a.neg == b.neg && a.abs == b.abs;
+    }
+    std::pair<u32, u32> sources(const Operand& a, const Operand& b, u32 mask, T t) {
+        u32 x = src(a, mask, t);
+        return {x, t == F && same_temp(a, b) ? x : src(b, mask, t)};
+    }
+
+    // A broadcast source needs just one lane of a component-wise instruction.
+    // Compare immediates by bits so +0, -0 and different NaNs stay distinct.
+    static u32 math_mask(const Operand& a, u32 mask) {
+        auto lane = [&](u32 i) -> u32 { return a.type == IMMEDIATE32 ? a.imm[a.swizzle[i]] : a.swizzle[i]; };
+        if (!(mask & (mask - 1))) return mask;
+        u32 first = __builtin_ctz(mask);
+        for (u32 i = first + 1; i < 4; ++i)
+            if ((mask >> i & 1) && lane(i) != lane(first)) return mask;
+        return 1u << first;
+    }
+    u32 broadcast(u32 value, T t, u32 mask, u32 dest) {
+        if (mask == dest) return value;
+        int n = count(dest);
+        return m_.op(OpCompositeConstruct, type(t, n), std::vector<u32>(n, value));
+    }
+    void store_math(const Operand& to, u32 v, T t, u32 mask, bool sat) {
+        if (to.type == NUL) return;
+        if (sat) v = clamp01(v, count(mask));
+        store(to, broadcast(v, t, mask, to.mask), t);
+    }
+
     void compare(Op o, T t) {
         Operand to = operand(), a = operand(), b = operand();
         int n = count(to.mask);
-        u32 x = src(a, to.mask, t), y = src(b, to.mask, t);
+        auto [x, y] = sources(a, b, to.mask, t);
         store(to, m_.op(OpSelect, m_.uint(n), {m_.op(o, m_.bool_(n), {x, y}), us(~0u, n), us(0, n)}), U);
     }
     void binary(Op o, T t, bool sat = false) {
         Operand to = operand(), a = operand(), b = operand();
-        int n = count(to.mask);
-        u32 x = src(a, to.mask, t), y = src(b, to.mask, t);
-        store(to, m_.op(o, type(t, n), {x, y}), t, sat);
+        u32 mask = t == F ? math_mask(a, to.mask) | math_mask(b, to.mask) : to.mask;
+        auto [x, y] = sources(a, b, mask, t);
+        store_math(to, m_.op(o, type(t, count(mask)), {x, y}), t, mask, sat);
     }
     void binary(Glsl f, T t, bool sat = false) {
         Operand to = operand(), a = operand(), b = operand();
-        int n = count(to.mask);
-        u32 x = src(a, to.mask, t), y = src(b, to.mask, t);
-        store(to, m_.glsl(f, type(t, n), {x, y}), t, sat);
+        u32 mask = t == F ? math_mask(a, to.mask) | math_mask(b, to.mask) : to.mask;
+        auto [x, y] = sources(a, b, mask, t);
+        store_math(to, m_.glsl(f, type(t, count(mask)), {x, y}), t, mask, sat);
     }
     void unary(Op o, T from, T t, bool sat = false) {
         Operand to = operand(), a = operand();
@@ -2004,8 +2318,9 @@ private:
     }
     void unary(Glsl f, T from, T t, bool sat = false) {
         Operand to = operand(), a = operand();
-        int n = count(to.mask);
-        store(to, m_.glsl(f, type(t, n), {src(a, to.mask, from)}), t, sat);
+        u32 mask = math_mask(a, to.mask);
+        u32 v = m_.glsl(f, type(t, count(mask)), {src(a, mask, from)});
+        store_math(to, v, t, mask, sat);
     }
     void shift(Op o, T t) {
         Operand to = operand(), a = operand(), b = operand();
@@ -2023,49 +2338,63 @@ private:
                 int n = count(to.mask);
                 v = m_.op(OpFMul, type(F, n), {v, fs(1, n)});
             }
-            store(to, v, F, sat);
+            store(to, v, F, sat, &a);
             return;
         }
         case MOVC: {
             Operand to = operand(), c = operand(), a = operand(), b = operand();
             int n = count(to.mask);
             u32 cond = m_.op(OpINotEqual, m_.bool_(n), {src(c, to.mask, U), us(0, n)});
-            store(to, m_.op(OpSelect, m_.f32(n), {cond, src(a, to.mask, F), src(b, to.mask, F)}), F, sat);
+            auto [x, y] = sources(a, b, to.mask, F);
+            store(to, m_.op(OpSelect, m_.f32(n), {cond, x, y}), F, sat);
             return;
         }
         case SWAPC: {
             Operand to0 = operand(), to1 = operand(), c = operand(), a = operand(), b = operand();
             int n = count(to0.mask), k = count(to1.mask);
-            u32 v0 = m_.op(OpSelect, m_.f32(n), {m_.op(OpINotEqual, m_.bool_(n), {src(c, to0.mask, U), us(0, n)}), src(b, to0.mask, F), src(a, to0.mask, F)});
-            u32 v1 = m_.op(OpSelect, m_.f32(k), {m_.op(OpINotEqual, m_.bool_(k), {src(c, to1.mask, U), us(0, k)}), src(a, to1.mask, F), src(b, to1.mask, F)});
+            u32 c0 = m_.op(OpINotEqual, m_.bool_(n), {src(c, to0.mask, U), us(0, n)});
+            auto [y, x] = sources(b, a, to0.mask, F);
+            u32 v0 = m_.op(OpSelect, m_.f32(n), {c0, y, x});
+            u32 c1 = m_.op(OpINotEqual, m_.bool_(k), {src(c, to1.mask, U), us(0, k)});
+            if (to0.mask != to1.mask || !direct_temp(a)) x = src(a, to1.mask, F);
+            if (to0.mask != to1.mask || !direct_temp(b)) y = same_temp(a, b) ? x : src(b, to1.mask, F);
+            u32 v1 = m_.op(OpSelect, m_.f32(k), {c1, x, y});
             store(to0, v0, F, sat);
             store(to1, v1, F, sat);
             return;
         }
         case ADD: return binary(OpFAdd, F, sat);
         case MUL: return binary(OpFMul, F, sat);
-        case DIV: return binary(OpFDiv, F, sat);
         case MIN: return binary(NMin, F, sat);
         case MAX: return binary(NMax, F, sat);
         case MAD: {
             Operand to = operand(), a = operand(), b = operand(), c = operand();
-            int n = count(to.mask);
-            u32 p = m_.op(OpFMul, m_.f32(n), {src(a, to.mask, F), src(b, to.mask, F)});
-            store(to, m_.op(OpFAdd, m_.f32(n), {p, src(c, to.mask, F)}), F, sat);
+            u32 mask = math_mask(a, to.mask) | math_mask(b, to.mask) | math_mask(c, to.mask);
+            auto [x, y] = sources(a, b, mask, F);
+            u32 t = m_.f32(count(mask));
+            u32 p = m_.op(OpFMul, t, {x, y});
+            u32 z = same_temp(c, a) ? x : same_temp(c, b) ? y : src(c, mask, F);
+            store_math(to, m_.op(OpFAdd, t, {p, z}), F, mask, sat);
             return;
         }
         case DP2: case DP3: case DP4: {
             Operand to = operand(), a = operand(), b = operand();
             u32 m = op == DP2 ? 3 : op == DP3 ? 7 : 15;
-            u32 v = m_.op(OpDot, m_.f32(), {src(a, m, F), src(b, m, F)});
-            int n = count(to.mask);
-            store(to, n == 1 ? v : m_.op(OpCompositeConstruct, m_.f32(n), std::vector<u32>(n, v)), F, sat);
+            auto [x, y] = sources(a, b, m, F);
+            u32 v = m_.op(OpDot, m_.f32(), {x, y});
+            store_math(to, v, F, to.mask & -to.mask, sat);
             return;
         }
-        case RCP: {
+        case DIV: case RCP: {
             Operand to = operand(), a = operand();
-            int n = count(to.mask);
-            store(to, m_.op(OpFDiv, m_.f32(n), {fs(1, n), src(a, to.mask, F)}), F, sat);
+            Operand b = op == DIV ? operand() : a;
+            u32 mask = math_mask(b, to.mask);
+            if (op == DIV) mask |= math_mask(a, to.mask);
+            int n = count(mask);
+            u32 x = op == DIV ? src(a, mask, F) : fs(1, n);
+            u32 y = op == DIV && same_temp(a, b) ? x : src(b, mask, F);
+            u32 v = m_.op(OpFDiv, m_.f32(n), {x, y});
+            store_math(to, v, F, mask, sat);
             return;
         }
         case SQRT: return unary(Sqrt, F, F, sat);
@@ -2085,10 +2414,12 @@ private:
         case DERIV_RTY_FINE: m_.cap(51); return unary(OpDPdyFine, F, F, sat);
         case SINCOS: {
             Operand s = operand(), c = operand(), a = operand();
-            u32 vs = s.type == NUL ? 0 : m_.glsl(Sin, m_.f32(count(s.mask)), {src(a, s.mask, F)});
-            u32 vc = c.type == NUL ? 0 : m_.glsl(Cos, m_.f32(count(c.mask)), {src(a, c.mask, F)});
-            if (vs) store(s, vs, F, sat);
-            if (vc) store(c, vc, F, sat);
+            u32 sm = s.type == NUL ? 0 : math_mask(a, s.mask), cm = c.type == NUL ? 0 : math_mask(a, c.mask);
+            u32 x = sm ? src(a, sm, F) : 0;
+            u32 vs = sm ? m_.glsl(Sin, m_.f32(count(sm)), {x}) : 0;
+            u32 vc = cm ? m_.glsl(Cos, m_.f32(count(cm)), {sm == cm ? x : src(a, cm, F)}) : 0;
+            if (vs) store_math(s, vs, F, sm, sat);
+            if (vc) store_math(c, vc, F, cm, sat);
             return;
         }
         case EQ: return compare(OpFOrdEqual, F);
@@ -2119,13 +2450,15 @@ private:
         case FTOI:
         case FTOU: {  // out of range goes to the nearest there is, and not a number to nought
             Operand to = operand(), a = operand();
-            int n = count(to.mask);
+            u32 mask = math_mask(a, to.mask);
+            int n = count(mask);
             T t = op == FTOI ? I : U;
-            u32 x = src(a, to.mask, F), z = m_.op(OpSelect, m_.f32(n), {m_.op(OpFOrdEqual, m_.bool_(n), {x, x}), x, fs(0, n)});
+            u32 x = src(a, mask, F), z = m_.op(OpSelect, m_.f32(n), {m_.op(OpFOrdEqual, m_.bool_(n), {x, x}), x, fs(0, n)});
             u32 most = fs(t == I ? 2147483520.f : 4294967040.f, n), least = fs(t == I ? -2147483648.f : 0.f, n);
             u32 v = m_.op(t == I ? OpConvertFToS : OpConvertFToU, type(t, n), {m_.glsl(NClamp, m_.f32(n), {z, least, most})});
             u32 over = m_.op(OpFOrdGreaterThan, m_.bool_(n), {z, most});
-            store(to, m_.op(OpSelect, type(t, n), {over, t == I ? is(0x7FFFFFFF, n) : us(~0u, n), v}), t);
+            u32 result = m_.op(OpSelect, type(t, n), {over, t == I ? is(0x7FFFFFFF, n) : us(~0u, n), v});
+            store(to, broadcast(result, t, mask, to.mask), t);
             return;
         }
         case IMUL:
@@ -2163,15 +2496,23 @@ private:
         case UDIV: {
             Operand q = operand(), r = operand(), a = operand(), b = operand();
             u32 vq = 0, vr = 0;
-            for (int k = 0; k < 2; ++k) {  // dividing by nought gives all ones
-                const Operand& to = k ? r : q;
-                if (to.type == NUL) continue;
-                int n = count(to.mask);
-                u32 x = src(a, to.mask, U), y = src(b, to.mask, U);
+            auto divide = [&](u32 dest, bool quotient, bool remainder) {
+                u32 mask = math_mask(a, dest) | math_mask(b, dest);
+                int n = count(mask);
+                u32 x = src(a, mask, U), y = src(b, mask, U);
                 u32 bad = m_.op(OpIEqual, m_.bool_(n), {y, us(0, n)});
-                u32 v = m_.op(k ? OpUMod : OpUDiv, m_.uint(n), {x, m_.op(OpSelect, m_.uint(n), {bad, us(1, n), y})});
-                (k ? vr : vq) = m_.op(OpSelect, m_.uint(n), {bad, us(~0u, n), v});
-            }
+                u32 t = m_.uint(n), safe = m_.op(OpSelect, t, {bad, us(1, n), y});
+                auto result = [&](u32 v) { return broadcast(m_.op(OpSelect, t, {bad, us(~0u, n), v}), U, mask, dest); };
+                if (quotient) {
+                    u32 d = m_.op(OpUDiv, t, {x, safe});
+                    vq = result(d);
+                    // d * safe <= x. Derive the remainder without another division.
+                    if (remainder) vr = result(m_.op(OpISub, t, {x, m_.op(OpIMul, t, {d, safe})}));
+                } else vr = result(m_.op(OpUMod, t, {x, safe}));
+            };
+            bool both = q.type != NUL && r.type != NUL && q.mask == r.mask;
+            if (q.type != NUL) divide(q.mask, true, both);
+            if (r.type != NUL && !both) divide(r.mask, false, true);
             if (vq) store(q, vq, U);
             if (vr) store(r, vr, U);
             return;
@@ -2278,6 +2619,8 @@ std::vector<u32> Translator::merged(Module& m, Translator& v, Translator* g, con
     if (v.bodies_.empty()) v.begin(), v.close_function();
     if (g) {
         g->draws_ = !k.records;
+        // Both stages run in one invocation. A vertex store can be forwarded to a geometry load.
+        g->typed_stores_ = v.typed_stores_;
         g->primitive_ = g->own(), g->copy_ = g->own();
         for (u32& x : g->strip_) x = g->own();
         for (u32& x : g->cut_) x = m.global(Private, m.uint(), m.cu(1));
@@ -2455,6 +2798,13 @@ std::vector<u32> Translator::merged(Module& m, Translator& v, Translator* g, con
 }  // namespace
 
 bool merge(const Part& vertex, const Part* geometry, const Merge& k, std::vector<u32>& out, Merged& is, std::string& error) {
+    auto valid = [](const Part& p, Stage stage) {
+        return p.code && p.words >= 2 && p.key && p.info && (p.code[0] >> 16) == u32(stage);
+    };
+    if (!valid(vertex, Stage::Vertex) || (geometry ? !valid(*geometry, Stage::Geometry) : !k.records)) {
+        error = "invalid shader parts for merge";
+        return false;
+    }
     Module m;
     Translator v(vertex.code, vertex.words, *vertex.key, vertex.set, *vertex.info, &m);
     std::optional<Translator> g;
@@ -2469,7 +2819,12 @@ bool merge(const Part& vertex, const Part* geometry, const Merge& k, std::vector
 }
 
 void write_older() { g_spirv = 0x00010400; }
-void check_buffers() { g_check_buffers = true; }
+void check_buffers() {}  // Kept for older callers. All buffer views are now checked.
+void robust_images(bool image_access, bool image_access2, bool alpha_to_blue) {
+    g_robust_images = image_access || image_access2;
+    g_robust_mips = image_access2;
+    g_alpha_to_blue = alpha_to_blue;
+}
 void texels_in_view(u32 log2) { g_view_bits = log2; }
 void kill_pixels() { g_kill = true; }
 void clip_in_pixels(bool clip, bool cull) { g_no_clip = clip, g_no_cull = cull; }
@@ -2507,3 +2862,449 @@ const u32* find_code(const void* container, size_t size, u32& words) {
 }
 
 }  // namespace dxbc
+
+#ifdef DXBC_BOUNDS_TEST
+// c++ -std=c++20 -DDXBC_BOUNDS_TEST driver/gpu/dxbc.cpp -o /tmp/dxbc-bounds
+// for mode in checked robust robust2; do for stage in compute pixel mips math shuffle; do
+//     /tmp/dxbc-bounds "$mode" "$stage" | spirv-val --target-env vulkan1.2 - || exit 1
+// done; done
+#include <cstdio>
+
+static bool check_constant_buffers() {
+    using namespace dxbc;
+    constexpr u32 dcl = 4u << 24 | DCL_CONSTANT_BUFFER, cb = 0x208e46, ret = 1u << 24 | RET, extended = 1u << 31;
+    std::vector<u32> code{
+        0x50, 0, dcl, cb, 0, 1, dcl, cb, 15, 4096,
+        dcl | 1u << 11, cb, 2, 0,  // dynamic access, unspecified size
+        6u << 24 | DCL_CONSTANT_BUFFER | extended, 0, cb | extended, 0, 3, 8,
+        3u << 24 | DCL_SAMPLER, 0x106000, 0, ret,
+    };
+    code[1] = u32(code.size());
+    Info info;
+    std::vector<u32> out;
+    std::string error;
+    if (!translate(code.data(), code[1], {}, 0, out, info, error)) return std::fprintf(stderr, "%s\n", error.c_str()), false;
+    auto matches = [&](u32 index, u32 slot, u32 bytes) {
+        const Slot& s = info.slots[index];
+        return s.kind == Kind::Constants && s.slot == slot && s.binding == kConstants + slot && s.count == 1 && s.bytes == bytes;
+    };
+    if (info.slots.size() != 5 || !matches(0, 0, 16) || !matches(1, 15, 65536) || !matches(2, 2, 65536) ||
+        !matches(3, 3, 128) || info.slots[4].bytes != 0) return false;
+
+    auto rejects = [&](std::vector<u32> bad) {
+        bad[1] = u32(bad.size());
+        error.clear();
+        return !translate(bad.data(), bad[1], {}, 0, out, info, error) && !error.empty();
+    };
+    return rejects({0x50, 0, dcl, cb, 0, 4097, ret}) && rejects({0x50, 0, dcl, cb, 0, ~0u, ret}) &&
+           rejects({0x50, 0, dcl, cb, 16, 1, ret}) && rejects({0x50, 0, dcl, cb, 256, 1, ret}) &&
+           rejects({0x50, 0, dcl, cb, 0, 1, dcl, cb, 0, 2, ret}) &&
+           rejects({0x50, 0, dcl, 0x207e46, 0, 1, ret}) && rejects({0x50, 0, dcl, 0x108e46, 0, 1, ret}) &&
+           rejects({0x50, 0, dcl, cb | 2u << 25, 0, 1, ret}) && rejects({0x50, 0, dcl, cb | extended, 0, 1, ret}) &&
+           rejects({0x50, 0, 3u << 24 | DCL_CONSTANT_BUFFER, cb, 0, ret}) && rejects({0x50, 0, dcl, cb, 0});
+}
+
+static bool check_float_math(std::vector<dxbc::u32>& out) {
+    using namespace dxbc;
+    using namespace spv;
+    constexpr u32 dst = 0x1000f2, dst_yw = 0x1000a2, reg = 0x100e46, reg_x = 0x10000a, reg_z = 0x10002a;
+    constexpr u32 xyzw = 0x4002, one = 0x3f800000, sat = 1u << 13, extended = 1u << 31;
+    std::vector<u32> code{
+        0x50, 0, 2u << 24 | DCL_TEMPS, 2,
+        8u << 24 | MOV, dst, 0, xyzw, 0, one, 0x3f000000, one,
+        5u << 24 | MOV, dst, 1, 0x4001, one,
+        10u << 24 | ADD | sat, dst_yw, 0, reg_z, 0, xyzw, 0, one, 0, one,  // only y and w matter
+        7u << 24 | MUL | sat, dst, 0, reg_z, 0, reg_z, 0,
+        7u << 24 | MIN | sat, dst, 0, reg_z, 0, reg_x, 0,
+        7u << 24 | MAX | sat, dst, 0, reg_z, 0, reg_z, 1,
+        9u << 24 | MAD | sat, dst, 0, reg_z, 0, reg_z, 0, reg_z, 0,
+        7u << 24 | DP3 | sat, dst, 0, reg, 0, reg, 0,
+        9u << 24 | MUL, dst, 0, reg | extended, 0x81, 0, reg | extended, 0x81, 0,  // abs on both
+        8u << 24 | ADD, dst, 0, reg, 0, reg | extended, 0x41, 0,  // negate only the second
+        9u << 24 | MAD, dst, 0, reg_z, 0, reg_z, 0, reg, 0,  // varying addend
+        10u << 24 | MAX, dst, 0, reg_z, 0, xyzw, 0, 0x80000000, 0, 0,
+        10u << 24 | MIN, dst, 0, xyzw, 0x7fc00001, 0x7fc00002, 0x7fc00001, 0x7fc00001, reg_z, 0,
+        11u << 24 | SWAPC, dst, 0, dst, 1, 0x4001, 1, reg, 0, reg, 1,
+        11u << 24 | SWAPC, 0x100012, 0, 0x100082, 1, 0x4001, 1, reg, 0, reg, 1,  // x and w have equal width but different masks
+        1u << 24 | RET,
+    };
+    code[1] = u32(code.size());
+    Info info;
+    std::string error;
+    if (!translate(code.data(), code[1], {}, 0, out, info, error)) return std::fprintf(stderr, "%s\n", error.c_str()), false;
+
+    struct Math { u32 op, type, id, x, y; };
+    std::vector<Math> math;
+    std::vector<std::pair<u32, u32>> choices;
+    u32 f32 = 0, vec4 = 0, loads = 0, clamp = 0, broadcasts = 0;
+    for (size_t i = 5; i < out.size(); i += out[i] >> 16) {
+        u32 op = out[i] & 0xffff;
+        if (op == OpTypeFloat) {
+            if (out[i + 2] != 32) return false;
+            f32 = out[i + 1];
+        }
+        if (op == OpTypeVector && out[i + 2] == f32 && out[i + 3] == 4) vec4 = out[i + 1];
+        if (op == OpLoad) ++loads;
+        if (op == OpSelect) choices.emplace_back(out[i + 4], out[i + 5]);
+        if (op == OpFAdd || op == OpFMul || op == OpDot) math.push_back({op, out[i + 1], out[i + 2], out[i + 3], out[i + 4]});
+        if (op == OpExtInst && (out[i + 4] == NMin || out[i + 4] == NMax))
+            math.push_back({out[i + 4], out[i + 1], out[i + 2], out[i + 5], out[i + 6]});
+        if (op == OpExtInst && out[i + 4] == NClamp) {
+            if (clamp || math.empty() || out[i + 1] != f32 || out[i + 5] != math.back().id) return false;
+            clamp = out[i + 2];
+        }
+        if (op == OpCompositeConstruct) {
+            u32 words = out[i] >> 16;
+            if (!clamp || words != (broadcasts ? 7u : 5u)) return false;
+            for (u32 j = 3; j < words; ++j) if (out[i + j] != clamp) return false;
+            clamp = 0;
+            ++broadcasts;
+        }
+    }
+    auto matches = [&](size_t i, u32 op, u32 type, bool shared) {
+        const Math& m = math[i];
+        return m.op == op && m.type == type && (m.x == m.y) == shared;
+    };
+    if (choices.size() != 4 || choices[0].first != choices[1].second || choices[0].second != choices[1].first ||
+        choices[2].first == choices[3].second || choices[2].second == choices[3].first) return false;
+    // Fifteen arithmetic source loads, the old masked destination and two then four loads for SWAPC.
+    return loads == 22 && !clamp && broadcasts == 6 && math.size() == 13 &&
+           matches(0, OpFAdd, f32, false) && matches(1, OpFMul, f32, true) && matches(2, NMin, f32, false) && matches(3, NMax, f32, false) &&
+           matches(4, OpFMul, f32, true) && matches(5, OpFAdd, f32, false) && math[5].x == math[4].id && math[5].y == math[4].x &&
+           matches(6, OpDot, f32, true) && matches(7, OpFMul, vec4, true) && matches(8, OpFAdd, vec4, false) &&
+           matches(9, OpFMul, vec4, true) && matches(10, OpFAdd, vec4, false) && math[10].x == math[9].id && math[10].y != math[9].x &&
+           matches(11, NMax, vec4, false) && matches(12, NMin, vec4, false);
+}
+
+static bool check_pixel(std::vector<dxbc::u32>& out, bool fast) {
+    using namespace dxbc;
+    using namespace spv;
+    constexpr u32 dst = 0x1000f2, dst_x = 0x100012, dst_w = 0x100082, output = 0x1020f2, reg = 0x100e46, reg_z = 0x10002a;
+    constexpr u32 srv = 0x107e46, srv_x = 0x107006, srv_w = 0x107ff6, smp = 0x106000, imm = 0x4001, xyzw = 0x4002;
+    std::vector<u32> code{
+        0x50, 0, 2u << 24 | DCL_TEMPS, 4, 3u << 24 | DCL_OUTPUT, output, 0,
+        4u << 24 | DCL_RESOURCE | Tex2D << 11, 0x107000, 0, 0x5555,
+        4u << 24 | DCL_RESOURCE_STRUCTURED, 0x107000, 1, 12,
+        4u << 24 | DCL_RESOURCE | Tex2D << 11, 0x107000, 2, 0x5555,
+        3u << 24 | DCL_SAMPLER, smp, 0, 3u << 24 | DCL_SAMPLER, smp, 1,
+        9u << 24 | SAMPLE, dst, 0, imm, 0, srv, 0, smp, 0,
+        9u << 24 | SAMPLE, dst, 1, reg, 0, srv, 0, smp, 0,
+        9u << 24 | SAMPLE, dst, 3, reg, 0, srv, 2, smp, 0,  // same sampler, different image
+        9u << 24 | SAMPLE, dst, 1, reg, 0, srv, 0, smp, 1,
+        7u << 24 | RESINFO | 1u << 11, dst, 2, imm, 0, srv_x, 0,  // one reciprocal of width
+        7u << 24 | LD, dst_x, 1, imm, 0, srv_w, 0,  // same size, guarded even on robust devices
+        5u << 24 | MOV, dst_w, 2, imm, 0,
+        7u << 24 | LD, dst_x, 1, reg, 2, srv_w, 0,  // r2.w also reuses the level-zero size
+        9u << 24 | SAMPLE, dst, 1, reg, 0, srv, 0, smp, 1,  // new SPIR-V block
+        7u << 24 | RESINFO, dst_x, 2, imm, ~0u, srv_w, 0,  // levels only, no size query
+        3u << 24 | IF, reg_z, 0,
+        7u << 24 | LD, dst_x, 1, imm, 0, srv_w, 0,
+        1u << 24 | ELSE,
+        7u << 24 | LD, dst_x, 1, imm, 0, srv_w, 0,
+        1u << 24 | ENDIF,
+        7u << 24 | LD, dst_x, 1, imm, 0, srv_w, 0,
+        5u << 24 | BUFINFO, dst_x, 3, srv, 1,
+        9u << 24 | LD_STRUCTURED, dst_x, 1, imm, 0, imm, 0, srv, 1,
+        9u << 24 | LD_STRUCTURED, dst_x, 1, imm, ~0u, imm, 12, srv, 1,
+        5u << 24 | RSQ, 0x1000a2, 2, reg_z, 0,  // yw from zz
+        5u << 24 | RCP, dst, 2, reg_z, 0,
+        7u << 24 | DIV, dst, 2, reg, 0, reg_z, 1,
+        8u << 24 | RCP, dst, 2, xyzw, 0, 0x80000000, 0, 0,
+        7u << 24 | SINCOS, dst, 2, dst, 3, reg_z, 0,
+        5u << 24 | FTOU, dst, 2, reg_z, 0,
+        15u << 24 | UDIV, dst, 2, dst, 3, xyzw, 1, 2, ~0u, 0, xyzw, 0, 1, 2, ~0u,
+        5u << 24 | MOV, output, 0, reg, 2,
+        1u << 24 | RET,
+    };
+    code[1] = u32(code.size());
+    Info info;
+    std::string error;
+    if (!translate(code.data(), code[1], {}, 0, out, info, error)) return std::fprintf(stderr, "%s\n", error.c_str()), false;
+
+    u32 f32 = 0, uint_type = 0, sine_arg = 0, trig = 0, rsq = 0, convert = 0;
+    u32 label = 0, sampled = 0, sampled_label = 0, in_bounds = 0, fetch_label = 0;
+    u32 image_type = 0, sampler_type = 0, images = 0, samplers = 0;
+    std::vector<std::pair<u32, u32>> pairs;
+    u32 pending_fetch = 0;
+    std::vector<bool> scalar_divs;
+    std::map<u32, u32> ops;
+    for (size_t i = 5; i < out.size(); i += out[i] >> 16) {
+        u32 op = out[i] & 0xffff;
+        ++ops[op];
+        if (op == OpLabel) label = out[i + 1];
+        if (op == OpTypeImage) image_type = out[i + 1];
+        if (op == OpTypeSampler) sampler_type = out[i + 1];
+        if (op == OpLoad && out[i + 1] == image_type) ++images;
+        if (op == OpLoad && out[i + 1] == sampler_type) ++samplers;
+        if (op == OpSampledImage) {
+            sampled = out[i + 2], sampled_label = label;
+            pairs.emplace_back(out[i + 3], out[i + 4]);
+        }
+        if (op == OpImageSampleImplicitLod && (out[i + 3] != sampled || sampled_label != label)) return false;
+        if (op == OpAll) in_bounds = out[i + 2];
+        if (op == OpBranchConditional && out[i + 1] == in_bounds) fetch_label = out[i + 2];
+        if (op == OpImageFetch) {
+            if (!fast && fetch_label != label) return false;
+            if (fast) pending_fetch = out[i + 2];
+        } else if (pending_fetch) {
+            if (op != OpSelect || out[i + 3] != in_bounds || out[i + 4] != pending_fetch) return false;
+            pending_fetch = 0;
+        }
+        if (op == OpTypeFloat) f32 = out[i + 1];
+        if (op == OpTypeInt && !out[i + 3]) uint_type = out[i + 1];
+        if (op == OpFDiv) scalar_divs.push_back(out[i + 1] == f32);
+        if (op == OpConvertFToU && out[i + 1] == uint_type) ++convert;
+        if (op != OpExtInst) continue;
+        if (out[i + 4] == InverseSqrt && out[i + 1] == f32) ++rsq;
+        if (out[i + 4] == Sin) sine_arg = out[i + 5];
+        if (out[i + 4] == Cos && sine_arg != out[i + 5]) return false;
+        if ((out[i + 4] == Sin || out[i + 4] == Cos) && out[i + 1] == f32) ++trig;
+    }
+    if (pending_fetch || pairs.size() != (fast ? 3u : 4u) || ops[OpImageSampleImplicitLod] != 5) return false;
+    // t0/s0, t2/s0, t0/s1. Checked fetches split the block twice before the last sample.
+    if (pairs[0].first == pairs[1].first || pairs[0].second != pairs[1].second ||
+        pairs[0].first != pairs[2].first || pairs[0].second == pairs[2].second) return false;
+    if (images != (fast ? 5u : 7u) || samplers != (fast ? 2u : 3u)) return false;
+    if (ops[OpImageQuerySizeLod] != 4 || ops[OpImageQueryLevels] != 1 || ops[OpImageFetch] != 5) return false;
+    if (ops[OpArrayLength] != 1 || ops[OpBranchConditional] != (fast ? 3u : 8u)) return false;
+    if (ops[OpUDiv] != 2 || ops[OpUMod] || ops[OpSelect] != (fast ? 10u : 5u)) return false;
+    return scalar_divs == std::vector<bool>{true, true, false, false} && rsq == 1 && trig == 2 && convert == 1;
+}
+
+static bool check_store4(std::vector<dxbc::u32>& out) {
+    using namespace dxbc;
+    using namespace spv;
+    constexpr u32 dst = 0x1000f2, srv = 0x107e46, reverse = 0x1071b6, smp = 0x106000, imm = 0x4001;
+    std::vector<u32> code{
+        0x50, 0, 2u << 24 | DCL_TEMPS, 1,
+        4u << 24 | DCL_RESOURCE | Tex2D << 11, 0x107000, 0, 0x5555,
+        3u << 24 | DCL_SAMPLER, smp, 0,
+        9u << 24 | SAMPLE, dst, 0, imm, 0, srv, 0, smp, 0,
+        9u << 24 | SAMPLE, dst, 0, imm, 0, reverse, 0, smp, 0,
+        9u << 24 | SAMPLE, 0x100032, 0, imm, 0, srv, 0, smp, 0,      // xy
+        9u << 24 | SAMPLE, 0x1000a2, 0, imm, 0, reverse, 0, smp, 0,  // yw from zx
+        9u << 24 | SAMPLE, 0x100072, 0, imm, 0, 0x107ff6, 0, smp, 0, // xyz from www
+        1u << 24 | RET,
+    };
+    code[1] = u32(code.size());
+    Info info;
+    std::string error;
+    if (!translate(code.data(), code[1], {}, 0, out, info, error)) return std::fprintf(stderr, "%s\n", error.c_str()), false;
+
+    // The first sample goes straight to r0. Each subsequent one needs exactly one shuffle.
+    constexpr u32 lanes[][4] = {{3, 2, 1, 0}, {4, 5, 2, 3}, {0, 6, 2, 4}, {7, 7, 7, 3}};
+    u32 samples = 0, dest = 0, value = 0, old = 0, shuffles = 0;
+    for (size_t i = 5; i < out.size(); i += out[i] >> 16) {
+        u32 op = out[i] & 0xffff;
+        if (op == OpImageSampleImplicitLod) {
+            if (value) return false;
+            value = out[i + 2];
+            ++samples;
+        } else if (value && op == OpLoad && out[i + 3] == dest) {
+            old = out[i + 2];
+        } else if (value && op == OpVectorShuffle) {
+            if (shuffles >= std::size(lanes) || samples != shuffles + 2 || (out[i] >> 16) != 9 ||
+                out[i + 3] != (shuffles ? old : value) || out[i + 4] != value ||
+                !std::equal(lanes[shuffles], lanes[shuffles] + 4, out.begin() + i + 5)) return false;
+            value = out[i + 2];
+            ++shuffles;
+        } else if (value && op == OpStore) {
+            if (!dest) dest = out[i + 1];
+            if (out[i + 1] != dest || out[i + 2] != value) return false;
+            old = value = 0;
+        }
+    }
+    return !value && samples == 5 && shuffles == std::size(lanes);
+}
+
+static bool check_mip_constants(std::vector<dxbc::u32>& out, bool fast, bool fast_mip) {
+    using namespace dxbc;
+    using namespace spv;
+    constexpr u32 dst = 0x1000f2, dst_x = 0x100012, dst_xy = 0x100032, dst_zw = 0x1000c2, dst_w = 0x100082;
+    constexpr u32 reg = 0x100e46, reg_x = 0x10000a, reg_w = 0x10003a, xywz = 0x100b46, xyzz = 0x100a46;
+    constexpr u32 srv_x = 0x107006, srv_w = 0x107ff6, imm = 0x4001, xyzw = 0x4002, sub = 0x10a000;
+    std::vector<u32> code{
+        0x50, 0, 2u << 24 | DCL_TEMPS, 2,
+        4u << 24 | DCL_RESOURCE | Tex2D << 11, 0x107000, 0, 0x5555,
+        7u << 24 | LD, dst, 1, imm, 0, srv_w, 0,
+        8u << 24 | MOV, dst, 0, xyzw, 2, 3, 0, 0x80000000,
+        5u << 24 | MOV, dst_zw, 0, xywz, 0,  // swap z and w in place
+        7u << 24 | LD, dst_xy, 0, reg, 0, srv_w, 0,
+        5u << 24 | MOV, dst_w, 1, reg_w, 0,  // xy write preserved w
+        7u << 24 | LD, dst_x, 1, reg, 1, srv_w, 0,
+        7u << 24 | LD, dst_w, 0, reg, 0, srv_x, 0,  // reads zero, then overwrites w
+        7u << 24 | LD, dst_x, 1, reg, 0, srv_x, 0,
+        7u << 24 | LD, dst_x, 1, xyzz, 0, srv_w, 0,  // -0 bits in z are an invalid integer mip
+        5u << 24 | MOV | 1u << 13, dst_w, 1, imm, 0xbf800000,  // saturate
+        7u << 24 | LD, dst_x, 1, reg, 1, srv_w, 0,
+        6u << 24 | MOV, dst_w, 1, imm | 1u << 31, 0x41, 0,  // negate
+        7u << 24 | LD, dst_x, 1, reg, 1, srv_w, 0,
+        3u << 24 | IF, reg_x, 1,
+        5u << 24 | MOV, dst_w, 0, imm, 0,
+        1u << 24 | ELSE,
+        5u << 24 | MOV, dst_x, 0, imm, 0,  // must not revive the other arm's w
+        7u << 24 | LD, dst_x, 1, reg, 0, srv_w, 0,
+        5u << 24 | MOV, dst_w, 0, imm, 1,
+        1u << 24 | ENDIF,
+        7u << 24 | LD, dst_x, 1, reg, 0, srv_w, 0,
+        5u << 24 | MOV, dst_w, 0, imm, 0,
+        3u << 24 | CALL, sub, 0,
+        7u << 24 | LD, dst_x, 1, reg, 0, srv_w, 0,
+        1u << 24 | RET,
+        3u << 24 | LABEL, sub, 0,
+        5u << 24 | MOV, dst_w, 0, imm, 1,
+        1u << 24 | RET,
+    };
+    code[1] = u32(code.size());
+    Info info;
+    std::string error;
+    if (!translate(code.data(), code[1], {}, 0, out, info, error)) return std::fprintf(stderr, "%s\n", error.c_str()), false;
+
+    u32 sint = 0, label = 0, yes = 0, base_sizes = 0;
+    std::map<u32, std::optional<u32>> constants;
+    std::vector<std::optional<u32>> lods;
+    std::vector<bool> guarded;
+    for (size_t i = 5; i < out.size(); i += out[i] >> 16) {
+        u32 op = out[i] & 0xffff;
+        if (op == OpTypeInt && out[i + 3]) sint = out[i + 1];
+        if (op == OpConstant && out[i + 1] == sint) constants[out[i + 2]] = out[i + 3];
+        if (op == OpLabel) label = out[i + 1];
+        if (op == OpBranchConditional) yes = out[i + 2];
+        if (op == OpImageQueryLevels && lods.size() < 4) return false;  // first four LODs are known zero
+        if (op == OpImageQuerySizeLod) {
+            if (constants[out[i + 4]] == 0u) ++base_sizes;
+            else if (label != yes) return false;
+        }
+        if (op == OpImageFetch) {
+            if ((out[i] >> 16) != 7 || out[i + 5] != 2) return false;
+            lods.push_back(constants[out[i + 6]]);
+            guarded.push_back(label == yes);
+        }
+    }
+    // Literal and propagated zero share one size. Visible alpha always needs a coordinate guard.
+    constexpr auto unknown = std::nullopt;
+    return base_sizes == 1 &&
+           lods == std::vector<std::optional<u32>>{0u, 0u, 0u, 0u, unknown, 0x80000000u, unknown, unknown, unknown, unknown, unknown} &&
+           guarded == std::vector<bool>{!fast, !fast, !fast, !fast, !fast_mip, true, true, true, true, true, true};
+}
+
+int main(int argc, char** argv) {
+    using namespace dxbc;
+    using namespace spv;
+    std::string mode = argc > 1 ? argv[1] : "checked";
+    const bool fast_mip = mode == "robust2", fast = mode == "robust" || fast_mip;
+    if (fast) robust_images(!fast_mip, fast_mip);
+    else if (mode != "checked") return 1;
+    if (!check_constant_buffers()) return 7;
+    std::vector<u32> shuffle;
+    if (!check_store4(shuffle)) return 10;
+    if (argc > 2 && std::string(argv[2]) == "shuffle")
+        return std::fwrite(shuffle.data(), sizeof(u32), shuffle.size(), stdout) == shuffle.size() ? 0 : 5;
+    std::vector<u32> math;
+    if (!check_float_math(math)) return 9;
+    if (argc > 2 && std::string(argv[2]) == "math")
+        return std::fwrite(math.data(), sizeof(u32), math.size(), stdout) == math.size() ? 0 : 5;
+    std::vector<u32> mips;
+    if (!check_mip_constants(mips, fast, fast_mip)) return 8;
+    if (argc > 2 && std::string(argv[2]) == "mips")
+        return std::fwrite(mips.data(), sizeof(u32), mips.size(), stdout) == mips.size() ? 0 : 5;
+    std::vector<u32> pixel;
+    if (!check_pixel(pixel, fast)) return 6;
+    if (argc > 2 && std::string(argv[2]) == "pixel")
+        return std::fwrite(pixel.data(), sizeof(u32), pixel.size(), stdout) == pixel.size() ? 0 : 5;
+    constexpr u32 dst = 0x1000f2, srv = 0x107e46, uav = 0x11e000, imm = 0x4001, xyzw = 0x4002;
+    constexpr u32 dst_x = 0x100012, dst_w = 0x100082, srv_x = 0x107006, srv_w = 0x107ff6;
+    std::vector<u32> code{
+        0x50050, 0, 4u << 24 | DCL_THREAD_GROUP, 1, 1, 1, 2u << 24 | DCL_TEMPS, 1,
+        4u << 24 | DCL_CONSTANT_BUFFER | 1u << 11, 0x208e46, 0, 8,
+        4u << 24 | DCL_RESOURCE | Buffer << 11, 0x107000, 0, 0x4444,
+        4u << 24 | DCL_RESOURCE | Tex2DArray << 11, 0x107000, 1, 0x4444,
+        4u << 24 | DCL_RESOURCE | Tex2DMSArray << 11 | 4u << 16, 0x107000, 2, 0x4444,
+        4u << 24 | DCL_UAV_STRUCTURED, uav, 0, 16,
+        3u << 24 | DCL_UAV_RAW, uav, 1,
+        4u << 24 | DCL_UAV_TYPED | Tex2D << 11, uav, 2, 0x4444,
+        4u << 24 | DCL_UAV_TYPED | Buffer << 11, uav, 3, 0x4444,
+        7u << 24 | LD, dst, 0, imm, ~0u, srv, 0,  // adding the prefix first would wrap
+        10u << 24 | LD, dst, 0, xyzw, 0, 0, 1, ~0u, srv, 1,
+        12u << 24 | LD_MS, dst, 0, xyzw, 0, 0, 1, 0, srv, 2, imm, 4,
+        10u << 24 | LD, dst_x, 0, xyzw, ~0u, 0, 0, 0, srv_w, 1,  // visible alpha
+        10u << 24 | LD, dst_w, 0, xyzw, 0, 0, ~0u, 0, srv_x, 1,  // only red, invalid layer
+        7u << 24 | LD, dst_x, 0, 0x100e46, 0, srv, 1,  // dynamic mip
+        12u << 24 | LD_MS, dst_x, 0, xyzw, 0, 0, 1, 0, srv, 2, imm, 0,
+        12u << 24 | LD_MS, dst_x, 0, xyzw, 0, 0, 1, 0, srv, 2, imm, 4,
+        7u << 24 | RESINFO | 2u << 11, dst, 0, imm, ~0u, srv, 1,
+        9u << 24 | LD_STRUCTURED, dst, 0, imm, 0x10000000, imm, 0, uav | 0xe46, 0,
+        7u << 24 | STORE_RAW, uav | 0x32, 1, imm, 12, imm, 1,
+        7u << 24 | ATOMIC_IADD, uav, 1, imm, ~3u, imm, 1,
+        10u << 24 | STORE_UAV_TYPED, uav | 0xf2, 2, xyzw, ~0u, 0, 0, 0, imm, 1,
+        7u << 24 | STORE_UAV_TYPED, uav | 0xf2, 3, imm, ~0u, imm, 1,
+        10u << 24 | ATOMIC_IADD, uav, 2, xyzw, 0, ~0u, 0, 0, imm, 1,
+        10u << 24 | LD_UAV_TYPED, dst_x, 0, xyzw, ~0u, 0, 0, 0, uav | 0xe46, 2,  // after a store
+        7u << 24 | LD_UAV_TYPED, dst_x, 0, imm, ~0u, uav | 0xe46, 3,
+        7u << 24 | MOV, dst, 0, 0x4208e46, 0, 0x10000a, 0,  // cb0[r0.x]
+        1u << 24 | RET,
+    };
+    code[1] = u32(code.size());
+    Key key;
+    key.texels[0] = {3, 2};
+    texels_in_view(16);
+    Info info;
+    std::string error;
+    std::vector<u32> out;
+    // Remove the typed stores. Only the image read can now rely on coordinate robustness.
+    std::vector<u32> loads(code.begin(), code.begin() + 2);
+    for (u32 i = 2, n; i < code.size(); i += n) {
+        n = code[i] >> 24 & 0x7f;
+        if (!n || n > code.size() - i) return 1;
+        if ((code[i] & 0x7ff) != STORE_UAV_TYPED) loads.insert(loads.end(), code.begin() + i, code.begin() + i + n);
+    }
+    loads[1] = u32(loads.size());
+    if (!translate(loads.data(), loads[1], key, 0, out, info, error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+    u32 merge = 0;
+    std::vector<bool> guarded_reads;
+    for (size_t i = 5; i < out.size(); i += out[i] >> 16) {
+        u32 op = out[i] & 0xffff;
+        if (op == OpBranchConditional) merge = out[i + 3];
+        if (op == OpLabel && out[i + 1] == merge) merge = 0;
+        if (op == OpImageRead) guarded_reads.push_back(merge != 0);
+    }
+    if (guarded_reads != std::vector<bool>{!fast, true}) return 2;
+
+    if (!translate(code.data(), code[1], key, 0, out, info, error)) return std::fprintf(stderr, "%s\n", error.c_str()), 1;
+
+    // Check the emitted control flow, including the nested switch on the split SRV.
+    std::vector<bool> fetches, sizes, writes;
+    merge = 0;
+    u32 words = 0, atomics = 0, reads = 0, samples = 0, levels = 0, extents = 0, lengths = 0;
+    u32 row = 0, selects = 0, constants = 0;
+    for (size_t i = 5; i < out.size(); i += out[i] >> 16) {
+        u32 op = out[i] & 0xffff;
+        if (op == OpBranchConditional) merge = out[i + 3];
+        if (op == OpLabel && out[i + 1] == merge) merge = 0;
+        if (op == OpImageQuerySamples) ++samples;
+        if (op == OpImageQueryLevels) ++levels;
+        if (op == OpImageQuerySize) ++extents;
+        if (op == OpArrayLength) ++lengths;
+        if (op == OpUDiv) return 3;  // the structure is four words wide
+        if (op == OpSelect && ++selects == (fast ? 2u : 1u)) row = out[i + 2];
+        if (op == OpImageFetch) fetches.push_back(merge != 0);
+        if (op == OpImageQuerySizeLod) sizes.push_back(merge != 0);
+        if (op == OpImageWrite) writes.push_back(merge != 0);
+        if (op == OpImageRead) ++reads;
+        else if (op == OpAtomicIAdd) ++atomics;
+        else if (op == OpAccessChain && (out[i] >> 16) == 6) {
+            if (out[i + 5] == row) { ++constants; continue; }
+            ++words;
+        } else if (op != OpIMul && op != OpSwitch && op != OpImageTexelPointer) continue;
+        if (!merge) return 2;
+    }
+    // Two buffer parts, three visible alpha loads, red into w, dynamic mip, samples 0 and 4.
+    if (fetches != std::vector<bool>{true, true, true, true, !fast, !fast, !fast_mip, !fast, true}) return 3;
+    // Only the metadata is shared. Each access still has its own guard where required.
+    if (sizes != (fast ? std::vector<bool>{true, false, true} : std::vector<bool>{true, false, true, true})) return 3;
+    if (writes != std::vector<bool>{!fast, true} || levels != 1 || samples != 1) return 3;
+    if (extents != 4 || lengths != 2 || words != 7 || atomics != 2 || reads != 2) return 3;
+    if (selects != (fast ? 3u : 2u) || constants != 1) return 4;
+    return std::fwrite(out.data(), sizeof(u32), out.size(), stdout) == out.size() ? 0 : 5;
+}
+#endif

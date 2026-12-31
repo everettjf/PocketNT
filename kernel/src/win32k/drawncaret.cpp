@@ -137,6 +137,9 @@ void DrawnCaret::before(const u32* px, i32 w, i32 h, u64 view, const Rect& dirty
         s.looking = s.found = false;
         return;
     }
+    // The user lock spans before(), composition and after(). Keep the click lines for position(),
+    // but skip the large copy that after() would discard while the pointer is not over text.
+    if (s.looking && cursor_shape(in.cursor) != IBEAM) return;
     // What changed may be the caret and nothing else: what is beside it tells that it is one.
     const Rect wide{dirty.left - dp(8), dirty.top - dp(8), dirty.right + dp(8), dirty.bottom + dp(8)};
     Rect zone = intersect(intersect(dirty.empty() ? dirty : wide, top->rect()), Rect{1, 0, w - 1, h});

@@ -272,6 +272,8 @@ final class Link {
             }
         }
         stride = v[2] / 4;
+        // A much smaller display no longer needs the old full-frame staging array.
+        if (row.length > 2L * shared.capacity()) row = new int[0];
         // What is in the memory can be of another size still. All of it is drawn next, and shown then.
         next = blank(v[0], v[1]);
         frame = blank(v[0], v[1]);
@@ -409,9 +411,15 @@ final class Link {
         // byte may be anything, since the bitmap has no alpha.
         int needed = w * h;
         if (row.length < needed) row = new int[needed];
-        for (int j = 0; j < h; j++) {
-            shared.position((y + j) * stride + x);
-            shared.get(row, j * w, w);
+        if (x == 0 && w == stride) {
+            // Whole rows are contiguous, including a full-screen Present.
+            shared.position(y * stride);
+            shared.get(row, 0, needed);
+        } else {
+            for (int j = 0; j < h; j++) {
+                shared.position((y + j) * stride + x);
+                shared.get(row, j * w, w);
+            }
         }
         send("g");  // the host waits for it before it draws the next picture into the same memory
         Rect changed = new Rect(x, y, x + w, y + h);

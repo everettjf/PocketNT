@@ -6,18 +6,22 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
-#include <functional>
+#include <deque>
+#include <exception>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "../nt/devices.hpp"
@@ -33,6 +37,8 @@
 #include "dcomp.hpp"
 #include "dxgk.hpp"
 #include "gpu.hpp"
+#include "frame_pixels.hpp"
+#include "video.hpp"
 #include "vulkan.hpp"
 #include "draw.hpp"
 #include "internal.hpp"
@@ -133,42 +139,76 @@ std::pair<std::u16string, std::u16string> shown_adapter() {
 }
 std::mutex g_mu;
 std::condition_variable g_work_done;
-static std::unordered_map<u32, std::shared_ptr<Object>> g_objects;
+// Opening a shared resource gives the same allocations new handles and a new local owner.
+struct LocalObject {
+    std::shared_ptr<Object> object;
+    u32 resource = 0;     // for an allocation handle
+    bool shared = false;  // for a resource whose whole must survive local deallocation
+};
+static std::unordered_map<u32, LocalObject> g_objects;
+static std::unordered_map<u32, std::weak_ptr<Object>> g_global, g_shared;
 static u32 g_next = 0x80000000;
 
+static u32 add_locked(const std::shared_ptr<Object>& o, u32 resource = 0) {
+    for (;;) {
+        g_next += 0x40;
+        if (!g_next || g_shared.contains(g_next)) continue;  // the driver may still ask about the original handle
+        if (g_objects.emplace(g_next, LocalObject{o, resource}).second) return g_next;
+    }
+}
 u32 add(std::shared_ptr<Object> o) {
     std::lock_guard lk(g_mu);
-    g_next += 0x40;
-    g_objects[g_next] = std::move(o);
-    return g_next;
+    const u32 h = add_locked(o);
+    if (o->type == Object::Resource) {  // open_resource has already made the local allocation handles
+        for (u32 part : o->parts)
+            if (auto it = g_objects.find(part); it != g_objects.end()) it->second.resource = h;
+    }
+    return h;
 }
 std::shared_ptr<Object> find(u32 h, Object::Type type) {
     std::lock_guard lk(g_mu);
     auto it = g_objects.find(h);
-    return it != g_objects.end() && it->second->type == type ? it->second : nullptr;
+    return it != g_objects.end() && it->second.object->type == type ? it->second.object : nullptr;
 }
 bool drop(u32 h) {
     std::lock_guard lk(g_mu);
     return g_objects.erase(h) != 0;
 }
-static std::unordered_map<u32, std::weak_ptr<Object>> g_global, g_shared;
 bool shared_known(u32 h) {
     std::lock_guard lk(g_mu);
     auto it = g_shared.find(h);
     return it != g_shared.end() && !it->second.expired();
 }
-u32 add_global(const std::shared_ptr<Object>& o) {
-    std::lock_guard lk(g_mu);
+static u32 add_global_locked(const std::shared_ptr<Object>& o) {
     std::erase_if(g_global, [](auto& g) { return g.second.expired(); });
     static u32 next = 0x40000002;
-    g_global[next += 0x40] = o;
+    while (!g_global.try_emplace(next += 0x40, o).second) {}
     return next;
 }
-std::shared_ptr<Object> find_global(u32 h, Object::Type type) {
+u32 add_global(const std::shared_ptr<Object>& o) {
     std::lock_guard lk(g_mu);
-    auto it = g_global.find(h);
-    auto o = it != g_global.end() ? it->second.lock() : nullptr;
-    return o && o->type == type ? o : nullptr;
+    return add_global_locked(o);
+}
+// Query and open walk whole without g_mu. Give them a consistent list even if the owner
+// appends another batch. The allocations themselves (and their memory) stay shared.
+static std::shared_ptr<Object> for_open(const std::shared_ptr<Object>& o) {
+    if (o->type != Object::Resource) return o;
+    auto view = std::make_shared<Object>();
+    view->type = Object::Resource;
+    view->runtime = o->runtime;
+    view->driver = o->driver;
+    std::lock_guard lk(g_mu);
+    view->whole = o->whole;
+    return view;
+}
+std::shared_ptr<Object> find_global(u32 h, Object::Type type) {
+    std::shared_ptr<Object> o;
+    {
+        std::lock_guard lk(g_mu);
+        auto it = g_global.find(h);
+        if (it != g_global.end()) o = it->second.lock();
+    }
+    return o && o->type == type ? for_open(o) : nullptr;
 }
 
 }  // namespace dxgk
@@ -726,23 +766,33 @@ static std::vector<u8> bytes_at(u64 at, u32 n) { return at && n ? std::vector<u8
 
 // D3DKMT_CREATEALLOCATION {hDevice, hResource, hGlobalShare, runtime data*@0x10, size, driver data*@0x20,
 // size@0x28, count@0x2C, infos*@0x30, flags@0x38}; info {hAllocation, memory*@8, data*@0x10, size@0x18, ...}
-NTSYS(NtGdiDdDDICreateAllocation) {
+NTSYS(NtGdiDdDDICreateAllocation) try {
     u64 p = c.arg(0);
     if (!p || !find(*gp<u32>(p), Object::Device)) return st::INVALID_PARAMETER;
     u32 n = *gp<u32>(p + 0x2C), flags = *gp<u32>(p + 0x38);
     u64 infos = *gp<u64>(p + 0x30);
+    if (n && !infos) return st::INVALID_PARAMETER;
     if (flags & ~1u) PN_INFO("[dxgk] allocation flags %x", flags);
+    u32 r = (flags & 1) ? 0 : gp<u32>(p)[1], global = 0;
     std::shared_ptr<Object> resource;
     if (flags & 1) {  // CreateResource
         resource = std::make_shared<Object>();
         resource->type = Object::Resource;
         resource->runtime = bytes_at(*gp<u64>(p + 0x10), *gp<u32>(p + 0x18));
         resource->driver = bytes_at(*gp<u64>(p + 0x20), *gp<u32>(p + 0x28));
-    } else if (u32 r = gp<u32>(p)[1]) {
+        resource->parts.reserve(n);
+        resource->whole.reserve(n);
+    } else if (r) {
         resource = find(r, Object::Resource);
         if (!resource) return st::INVALID_PARAMETER;
     }
-    std::vector<u32> made;
+    // Keep the batch private until every allocation has memory, even when extending a live resource.
+    struct Pending {
+        std::shared_ptr<Object> object;
+        u32 handle = 0;
+    };
+    std::vector<Pending> batch;
+    batch.reserve(n);
     for (u32 i = 0; i < n; ++i) {
         u64 a = infos + u64(i) * 0x28, data = *gp<u64>(a + 0x10);
         auto o = std::make_shared<Object>();
@@ -756,23 +806,50 @@ NTSYS(NtGdiDdDDICreateAllocation) {
         if (!o->memory) {
             u64 size = o->size ? o->size : 4096;
             o->owned = nt_success(AddressSpace::get().allocate(o->memory, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
-            if (!o->owned) {
-                for (u32 h : made) drop(h);
-                return st::NO_MEMORY;
-            }
+            if (!o->owned) return st::NO_MEMORY;
         }
-        made.push_back(*gp<u32>(a) = add(o));
-        if (resource) resource->whole.push_back(o);
-        if (flags & 2) {
-            std::lock_guard lk(g_mu);
-            std::erase_if(g_shared, [](auto& s) { return s.second.expired(); });
-            g_shared[made.back()] = o;
+        batch.push_back({std::move(o)});
+    }
+    {
+        std::lock_guard lk(g_mu);
+        if (r) {  // it may have been destroyed while we were allocating
+            auto it = g_objects.find(r);
+            if (it == g_objects.end() || it->second.object != resource) return st::INVALID_PARAMETER;
+        }
+        const size_t parts = resource ? resource->parts.size() : 0, whole = resource ? resource->whole.size() : 0;
+        if (flags & 2) std::erase_if(g_shared, [](auto& s) { return s.second.expired(); });
+        try {
+            if (flags & 1) r = add_locked(resource);
+            for (auto& a : batch) {
+                a.handle = add_locked(a.object, r);
+                if (flags & 2) g_shared.emplace(a.handle, a.object);
+                if (resource) {
+                    resource->parts.push_back(a.handle);
+                    resource->whole.push_back(a.object);
+                }
+            }
+            if ((flags & 3) == 3 && !(flags & 0x40)) global = add_global_locked(resource);
+            if (r && (flags & 2)) g_objects.at(r).shared = true;
+        } catch (...) {  // a table or vector could not grow
+            for (auto& a : batch) {
+                if (!a.handle) break;
+                g_objects.erase(a.handle);
+                if (flags & 2) g_shared.erase(a.handle);
+            }
+            if (resource) {
+                resource->parts.resize(parts);
+                resource->whole.resize(whole);
+            }
+            if ((flags & 1) && r) g_objects.erase(r);
+            throw;
         }
     }
-    if (resource) resource->parts.insert(resource->parts.end(), made.begin(), made.end());
-    if (flags & 1) gp<u32>(p)[1] = add(resource);
-    if ((flags & 3) == 3) gp<u32>(p)[2] = flags & 0x40 ? 0 : add_global(resource);  // CreateShared; with NtSecuritySharing by handles
+    for (u32 i = 0; i < n; ++i) *gp<u32>(infos + u64(i) * 0x28) = batch[i].handle;
+    if (flags & 1) gp<u32>(p)[1] = r;
+    if ((flags & 3) == 3) gp<u32>(p)[2] = global;  // NtSecuritySharing uses NT handles instead
     return st::SUCCESS;
+} catch (const std::bad_alloc&) {
+    return st::NO_MEMORY;
 }
 
 namespace {
@@ -780,19 +857,41 @@ namespace {
 NTSTATUS destroy_allocations(u64 p) {
     if (!p) return st::INVALID_PARAMETER;
     u32 r = gp<u32>(p)[1], n = *gp<u32>(p + 0x10);
-    if (auto o = r ? find(r, Object::Resource) : nullptr) {
-        for (u32 h : o->parts) drop(h);
-        drop(r);
-        return st::SUCCESS;
+    if (r) {
+        std::shared_ptr<Object> resource;  // release the backing memory after unlocking
+        std::lock_guard lk(g_mu);
+        auto it = g_objects.find(r);
+        if (it != g_objects.end() && it->second.object->type == Object::Resource) {
+            resource = std::move(it->second.object);
+            for (u32 h : resource->parts) g_objects.erase(h);
+            g_objects.erase(it);
+            return st::SUCCESS;
+        }
     }
+    const u64 list = *gp<u64>(p + 8);
+    if (n && !list) return st::INVALID_PARAMETER;
     for (u32 i = 0; i < n; ++i) {
-        u32 h = gp<u32>(*gp<u64>(p + 8))[i];
-        drop(h);
-        std::lock_guard lk(g_mu);  // a resource goes with the last of its allocations
-        auto of = std::find_if(g_objects.begin(), g_objects.end(), [&](auto& o) {
-            return o.second->type == Object::Resource && std::erase(o.second->parts, h) && o.second->parts.empty();
-        });
-        if (of != g_objects.end()) g_objects.erase(of);
+        const u32 h = gp<u32>(list)[i];
+        std::shared_ptr<Object> allocation, resource;
+        std::lock_guard lk(g_mu);
+        auto it = g_objects.find(h);
+        if (it == g_objects.end() || it->second.object->type != Object::Allocation) continue;
+        const u32 owner = it->second.resource;
+        allocation = std::move(it->second.object);
+        g_objects.erase(it);
+        if (!owner) continue;
+        auto of = g_objects.find(owner);
+        if (of == g_objects.end() || of->second.object->type != Object::Resource) continue;
+        auto& o = *of->second.object;
+        auto part = std::find(o.parts.begin(), o.parts.end(), h);
+        if (part == o.parts.end()) continue;
+        // A shared handle can still open the complete resource, even after the last local part goes.
+        if (!of->second.shared) o.whole.erase(o.whole.begin() + (part - o.parts.begin()));
+        o.parts.erase(part);
+        if (o.parts.empty()) {
+            resource = std::move(of->second.object);
+            g_objects.erase(of);
+        }
     }
     return st::SUCCESS;
 }
@@ -827,8 +926,8 @@ NTSYS(NtGdiDdDDIQueryVideoMemoryInfo) {
     u64 used = 0;
     {
         std::lock_guard lk(g_mu);
-        for (auto& [h, o] : g_objects)
-            if (o->type == Object::Allocation) used += o->size;
+        for (auto& [h, entry] : g_objects)
+            if (entry.object->type == Object::Allocation) used += entry.object->size;
     }
     // Local, 0, and the rest, 1. Where processor and GPU have the same memory, all of it is local.
     const bool local = *gp<u32>(p + 0xC) == 0;
@@ -852,11 +951,18 @@ struct Shared : pn::Object {
 // NtGdiDdDDIShareObjects(count, D3DKMT_HANDLE*, OBJECT_ATTRIBUTES*, access, handle* out)
 NTSYS(NtGdiDdDDIShareObjects) {
     auto o = std::make_shared<Shared>();
-    for (u32 i = 0; i < c.arg32(0); ++i) {
+    const u32 n = c.arg32(0);
+    o->objects.reserve(n);
+    {
+        std::vector<LocalObject*> resources;
         std::lock_guard lk(g_mu);
-        auto it = g_objects.find(gp<u32>(c.arg(1))[i]);
-        if (it == g_objects.end()) return st::INVALID_PARAMETER;
-        o->objects.push_back(it->second);
+        for (u32 i = 0; i < n; ++i) {
+            auto it = g_objects.find(gp<u32>(c.arg(1))[i]);
+            if (it == g_objects.end()) return st::INVALID_PARAMETER;
+            o->objects.push_back(it->second.object);
+            if (it->second.object->type == Object::Resource && !it->second.shared) resources.push_back(&it->second);
+        }
+        for (auto* r : resources) r->shared = true;
     }
     put_word(c.arg(4), handles().insert(o, c.arg32(3)));
     return st::SUCCESS;
@@ -865,7 +971,11 @@ NTSYS(NtGdiDdDDIShareObjects) {
 namespace dxgk {
 std::vector<Entry> shared_objects(u64 handle, NTSTATUS& s) {
     auto o = ref_as<Shared>(handle, pn::ObjType::Graphics, s);
-    return o ? o->objects : std::vector<Entry>();
+    if (!o) return {};
+    std::vector<Entry> result;
+    result.reserve(o->objects.size());
+    for (const auto& entry : o->objects) result.push_back(for_open(entry));
+    return result;
 }
 }  // namespace dxgk
 
@@ -884,6 +994,7 @@ static timespec timespec_of(u64 clock) { return {time_t(clock / 1'000'000'000), 
 // Returns until when the frame is to be seen.
 static u64 give_back(std::vector<std::shared_ptr<Semaphore>> places, u64 chain, u32 pictures) {
     auto let_go = [](const std::vector<std::shared_ptr<Semaphore>>& all) {
+        if (all.empty()) return;
         std::lock_guard lk(wait_mutex());
         for (auto& s : all) s->add(1, nullptr);
     };
@@ -893,17 +1004,14 @@ static u64 give_back(std::vector<std::shared_ptr<Semaphore>> places, u64 chain, 
     static auto& kept = *new std::multimap<u64, std::vector<std::shared_ptr<Semaphore>>>;  // until when
     static auto& last = *new std::map<u64, u64>;  // when each swap chain's newest frame has been seen
     static bool there = false;
-    std::lock_guard lk(mu);
+    std::unique_lock lk(mu);
     const u64 now = display_clock();
     if (last.size() > 32) std::erase_if(last, [&](auto& l) { return l.second < now; });
     u64& until = last[chain];
     until = std::max(now, until + pictures * picture_time());
     const u64 seen = until;
     if (places.empty()) return seen;
-    kept.emplace(seen, std::move(places));
-    cv.notify_one();
-    if (std::exchange(there, true)) return seen;
-    std::thread([let_go] {
+    auto timer = [let_go] {
         std::unique_lock lk(mu);
         for (;;) {
             if (kept.empty()) {
@@ -920,11 +1028,23 @@ static u64 give_back(std::vector<std::shared_ptr<Semaphore>> places, u64 chain, 
                 lk.lock();
             }
         }
-    }).detach();
+    };
+    try {
+        if (!there) {
+            std::thread(timer).detach();
+            there = true;
+        }
+        kept.emplace(seen, std::move(places));
+        cv.notify_one();
+    } catch (const std::exception&) {
+        lk.unlock();
+        let_go(places);  // thread or queue allocation failed, don't strand a slot
+    }
     return seen;
 }
 
 static void sleep_until(u64 clock) {
+    if (!clock || clock <= display_clock()) return;  // no interval, or this frame already has a place
     const timespec t = timespec_of(clock);
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &t, nullptr) == EINTR) {}
 }
@@ -936,15 +1056,35 @@ static void sleep_until(u64 clock) {
 // Without it every frame after the third would wait for two seconds.
 // With a driver of a GPU, DXGI leaves it to the present to wait for a place: until when, for the caller, who has locks.
 constexpr u32 kFrames = 3, kMostFrames = 16;  // under way: as a device has it from the start, and at the most
-static u64 frame_done(u64 p) {
-    NTSTATUS s;
+// Resolve handles and consume the caller's thread-local slot while still on
+// that thread. A deferred flip retains only kernel objects and copied values.
+struct FrameEnd {
     std::vector<std::shared_ptr<Semaphore>> places;
-    if (u64 h = *gp<u64>(p + 0x1F8))
-        if (auto o = ref_as<Shared>(h, pn::ObjType::Graphics, s))
-            for (auto& f : o->objects)
-                if (f->type == Object::Fence) signal(f, *gp<u64>(p + 0x1E0));
+    std::shared_ptr<Shared> fences;
+    u64 value = 0, whose = 0;
+    u32 interval = 0;
+    bool waited = false;
+
+    u64 finish(bool ready = true) {
+        if (!ready) interval = 0;  // lost device: give back the slot immediately
+        if (fences)
+            for (auto& f : fences->objects)
+                if (f->type == Object::Fence) signal(f, value);
+        const u64 seen = give_back(std::move(places), whose, interval);
+        return interval ? seen - std::min(seen, (waited ? kMostFrames : kFrames - 1) * interval * picture_time()) : 0;
+    }
+};
+static FrameEnd frame_end(u64 p) {
+    NTSTATUS s;
+    FrameEnd end;
+    auto& places = end.places;
+    if (u64 h = *gp<u64>(p + 0x1F8)) {
+        end.fences = ref_as<Shared>(h, pn::ObjType::Graphics, s);
+        end.value = *gp<u64>(p + 0x1E0);
+    }
     const u64 h = *gp<u64>(p + 0x160);
     const auto named = h ? ref_as<Semaphore>(h, pn::ObjType::Semaphore, s) : nullptr;
+    if (named || (!h && t_self->frame_slot)) places.reserve(2);
     const auto slot = std::move(t_self->frame_slot);
     if (named) places.push_back(named);
     else if (slot && !h) places.push_back(slot);
@@ -952,17 +1092,23 @@ static u64 frame_done(u64 p) {
     bool waited = slot && (!h || slot == named);
     const bool chain = *gp<u32>(p + 0x168) == 2;
     if (chain)
-        if (auto place = frame_slot_of(*gp<u64>(p + 0x180))) places.push_back(place), waited = true;
+        if (auto place = frame_slot_of(*gp<u64>(p + 0x180))) {
+            if (places.empty() || places.front() != place) places.push_back(place);
+            waited = true;
+        }
     // How many pictures of the display the frame is to be seen: in the token, or beside the flags for the whole screen.
     u32 interval = chain ? *gp<u32>(p + 0x1A0) : *gp<u32>(p + 0x58) & 4 ? *gp<u32>(p + 0x54) : 0;
     if (interval > 4) interval = 0;
     // One without a window is known by its surface, for which it can have a handle with each buffer.
     u64 whose = *gp<u64>(p + 8);
     if (auto f = !whose && chain ? shown_frame(*gp<u64>(p + 0x180)) : nullptr) whose = 1ull << 63 | f->surface;
-    const u64 seen = give_back(std::move(places), whose, interval);
-    // The object of a chain may be there and the program not wait for it: then it has more under way than there are places.
-    return interval ? seen - std::min(seen, (waited ? kMostFrames : kFrames - 1) * interval * picture_time()) : 0;
+    end.whose = whose;
+    end.interval = interval;
+    end.waited = waited;
+    return end;
 }
+
+static u64 frame_done(u64 p) { return frame_end(p).finish(); }
 
 // Memory for a frame, of an earlier one of the same size if there is one: new memory for each has to be cleared by
 // Linux first, a page at a time. Best one of the same surface: `has` is which picture is still in it.
@@ -1018,10 +1164,7 @@ static void to_8_bits(const decltype(Object::what)& a, u64 memory, std::vector<u
             }
         } else if (a.format >= 23) {
             const u32* in = gp<u32>(memory + u64(y) * a.pitch);
-            for (u32 x = 0; x < a.width; ++x) {
-                const u32 v = in[x];
-                to[x] = (v >> 30) * 0x55000000u | (v >> 2 & 0xFF) << 16 | (v >> 12 & 0xFF) << 8 | (v >> 22 & 0xFF);
-            }
+            frame_pixels::copy_rgb10(to, in, a.width, 0);
         } else {
             const __fp16* in = gp<__fp16>(memory + u64(y) * a.pitch);
             auto level = [&](float v) { return u32{curve[static_cast<size_t>(v > 0 ? std::min(v, 1.0f) * 4096 : 0)]}; };
@@ -1078,51 +1221,169 @@ static NTSTATUS present_composed(u64 p, u32 flags, const std::shared_ptr<Object>
     return st::SUCCESS;
 }
 
-// Frames that the GPU still draws when they are presented. A thread puts each into its window once it is drawn, and the program
-// records its next frame meanwhile instead of waiting. In the order they came; the driver has one copy of a frame for the
-// kernel to read, and waits for frames_shown before the next is written there.
-namespace {
-struct Coming {
-    u32 serial;  // the GPU's submission that ends it
-    u64 hwnd;    // the window it goes to
-    std::function<void()> show;
-};
-std::mutex g_coming_mu;
-std::condition_variable g_coming_cv;
-std::deque<Coming> g_coming;
-std::atomic<bool> g_any_coming{false};  // for frames_shown, which most often has nothing to wait for
-std::atomic<u64> g_last_shown{0};       // when the last one got into its window, by display_clock
-void show_later(u32 serial, u64 hwnd, std::function<void()> show) {
-    std::lock_guard lk(g_coming_mu);
-    g_coming.push_back({serial, hwnd, std::move(show)});
-    g_any_coming = true;
-    g_coming_cv.notify_all();
-    static bool thread = false;
-    if (std::exchange(thread, true)) return;
-    std::thread([] {
-        std::unique_lock lk(g_coming_mu);
-        for (;;) {
-            g_coming_cv.wait(lk, [] { return !g_coming.empty(); });
-            auto& f = g_coming.front();  // stays there until it is shown: that is what frames_shown waits for
-            lk.unlock();
-            gpu_wait(f.serial);
-            if (!gpu_lost()) f.show();  // as before, when the driver saw it and did not present
-            lk.lock();
-            g_coming.pop_front();
-            g_last_shown = display_clock();
-            g_any_coming = !g_coming.empty();
-            g_coming_cv.notify_all();
-        }
-    }).detach();
+// The window of this process that has the whole screen: the one in front of its others that covers it.
+static Window* whole_screen_window() {
+    const Rect all{0, 0, screen_w(), screen_h()};
+    for (Window* w = desktop() ? desktop()->first_child() : nullptr; w; w = w->next()) {
+        const Queue* q = w->tid && w->visible() ? find_queue(w->tid) : nullptr;
+        const Rect& r = w->rect();
+        if (q && q->pid == current_pid() && r.left <= 0 && r.top <= 0 && r.right >= all.right && r.bottom >= all.bottom) return w;
+    }
+    return nullptr;
 }
+
+static void paint_frame(Window* w, const std::shared_ptr<Object>& src, Rect to, Rect from, Rect beside,
+                        u32 color, bool rgba, bool rgb10, const std::vector<u32>& made) {
+    const auto& a = src->what;
+    Bitmap b;
+    b.width = static_cast<i32>(a.width);
+    b.height = static_cast<i32>(a.height);
+    b.dib_bits = !made.empty() ? reinterpret_cast<u64>(made.data()) : src->memory;
+    b.dib_stride = !made.empty() ? a.width * 4 : a.pitch;
+    u64 h = window_dc(w, false);
+    if (auto d = dc_get(h)) {
+        put_frame(*d, to, b, from, rgba, rgb10);
+        if (beside.right > to.right || beside.bottom > to.bottom) {
+            fill(*d, {to.right, 0, beside.right, beside.bottom}, color);
+            fill(*d, {0, to.bottom, std::min(to.right, beside.right), beside.bottom}, color);
+        }
+    }
+    release_dc(h);
+}
+
+namespace {
+// Shown, GDI and DrainFrame all follow the same FIFO. A queued frame owns its
+// allocation and the caller's completion objects, never the caller's arguments.
+struct Flip {
+    std::shared_ptr<Object> src;
+    u32 serial;
+    u64 hwnd;
+    u32 tid, pid;
+    Rect to, from, beside;
+    u32 color;
+    bool rgba, rgb10;
+    FrameEnd end;
+
+    // Under USER. A window can have been destroyed while its frame was drawing.
+    Window* target() const {
+        Window* w = window(hwnd);
+        return w && w->tid == tid && w->pid == pid ? w : nullptr;
+    }
+    // Also used if the worker could not start. Do not hold USER while waiting.
+    bool show() const {
+        if (!gpu_wait(serial)) return false;
+        UserGuard lock;
+        if (gpu_lost()) return false;
+        if (auto* w = target()) paint_frame(w, src, to, from, beside, color, rgba, rgb10, {});
+        return true;
+    }
+};
+struct FlipQueue {
+    std::mutex mu;
+    std::condition_variable changed;
+    std::deque<Flip> coming;
+    bool started = false;
+};
+FlipQueue& flips() {
+    static auto* queue = new FlipQueue;  // the worker goes on until process exit
+    return *queue;
+}
+std::atomic<bool> g_any_coming{false};  // fast path for every GDI call
+std::atomic<u64> g_last_shown{0};
+
+void run_flips() {
+    auto& q = flips();
+    std::unique_lock lk(q.mu);
+    for (;;) {
+        q.changed.wait(lk, [&] { return !q.coming.empty(); });
+        // Keep it visible to frame_coming until the copy is over. Appending to
+        // a deque keeps this reference valid. Never take USER under q.mu.
+        Flip& f = q.coming.front();
+        lk.unlock();
+        bool ready = false;
+        try {
+            ready = f.show();
+        } catch (...) {
+            PN_INFO("[dxgk] could not paint a queued frame");
+        }
+        const u64 shown = display_clock();
+        u64 until = 0;
+        try {
+            until = f.end.finish(ready);  // return slots even if the window or device went away
+        } catch (...) {
+            PN_INFO("[dxgk] could not signal a queued frame");
+        }
+        lk.lock();
+        --f.src->frame_readers;
+        q.coming.pop_front();
+        g_last_shown = shown;
+        g_any_coming = !q.coming.empty();
+        q.changed.notify_all();
+        // Pace the next flip without keeping GDI or the readback owner waiting.
+        if (until) {
+            lk.unlock();
+            sleep_until(until);
+            lk.lock();
+        }
+    }
+}
+
+// Register even synchronous readers before waiting. An armed surface has an
+// exact fence. Older drivers and batches rely on the most recent submission.
+struct FrameRead {
+    Object& src;
+    u32 serial = 0;
+    bool handed_off = false;
+
+    explicit FrameRead(Object& s) : src(s) {
+        if (src.owned) return;  // WARP
+        auto& q = flips();
+        std::lock_guard lk(q.mu);
+        ++src.frame_readers;
+        serial = std::exchange(src.frame_armed, false) ? src.frame_serial : gpu_submitted();
+    }
+    FrameRead(const FrameRead&) = delete;
+    ~FrameRead() {
+        if (src.owned || handed_off) return;
+        auto& q = flips();
+        std::lock_guard lk(q.mu);
+        if (!--src.frame_readers) q.changed.notify_all();
+    }
+
+    bool show_later(Flip& f) {
+        auto& q = flips();
+        std::lock_guard lk(q.mu);
+        try {
+            if (!q.started) {
+                std::thread(run_flips).detach();
+                q.started = true;
+            }
+            q.coming.push_back(std::move(f));
+        } catch (const std::exception&) {
+            return false;  // keep the reader and completion objects for synchronous fallback
+        }
+        handed_off = true;
+        if (q.coming.size() == 1) {
+            g_any_coming = true;
+            q.changed.notify_all();
+        }
+        return true;
+    }
+};
 }  // namespace
+
 u32 frames_shown(u32 limit) {
-    if (!g_any_coming) return u32(std::clamp<u64>((display_clock() - g_last_shown) / 1000, 1, ~0u));
-    std::unique_lock lk(g_coming_mu);
+    if (!g_any_coming) {
+        const u64 last = g_last_shown;
+        return u32(std::clamp<u64>((display_clock() - last) / 1000, 1, ~0u));
+    }
+    if (!limit) return 0;
+    auto& q = flips();
+    std::unique_lock lk(q.mu);
     const timespec until = timespec_of(display_clock() + u64(limit) * 1000);
-    while (!g_coming.empty()) {
-        if (limit == ~0u) g_coming_cv.wait(lk);
-        else if (pthread_cond_timedwait_monotonic_np(g_coming_cv.native_handle(), g_coming_mu.native_handle(), &until)) break;  // not wait_for, see give_back
+    while (!q.coming.empty()) {
+        if (limit == ~0u) q.changed.wait(lk);
+        else if (pthread_cond_timedwait_monotonic_np(q.changed.native_handle(), q.mu.native_handle(), &until)) break;  // not wait_for, see give_back
     }
     return 0;
 }
@@ -1141,10 +1402,12 @@ bool frame_coming(Call& c, const char* service) {
         Window* const on = d ? window(d->hwnd) : gdi ? nullptr : window(v);
         if (!on || on == desktop()) continue;
         const bool over = d ? !d->clip_children : !(on->style() & WS_CLIPCHILDREN);
-        std::lock_guard lk(g_coming_mu);
-        for (auto& f : g_coming) {
-            Window* const to = window(f.hwnd);
-            for (Window* w = on; w && to; w = w->parent())
+        auto& q = flips();
+        std::lock_guard lk(q.mu);
+        for (const auto& f : q.coming) {
+            Window* const to = f.target();
+            if (!to) continue;
+            for (Window* w = on; w; w = w->parent())
                 if (w == to) return true;
             for (Window* w = to; w && over; w = w->parent())
                 if (w == on) return true;
@@ -1153,15 +1416,22 @@ bool frame_coming(Call& c, const char* service) {
     return false;
 }
 
-// The window of this process that has the whole screen: the one in front of its others that covers it.
-static Window* whole_screen_window() {
-    const Rect all{0, 0, screen_w(), screen_h()};
-    for (Window* w = desktop() ? desktop()->first_child() : nullptr; w; w = w->next()) {
-        const Queue* q = w->tid && w->visible() ? find_queue(w->tid) : nullptr;
-        const Rect& r = w->rect();
-        if (q && q->pid == current_pid() && r.left <= 0 && r.top <= 0 && r.right >= all.right && r.bottom >= all.bottom) return w;
+static NTSTATUS frame_escape(const ::gpu::Escape& e) {
+    auto src = find(e.a, Object::Allocation);
+    if (!src || !src->memory || src->owned) return st::INVALID_PARAMETER;
+    auto& q = flips();
+    std::unique_lock lk(q.mu);
+    if (e.op == ::gpu::Escape::ArmFrame) {
+        if (gpu_lost()) return st::UNSUCCESSFUL;
+        if (src->frame_armed || src->frame_readers || static_cast<i32>(gpu_submitted() - e.b) < 0)
+            return st::INVALID_PARAMETER;
+        src->frame_serial = e.b;
+        src->frame_armed = true;
+    } else {
+        q.changed.wait(lk, [&] { return !src->frame_readers; });
+        src->frame_armed = false;
     }
-    return nullptr;
+    return st::SUCCESS;
 }
 
 // D3DKMT_PRESENT {hContext, hWindow@8, source@0x10, hSource@0x14, hDestination, colour@0x1C, destination rect@0x20,
@@ -1173,6 +1443,7 @@ NTSYS(NtGdiDdDDIPresent) {
     u32 flags = p ? *gp<u32>(p + 0x58) : 0;
     PN_TRACE("    present to %llx, flags %x, interval %u, %u rects", p ? *gp<u64>(p + 8) : 0, flags, p ? *gp<u32>(p + 0x54) : 0, p ? *gp<u32>(p + 0x40) : 0);
     if (!ctx || !src || !src->memory) return st::INVALID_PARAMETER;
+    FrameRead read(*src);
     auto& a = src->what;
     // DXGI formats: B8G8R8A8, B8G8R8X8 and R8G8B8A8, each with their sRGB and typeless kin.
     bool bgra = (a.format >= 87 && a.format <= 88) || (a.format >= 90 && a.format <= 93), rgba = a.format >= 27 && a.format <= 29;
@@ -1189,32 +1460,38 @@ NTSYS(NtGdiDdDDIPresent) {
             PN_INFO("[dxgk] a frame is not ready after 500 ms");
     }
     // A flip without a window and without a token is of a program that has the whole screen for itself.
-    const bool whole = (flags & 4) && !*gp<u64>(p + 8) && !*gp<u32>(p + 0x168);
-    // The driver has not waited for the GPU. A flip into a window whose frame is still drawn goes there later (show_later).
-    // All else waits here as the driver did: a Blt, over which the program may draw with GDI next, what DirectComposition
-    // reads when it commits, formats that are converted, and any frame while an earlier one is under way. Only a frame in
-    // memory that the driver gave is the GPU's: one in the kernel's own is WARP's and is ready, whatever the GPU still draws.
+    const u64 hwnd = *gp<u64>(p + 8);
+    const bool whole = (flags & 4) && !hwnd && !*gp<u32>(p + 0x168);
+    const bool composed = !(flags & 1) && !hwnd && !whole;
+    const bool rgb10 = a.format == 23 || a.format == 24;
+    const bool convert = other_bits && (!rgb10 || composed);
+    // Blts, composition and formats needing a temporary buffer must be ready
+    // in this call. RGB10 can go straight to a window, including full screen.
     const bool gpu = !src->owned;
-    const u32 serial = gpu_submitted();
-    const bool later = gpu && !(flags & 1) && (whole || *gp<u64>(p + 8)) && !other_bits && !gpu_done(serial);
-    if (gpu && !later) frames_shown(), gpu_wait(serial);
+    const bool pending = gpu && !gpu_done(read.serial);
+    const bool later = gpu && !(flags & 1) && !composed && !convert && !ctx->queued && (pending || g_any_coming);
+    if (gpu && !later && g_any_coming) frames_shown();
+    if (gpu && (gpu_lost() || (!later && pending && !gpu_wait(read.serial)))) {
+        // A failed flip still owns its DXGI slot, just like a queued one.
+        if (!(flags & 1) && (!composed || *gp<u32>(p + 0x168) == 2)) frame_end(p).finish(false);
+        return st::UNSUCCESSFUL;
+    }
     std::vector<u32> made;
-    if (other_bits) to_8_bits(a, src->memory, made);
-    if (!(flags & 1) && !*gp<u64>(p + 8) && !whole) return present_composed(p, flags, src, rgba, made);  // not Blt
+    if (convert) to_8_bits(a, src->memory, made);
+    if (composed) return present_composed(p, flags, src, rgba, made);
     std::optional<UserGuard> lock(std::in_place);
-    Window* w = whole ? whole_screen_window() : window(*gp<u64>(p + 8));
+    Window* w = whole ? whole_screen_window() : window(hwnd);
     if (!w && !whole) return st::INVALID_PARAMETER;
     auto done = [&] {
-        const u64 until = flags & 1 ? 0 : frame_done(p);
         lock.reset();
-        sleep_until(until);
-        return st::SUCCESS;
+        if (!(flags & 1)) sleep_until(frame_done(p));
+        return gpu && gpu_lost() ? st::UNSUCCESSFUL : st::SUCCESS;
     };
     if (!w) return done();  // minimized: nobody sees it
     if (!whole) {
-        const u64 hwnd = w->hwnd;
+        const u64 target = w->hwnd;
         put_on_screen(c, w);
-        if (!(w = window(hwnd))) return done();
+        if (!(w = window(target))) return done();
     }
     if (!(flags & 0x40)) to = Rect{0, 0, w->client().width(), w->client().height()};  // DstRectValid
     if (!(flags & 0x80)) from = Rect{0, 0, static_cast<i32>(a.width), static_cast<i32>(a.height)};  // SrcRectValid
@@ -1227,31 +1504,20 @@ NTSYS(NtGdiDdDDIPresent) {
         if (!part.empty()) from = part;
         if (*gp<float>(p + 0x1F0) > 0 && cx > 0 && cy > 0) beside = to, to = Rect{0, 0, cx, cy};
     }
-    auto b = std::make_shared<Bitmap>();
-    b->width = static_cast<i32>(a.width);
-    b->height = static_cast<i32>(a.height);
-    b->dib_bits = other_bits ? reinterpret_cast<u64>(made.data()) : src->memory;
-    b->dib_stride = other_bits ? static_cast<i32>(a.width * 4) : a.pitch;
     u32 color = 0xFF;
     if (beside.right > to.right || beside.bottom > to.bottom)
         for (u32 i = 0; i < 3; ++i) color = color << 8 | static_cast<u32>(std::clamp(gp<float>(p + 0x1E4)[i], 0.0f, 1.0f) * 255 + 0.5f);
-    // By value: a frame that comes later is shown after this call has returned. src keeps its memory until then.
-    auto show = [src, b, hwnd = w->hwnd, to, from, beside, color, rgba] {
-        UserGuard lock;
-        Window* w = window(hwnd);
-        if (!w) return;  // closed meanwhile
-        u64 h = window_dc(w, false);
-        if (auto d = dc_get(h)) {
-            put_frame(*d, to, *b, from, rgba);
-            if (beside.right > to.right || beside.bottom > to.bottom) {
-                fill(*d, {to.right, 0, beside.right, beside.bottom}, color);
-                fill(*d, {0, to.bottom, std::min(to.right, beside.right), beside.bottom}, color);
-            }
-        }
-        release_dc(h);
-    };
-    if (later) show_later(serial, w->hwnd, std::move(show));
-    else if (!gpu || !gpu_lost()) show();  // or the GPU's frame is not whole
+    if (later) {
+        Flip f{src, read.serial, w->hwnd, w->tid, w->pid, to, from, beside, color, rgba, rgb10, frame_end(p)};
+        // Publish before dropping USER so GDI cannot miss a pending copy.
+        if (read.show_later(f)) return st::SUCCESS;
+        lock.reset();
+        frames_shown();
+        const bool ok = f.show();
+        sleep_until(f.end.finish(ok));
+        return ok ? st::SUCCESS : st::UNSUCCESSFUL;
+    }
+    if (!gpu || !gpu_lost()) paint_frame(w, src, to, from, beside, color, rgba, rgb10, made);
     return done();
 }
 
@@ -1349,12 +1615,28 @@ NTSYS(NtGdiDdDDIGetDeviceState) {
 // D3DKMT_ESCAPE {hAdapter, hDevice, type, flags, data*, size, hContext}: what d3d10warp.dll tells its
 // kernel half. 4 {context} is a context's start, 0xC {fence} the end of the work of one Render.
 NTSYS(NtGdiDdDDIEscape) {
-    u64 p = c.arg(0);
+    const u64 p = c.arg(0);
     if (!p) return st::INVALID_PARAMETER;
-    u64 data = *gp<u64>(p + 0x10);
-    u32 size = *gp<u32>(p + 0x18), code = gp<u32>(p)[2] == 0 && data && size >= 4 ? *gp<u32>(data) : ~0u;
+    struct {
+        u32 adapter, device, type, flags;
+        u64 data;
+        u32 size, context;
+    } escape;
+    static_assert(sizeof escape == 0x20);
+    auto& as = AddressSpace::get();
+    if (!as.readable(p, sizeof escape)) return st::ACCESS_VIOLATION;
+    std::memcpy(&escape, gp<const void>(p), sizeof escape);
+    const u64 data = escape.data;
+    const u32 size = escape.size;
+    u32 code = ~0u;
+    if (!escape.type && data && size >= sizeof code) {
+        // Include the private escape header in the same range check as its magic.
+        if (!as.readable(data, std::min<u64>(size, sizeof(::gpu::Escape)))) return st::ACCESS_VIOLATION;
+        std::memcpy(&code, gp<const void>(data), sizeof code);
+    }
+    if (escape.adapter == kGpu && code == ::pntvideo::kMagic) return video_escape(data, size);
     if (code == 0xC) {
-        if (auto o = find(*gp<u32>(p + 0x1C), Object::Context)) {
+        if (auto o = find(escape.context, Object::Context)) {
             commands_done(o);
             std::lock_guard lk(g_mu);
             if (o->pending) --o->pending;
@@ -1365,11 +1647,21 @@ NTSYS(NtGdiDdDDIEscape) {
     // WARP, about to use an allocation {what, hAllocation} that it has opened and not made.
     if ((code == 0 || code == 0xD) && size == 8) return find(gp<u32>(data)[1], Object::Allocation) ? st::SUCCESS : st::INVALID_PARAMETER;
     if (code == 4) return st::SUCCESS;
-    if (*gp<u32>(p) == kGpu && have_gpu() && code == ::gpu::Escape::kMagic && size >= sizeof(::gpu::Escape))
-        return gpu_escape(*gp<::gpu::Escape>(data));
-    if (*gp<u32>(p) == kGpu && have_gpu() && vulkan_available() && code == ::pntvk::Escape::kMagic && size >= sizeof(::pntvk::Escape))
+    if (escape.adapter == kGpu && code == ::gpu::Escape::kMagic && size >= sizeof(::gpu::Escape) && have_gpu()) {
+        // The call can block. Keep its operation, allocation and serial together.
+        ::gpu::Escape e;
+        std::memcpy(&e, gp<const void>(data), sizeof e);
+        if (e.op == ::gpu::Escape::ArmFrame || e.op == ::gpu::Escape::DrainFrame) return frame_escape(e);
+        const bool output = e.op == ::gpu::Escape::Connect || e.op == ::gpu::Escape::AddArena ||
+                            e.op == ::gpu::Escape::Known || e.op == ::gpu::Escape::Shown;
+        if (output && !as.writable(data, sizeof e)) return st::ACCESS_VIOLATION;
+        const NTSTATUS status = gpu_escape(e);
+        if (output && nt_success(status)) std::memcpy(gp<void>(data), &e, sizeof e);
+        return status;
+    }
+    if (escape.adapter == kGpu && have_gpu() && vulkan_available() && code == ::pntvk::Escape::kMagic && size >= sizeof(::pntvk::Escape))
         return vulkan_escape(*gp<::pntvk::Escape>(data));
-    PN_INFO("[dxgk] escape type %u code %x, %u bytes, is not known", gp<u32>(p)[2], code, size);
+    PN_INFO("[dxgk] escape type %u code %x, %u bytes, is not known", escape.type, code, size);
     return st::NOT_SUPPORTED;
 }
 
@@ -1460,6 +1752,7 @@ void gpu_stats_add_time(u32 pid, u32 engine, u64 time_100ns) {
 }
 
 void gpu_stats_process_gone(u32 pid) {
+    if (pid && pid == current_pid()) video_shutdown();
     if (!pid || !session_has(SLOT_GPU_STATS)) return;
     GpuSessionStats& st = gpu_stats();
     st.lock.lock();

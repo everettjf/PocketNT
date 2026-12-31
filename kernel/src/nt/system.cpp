@@ -271,6 +271,11 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
             if (cls == 0x3F && g_wow) p.Architecture = 0;
             return put_fixed(buf, len, ret, p);
         }
+        case 0xFA: {  // SystemProcessorFeaturesBitMapInformation
+            u64 bits[2];
+            processor_feature_bitmap(bits);
+            return put_fixed(buf, len, ret, bits);
+        }
         case 0x02: {  // SystemPerformanceInformation: zeros with plausible memory counts
             constexpr u32 n = 0x158;
             if (ret) *ret = n;

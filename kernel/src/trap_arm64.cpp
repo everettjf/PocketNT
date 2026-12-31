@@ -537,13 +537,17 @@ void cpu_exception(ucontext_t* uc, Fault& f) {
             rec.NumberParameters = 2;
             rec.ExceptionInformation[0] = kind;
             rec.ExceptionInformation[1] = addr;
-            if (g_verbose >= 1)
+            if (g_verbose >= 1 && log_details()) {
+                MemInfo m;
+                const bool mapped = kind != 8 && AddressSpace::get().query(align_down(addr, kPage), m);
+                // FEX populates its reserved caches on demand. At normal verbosity skip
+                // the repeated log messages, still delivering the exception below.
+                if (g_verbose == 1 && g_config.fex && addr > UINT32_MAX && mapped && m.State == MEM_RESERVE &&
+                    rec.ExceptionCode == st::ACCESS_VIOLATION) break;
                 logf("[exception] %s (%s %llx) at pc=%llx",
                      rec.ExceptionCode == st::DATATYPE_MISALIGNMENT ? "unaligned" : "access violation",
                      kind == 1 ? "write" : kind == 8 ? "execute" : "read", (unsigned long long)addr, (unsigned long long)pc);
-            if (g_verbose >= 1) {
-                MemInfo m;
-                if (kind != 8 && AddressSpace::get().query(addr & ~0xFFFull, m))
+                if (mapped)
                     logf("[exception]   there: %s from %llx, %llx bytes, protection %x, of %llx", m.State == MEM_COMMIT ? "memory" : m.State == MEM_RESERVE ? "reserved" : "nothing",
                          (unsigned long long)m.BaseAddress, (unsigned long long)m.RegionSize, m.Protect, (unsigned long long)m.AllocationBase);
             }

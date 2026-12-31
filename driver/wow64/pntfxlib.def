@@ -1,0 +1,4 @@
+LIBRARY pntfxlib.dll
+EXPORTS
+    BTCpuProcessInit
+    BTCpuThreadInit

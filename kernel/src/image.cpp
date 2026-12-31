@@ -766,22 +766,23 @@ static NTSTATUS map_image_impl(const std::shared_ptr<Section>& sec, u64& base, u
         if (!lay_out(*sec, apart.get(), pieces)) return st::INVALID_IMAGE_FORMAT;
     }
     const u64 behind = align_up(pieces.size() * 4, kPage);
-    // A 32-bit DLL that can be anywhere goes to the upper end of what programs have, as on Windows. Most say they would like to be at
-    // 10000000, and so do old ones that can be nowhere else: these found kernel32.dll there, and their programs did not start.
-    const bool aside = !base && img.x86() && img.reloc_rva && img.dll_characteristics & 0x40 && img.characteristics & 0x2000;
-    u64 at = base ? base : img.image_base;
-    if (aside && nt_success(as.map_view(at = 0, img.size_of_image, MEM_IMAGE | MEM_TOP_DOWN, PAGE_READWRITE, -1, 0, false, sec, 0x7FFFFFFF, 0, behind)))
-        base = at;
-    else at = base ? base : img.image_base;
-    NTSTATUS s = base && aside ? st::SUCCESS
-                 : !base && below && at + img.size_of_image > below
-                     ? st::CONFLICTING_ADDRESSES
-                     : as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, 0, 0, behind);
+    // Place relocatable x86 DLLs high to leave 0x10000000 free for older fixed DLLs.
+    // Exclude the final 64 KiB of the 2 GiB address space on both automatic searches.
+    const u64 limit = img.x86() ? 0x7FFEFFFF : img.wide ? below : 0xFFFFFFFF;
+    u64 at = 0;
+    NTSTATUS s = st::CONFLICTING_ADDRESSES;
+    if (!base && img.x86() && img.reloc_rva && (img.dll_characteristics & 0x40) && (img.characteristics & IMAGE_FILE_DLL))
+        s = as.map_view(at, img.size_of_image, MEM_IMAGE | MEM_TOP_DOWN, PAGE_READWRITE, -1, 0, false, sec, limit, 0, behind);
+    if (!nt_success(s)) {
+        at = base ? base : img.image_base;
+        if (base || !below || at + img.size_of_image <= below)
+            s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, 0, 0, behind);
+    }
     if (!nt_success(s)) {
         if (base) return s;  // caller asked for a fixed address
         if (!img.reloc_rva && !(img.dll_characteristics & 0x40)) return st::CONFLICTING_ADDRESSES;
         at = 0;
-        s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, img.x86() ? 0x7FFFFFFF : img.wide ? below : 0xFFFFFFFF, 0, behind);
+        s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, limit, 0, behind);
         if (!nt_success(s)) return s;
     }
     if (apart) {

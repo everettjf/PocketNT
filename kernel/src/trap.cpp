@@ -357,6 +357,7 @@ void stop_other_threads() {
         std::lock_guard lk(wait_mutex());
         th->exit_status = process().exit_status;
         th->exited = true;
+        th->id_alert.stop();
         wake_waiters();
     }
 }
@@ -370,6 +371,7 @@ bool ends_in_call(const Thread& th) { return th.ending && !translating(th, th.in
 
 // This thread is about to run its program again at uc: what others asked for happens first.
 static void obey(Thread* th, ucontext_t* uc) {
+    u32 status;
     {
         std::unique_lock lk(wait_mutex());
         cpu_going_to_translator(uc);
@@ -392,8 +394,10 @@ static void obey(Thread* th, ucontext_t* uc) {
         if (u32* bell = doorbell(*th); bell && *bell) __atomic_store_n(bell, 0, __ATOMIC_SEQ_CST);
         th->rung = {};
         update_control(*th);
+        if (!th->ending) return;
+        status = th->ending_status;
     }
-    if (th->ending) exit_current_thread(th->ending_status);
+    exit_current_thread(status);
 }
 
 // Until the thread is where it cannot run its program any more. wait_mutex() held; false if it did not get there.
@@ -480,6 +484,9 @@ void terminate_thread(const std::shared_ptr<Thread>& th, u32 status) {
     th->ending = true;
     th->ending_status = status;
     update_control(*th);
+    // A translator may still need alerts to release its locks. A wait that starts
+    // after this check sees control set and checks ends_in_call() itself.
+    if (auto* call = th->in_call.load(); !g_ec || (call && !translating(*th, call))) th->id_alert.stop();
     wake_waiters();
     const auto began = std::chrono::steady_clock::now();
     while (!th->exited) {
@@ -677,7 +684,15 @@ u64 next_client_id() {
 
 void run_initial_thread(Thread* th, const Context& ctx) {
     if (JUMP_HERE(th->exit_jmp, true) == 0) {
-        if (th->ending) exit_current_thread(th->ending_status);  // it never began: none of its code runs, which could take locks
+        // Snapshot under the same lock as terminate_thread. Do not carry it across the long jump.
+        bool ending;
+        u32 status;
+        {
+            std::lock_guard lk(wait_mutex());
+            ending = th->ending;
+            status = th->ending_status;
+        }
+        if (ending) exit_current_thread(status);
         cpu_thread_init(*th);
         cpu_enter_thread(*th, ctx);
     }
@@ -686,6 +701,7 @@ void run_initial_thread(Thread* th, const Context& ctx) {
         std::unique_lock lk(wait_mutex());
         wait_cv().wait(lk, [&] { return th->suspend_count == 0 || th->ending; });  // who suspended it may be looking at its stack
         th->ending = true;
+        th->id_alert.stop();
     }
     if (th->win32) win32k::thread_gone(static_cast<u32>(th->tid));
     power_thread_gone(*th);

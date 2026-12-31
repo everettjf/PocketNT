@@ -19,7 +19,7 @@ constexpr u32 kRingSize = 16u << 20;   // a power of two; the ring follows the h
 constexpr u32 kHeader = 4096;
 constexpr u32 kGpuAdapter = 0x40000080;  // the kernel's handle of the adapter
 constexpr int kSocketFd = 3, kRingFd = 4;  // what the Vulkan process gets from the kernel; 0 to 2 are the usual ones
-constexpr u32 kArenaTail = 65536;        // the end of an arena stays free: constants are bound 64 KB at a time
+constexpr u32 kArenaTail = 65536;        // keep the end of an arena free for legacy 64 KB constant buffer bindings
 
 struct Header {
     volatile u32 head;       // bytes written, ever
@@ -37,17 +37,22 @@ struct Header {
     u32 wireframe;           // it draws only the edges of triangles if told so
     volatile u32 answers, answer;  // Remote: how many arenas were asked for and answered, and the number of the last one or 0
 };
+static_assert(sizeof(Header) <= kHeader);
 enum Features : u8 { Sampled = 1, Target = 2, Blendable = 4, Depth = 8, Vertex = 16, Storage = 32, NoBuffers = 64, Filtered = 128 };
 
 // D3DKMTEscape on the GPU adapter: driver-private data for the kernel.
 struct Escape {
     static constexpr u32 kMagic = 0x47544E50;  // "PNTG"
-    enum : u32 { Connect = 1, AddArena, Wake, Wait, Known, Shown };
+    static constexpr u64 kPollSubmission = 1ull << 32;  // distinct from any ring space request
+    enum : u32 { Connect = 1, AddArena, Wake, Wait, Known, Shown, ArmFrame, DrainFrame };
+    // ArmFrame names a surface readback allocation (a) and its submission (b).
+    // DrainFrame ends the loan before this allocation can be overwritten or freed.
     u32 magic, op;
     u32 a, b;   // AddArena: kind, and out its number. Wait: the submission, milliseconds. Known: a shared allocation, and out
                 // whether a device or a handle still holds it. Shown: waits up to a microseconds (~0: as long as it takes) until the
                 // kernel has read every frame presented, and out for how many microseconds the last one has been in its window
     u64 p;      // Connect: out the ring's address. AddArena: size, and out its address
+                // Wait with b == 0: kPollSubmission, bytes blocked on ring space, or 0 for a liveness probe.
 };
 
 // The kernel to the Vulkan process, on their socket; the answer comes with the arena's descriptor.
@@ -98,6 +103,7 @@ struct ImageCmd : Command {
     u32 id, format, dimension;  // 1 to 3
     u32 width, height, depth, mips, layers, samples, bind, misc, pad;
 };
+// MoveBuffer can resize a reused buffer (D3D9). A zero size keeps its previous size.
 struct BufferCmd : Command { u32 id, size_bytes; Place at; u32 bind, stride; };
 enum class ViewKind : u32 { Texture, Target, Depth, Uav };
 struct ViewCmd : Command {
@@ -130,7 +136,10 @@ struct CopyImageCmd : Command { u32 to, to_mip, to_layer, x, y, z, from, from_mi
 struct VertexBuffer { u32 buffer, stride, offset; };
 struct VertexBuffersCmd : Command { u32 start, count; /* VertexBuffer, padded */ };
 struct IndexBufferCmd : Command { u32 buffer, format, offset, pad; };
-struct BindCmd : Command { u32 stage, start, count, parts; /* numbers, padded; with parts, for each the first byte of a constant buffer */ };
+// Each array holds count u32s. IDs always come first (parts = 0). Constants can add
+// offsets in bytes (parts = 1) or both offsets and visible lengths in bytes (parts = 2).
+// Only the end of the command is padded. An empty range has zero ID, offset and length.
+struct BindCmd : Command { u32 stage, start, count, parts; };
 struct TargetsCmd : Command { u32 target[8], depth, uav_start, uav_count, pad; u32 uav[64], counts[64]; };
 struct UavsCmd : Command { u32 start, count; u32 uav[64], counts[64]; };
 struct ViewportsCmd : Command { u32 count, pad; float v[16][6]; };
@@ -138,7 +147,10 @@ struct ScissorsCmd : Command { u32 count, pad; int32_t r[16][4]; };
 struct BlendStateCmd : Command { u32 id, mask; float factor[4]; };
 struct StreamTargetsCmd : Command { u32 buffer[4], offset[4]; Place counter[4]; };
 struct ClearCmd : Command { u32 view, flags; union { float f[4]; u32 u[4]; }; };  // flags: Depth 1 and stencil 2; UAVs: 1 as numbers
-struct ClearRectsCmd : Command { ClearCmd all; /* of a depth buffer too, by its flags */ u32 count, pad; /* left, top, right, bottom of each */ };
+// The view selects colour or depth/stencil. For depth/stencil, all.flags selects the aspects as in ClearDepth.
+struct ClearRectsCmd : Command { ClearCmd all; u32 count, pad; /* left, top, right, bottom of each */ };
+// Sizes before ring padding. The arrays for bindings and rectangles start immediately after their commands.
+static_assert(sizeof(ViewCmd) == 60 && sizeof(BindCmd) == 24 && sizeof(ClearRectsCmd) == 48);
 struct DrawCmd : Command { u32 count, instances, start; int32_t base; u32 first_instance, pad; };
 struct IndirectCmd : Command { u32 buffer, offset, indexed, pad; };
 struct DispatchCmd : Command { u32 x, y, z, pad; };

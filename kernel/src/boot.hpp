@@ -12,6 +12,7 @@
 namespace pn {
 
 struct BootConfig {
+    bool fex = false;  // use the packaged WOW64 translator for this process
     bool console_windows = false;  // console programs without a terminal get a window, from conhost.exe
     std::u16string cwd = u"C:\\Users\\user";
     u32 acp = 936, oemcp = 936;  // code pages of the installed Windows language
@@ -38,6 +39,7 @@ u64 shown_time_100ns();  // as programs read it: up to a step behind
 bool deadline_of(u64 timeout_ptr, std::chrono::steady_clock::time_point& out);  // of an NT timeout; false: none
 u64 interrupt_time_100ns();
 u32 tick_count();
+void processor_feature_bitmap(u64 (&bits)[2]);
 // What QueryPerformanceCounter tells: the processor's counter, which ntdll reads by itself. On x64 it is a clock of 10 MHz, and a system call.
 #ifdef __x86_64__
 inline u64 performance_frequency() { return 10'000'000; }

@@ -590,8 +590,8 @@ struct Canvas {
     bool moves = false;
     std::vector<Picture> all;
     Rect part;  // that is drawn
-    std::vector<u32> line = std::vector<u32>(size_t(w));  // a row of a picture, stretched
-    std::vector<i32> column = std::vector<i32>(size_t(w));  // which of its pixels each one is, or -1
+    std::vector<u32> line;  // a row of a picture, stretched
+    std::vector<i32> column;  // which of its pixels each one is, or -1
     float of(const Resource& r, u32 k, float otherwise = 0) { return r.number(k, otherwise, now, moves); }
 };
 
@@ -674,6 +674,8 @@ void put(Canvas& cv, const Picture& p) {
         return;
     }
     if (m.b == 0 && m.c == 0) {  // upright: a row is stretched once, for all that show it
+        cv.line.resize(size_t(cv.w));
+        cv.column.resize(size_t(cv.w));
         for (i32 x = x0; x < x1; ++x) {
             const float u = (float(x) + .5f - m.x) / m.a - to.l;
             const i32 px = i32(from.l + u * sx);
@@ -857,6 +859,78 @@ void visual(Canvas& cv, const Resource& v, const Matrix& parent, float w, float 
         if (k) visual(cv, *k, m, w, h, clip, opacity, depth + 1);
 }
 
+// A single swap chain pixel over transparent black is that same pixel, even with alpha.
+// The frame must cover all of the change, including where an earlier picture went away.
+const Frame* direct_frame(const Canvas& cv) {
+    if (cv.all.size() != 1) return nullptr;
+    const Picture& p = cv.all.front();
+    const Frame* f = p.frame.get();
+    if (!f || f->live || f->opaque || p.inverts || p.opacity != 1 || p.m != Matrix{} || p.from != p.to) return nullptr;
+    const Rect& r = cv.part;
+    if (r.left < p.at.left || r.top < p.at.top || r.right > p.at.right || r.bottom > p.at.bottom ||
+        r.right > f->width || r.bottom > f->height) return nullptr;
+    return f;
+}
+
+// Only pixels that differ from the old overlay need to go to the screen.
+Rect draw_overlay(Canvas& cv, std::vector<u32>& sheet, u32* over, bool all) {
+    if (cv.part.empty()) return {};
+    const Frame* direct = direct_frame(cv);
+    if (!direct) {
+        const size_t size = size_t(cv.w) * cv.h;
+        if (sheet.size() < size) sheet.resize(size);
+        cv.px = sheet.data();
+        // Drawn aside first: only what is different from before goes to the screen.
+        size_t first_put = 0;
+        if (!cv.all.empty() && !cv.part.empty()) {
+            auto& p0 = cv.all[0];
+            if (!p0.inverts && p0.frame && p0.at.left <= cv.part.left && p0.at.top <= cv.part.top &&
+                p0.at.right >= cv.part.right && p0.at.bottom >= cv.part.bottom) {
+                const float pw = p0.to.r - p0.to.l, ph = p0.to.b - p0.to.t;
+                const u32 k = static_cast<u32>(std::lround(std::min(p0.opacity, 1.f) * 256));
+                const float sx = pw > 0 ? (p0.from.r - p0.from.l) / pw : 0, sy = ph > 0 ? (p0.from.b - p0.from.t) / ph : 0;
+                if (k == 256 && p0.m.a == 1 && p0.m.d == 1 && p0.m.b == 0 && p0.m.c == 0 &&
+                    std::fabs(sx - 1) < 1e-4f && std::fabs(sy - 1) < 1e-4f) {
+                    const i32 dx = i32(std::lround(p0.from.l - p0.to.l - p0.m.x));
+                    const i32 dy = i32(std::lround(p0.from.t - p0.to.t - p0.m.y));
+                    const Frame& f = *p0.frame;
+                    if (-dx <= cv.part.left && f.width - dx >= cv.part.right &&
+                        -dy <= cv.part.top && f.height - dy >= cv.part.bottom) {
+                        const i32 w = cv.part.width();
+                        const u32 solid = f.opaque ? 0xFF000000 : 0;
+                        for (i32 y = cv.part.top; y < cv.part.bottom; ++y) {
+                            const u32* s = f.row(y + dy) + (cv.part.left + dx);
+                            u32* d = cv.px + size_t(y) * cv.w + cv.part.left;
+                            if (solid) over_row(d, s, w, solid);
+                            else std::memcpy(d, s, size_t(w) * 4);
+                        }
+                        first_put = 1;
+                    }
+                }
+            }
+        }
+        if (first_put == 0)
+            for (i32 y = cv.part.top; y < cv.part.bottom; ++y) std::fill_n(cv.px + size_t(y) * cv.w + cv.part.left, cv.part.width(), 0);
+        for (size_t i = first_put; i < cv.all.size(); ++i) {
+            put(cv, cv.all[i]);
+        }
+    }
+    Rect r{cv.w, cv.h, 0, 0};
+    for (i32 y = cv.part.top; y < cv.part.bottom; ++y) {
+        const u32* now = direct ? direct->row(y) : cv.px + size_t(y) * cv.w;
+        u32* was = over + size_t(y) * cv.w;
+        i32 a = cv.part.left, b = cv.part.right;
+        if (!all) {
+            if (std::memcmp(now + a, was + a, size_t(b - a) * 4) == 0) continue;
+            while (now[a] == was[a]) ++a;
+            while (now[b - 1] == was[b - 1]) --b;
+        }
+        std::memcpy(was + a, now + a, size_t(b - a) * 4);
+        r = {std::min(r.left, a), std::min(r.top, y), std::max(r.right, b), y + 1};
+    }
+    return r;
+}
+
 bool Channel::draw() {
     UserGuard user;  // first, as in every service that comes here
     std::lock_guard lk(mu);
@@ -875,7 +949,7 @@ bool Channel::draw() {
         return false;
     }
     if (sheet.capacity() > max_need * 4 && sheet.capacity() > (256u << 10))
-        std::vector<u32>(max_need, 0).swap(sheet);
+        std::vector<u32>().swap(sheet);
     // Trackers and formulas. One may build on another, so until nothing changes any more.
     bool changed = true;
     for (int round = 0; changed && round < 8; ++round) {
@@ -899,64 +973,16 @@ bool Channel::draw() {
             w->over_h = cy;
         }
         w->top()->overlays = true;
-        if (sheet.size() < size_t(cx) * size_t(cy)) sheet.resize(size_t(cx) * size_t(cy));
-        Canvas cv{sheet.data(), cx, cy, display_clock()};
+        Canvas cv{nullptr, cx, cy, display_clock()};
         visual(cv, *root, {}, float(cx), float(cy), {0, 0, float(cx), float(cy)}, 1, 0);
         moves |= cv.moves;
         const auto [before, first] = shown.try_emplace(hwnd);
         cv.part = all || first || w->over_by != id ? Rect{0, 0, cx, cy} : difference(before->second, cv.all);
         w->over_by = id;
-        // Drawn aside first: only what is different from before goes to the screen.
-        size_t first_put = 0;
-        if (!cv.all.empty() && !cv.part.empty()) {
-            auto& p0 = cv.all[0];
-            if (!p0.inverts && p0.frame && p0.at.left <= cv.part.left && p0.at.top <= cv.part.top &&
-                p0.at.right >= cv.part.right && p0.at.bottom >= cv.part.bottom) {
-                const float pw = p0.to.r - p0.to.l, ph = p0.to.b - p0.to.t;
-                const u32 k = static_cast<u32>(std::lround(std::min(p0.opacity, 1.f) * 256));
-                const float sx = pw > 0 ? (p0.from.r - p0.from.l) / pw : 0, sy = ph > 0 ? (p0.from.b - p0.from.t) / ph : 0;
-                if (k == 256 && p0.m.a == 1 && p0.m.d == 1 && p0.m.b == 0 && p0.m.c == 0 &&
-                    std::fabs(sx - 1) < 1e-4f && std::fabs(sy - 1) < 1e-4f) {
-                    const i32 dx = i32(std::lround(p0.from.l - p0.to.l - p0.m.x));
-                    const i32 dy = i32(std::lround(p0.from.t - p0.to.t - p0.m.y));
-                    const Frame& f = *p0.frame;
-                    if (-dx <= cv.part.left && f.width - dx >= cv.part.right &&
-                        -dy <= cv.part.top && f.height - dy >= cv.part.bottom) {
-                        const i32 w = cv.part.width();
-                        const u32 solid = f.opaque ? 0xFF000000 : 0;
-                        for (i32 y = cv.part.top; y < cv.part.bottom; ++y) {
-                            const u32* s = f.row(y + dy) + (cv.part.left + dx);
-                            u32* d = cv.px + size_t(y) * cx + cv.part.left;
-                            if (solid) over_row(d, s, w, solid);
-                            else std::memcpy(d, s, size_t(w) * 4);
-                        }
-                        p0.frame = nullptr;
-                        first_put = 1;
-                    }
-                }
-            }
-        }
-        if (first_put == 0)
-            for (i32 y = cv.part.top; y < cv.part.bottom; ++y) std::fill_n(cv.px + size_t(y) * cx + cv.part.left, cv.part.width(), 0);
-        for (size_t i = first_put; i < cv.all.size(); ++i) {
-            put(cv, cv.all[i]);
-            cv.all[i].frame = nullptr;
-        }
+        const Rect r = draw_overlay(cv, sheet, w->over, all);
+        for (auto& p : cv.all) p.frame = nullptr;
         before->second = std::move(cv.all);
-        Rect r{cx, cy, 0, 0};
-        for (i32 y = cv.part.top; y < cv.part.bottom; ++y) {
-            const u32* now = sheet.data() + size_t(y) * cx;
-            u32* was = w->over + size_t(y) * cx;
-            i32 a = cv.part.left, b = cv.part.right;
-            if (!all) {
-                if (std::memcmp(now + a, was + a, size_t(b - a) * 4) == 0) continue;
-                while (now[a] == was[a]) ++a;
-                while (now[b - 1] == was[b - 1]) --b;
-            }
-            std::memcpy(was + a, now + a, size_t(b - a) * 4);
-            r = {std::min(r.left, a), std::min(r.top, y), std::max(r.right, b), y + 1};
-        }
-        if (r.bottom > r.top) damage({w->client().left + r.left, w->client().top + r.top, w->client().left + r.right, w->client().top + r.bottom});
+        if (!r.empty()) damage(offset(r, w->client().left, w->client().top));
     }
     return moves;
 }

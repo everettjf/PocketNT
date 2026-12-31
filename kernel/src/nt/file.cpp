@@ -1727,6 +1727,12 @@ NTSYS(NtSetEaFile) { return 0xC00000BB; }
 
 // ---- sections -----------------------------------------------------------------------------
 
+// Without the replacement, keep the same decoder availability as the stock build.
+static bool decoder_image_allowed(std::u16string_view path, const std::string& host) {
+    if (host.ends_with("/pntvideo.dll") || host.ends_with("/pntvideo64.dll")) return true;
+    return !path.ends_with(u"\\SYSTEM32\\MSMPEG2VDEC.DLL");
+}
+
 static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u64 size_ptr, u32 prot,
                                u32 alloc_attrs, u64 file_handle) {
     std::shared_ptr<Section> sec;
@@ -1742,9 +1748,8 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
         sec->nt_path = f->nt_path;
         sec->attrs = alloc_attrs;
         sec->prot = prot;
-        // Windows' H.264 decoder is code that Windows' licensing unlocks, which there is not here. It is as in the editions of
-        // Windows without media: not there. Programs then take a decoder of their own, or say what they miss.
-        if (upcase(f->nt_path).ends_with(u"\\SYSTEM32\\MSMPEG2VDEC.DLL")) return st::DLL_NOT_FOUND;
+        const auto up = upcase(f->nt_path);
+        if (!decoder_image_allowed(up, f->host_path)) return st::DLL_NOT_FOUND;
         s = read_image_info(sec->fd, sec->img);
         if (!nt_success(s)) return st::INVALID_IMAGE_FORMAT;
         // For its resources alone it may be for any processor: SEC_IMAGE_NO_EXECUTE, or one that has no code, as many DLLs with a
@@ -1755,7 +1760,6 @@ static NTSTATUS create_section(Call& c, u64 handle_out, u32 access, u64 attrs, u
         }
         sec->size = sec->img.size_of_image;
         // Event Viewer asks the service manager whether the log's service runs, and does not start it.
-        std::u16string up = upcase(sec->nt_path);
         if (up.ends_with(u"\\EVENTVIEWER.DLL")) alpc_event_log();
         else if (up.ends_with(u"\\TASKSCHD.DLL")) alpc_task_scheduler();
         else if (up.ends_with(u"\\USERMGR.DLL")) alpc_user_manager(true);
@@ -1916,7 +1920,8 @@ static std::shared_ptr<Section> known_dll_section(const std::u16string& up) {
     }
     PN_INFO("[section] %s is Windows' own, not the one beside the program", narrow(name).c_str());
     NTSTATUS s;
-    return open_image_section(u"\\??\\" + directory + name, s);
+    auto sec = open_image_section(u"\\??\\" + directory + name, s);
+    return sec && decoder_image_allowed(upcase(sec->nt_path), sec->host_path) ? sec : nullptr;
 }
 
 NTSYS(NtOpenSection) {
@@ -1949,25 +1954,25 @@ NTSTATUS map_section(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bi
     if (sec->image) {
         // The translator of 32-bit programs keeps the address of a page of its own in 32 bits. Above 4 GB they were also those of a page
         // that the program can have, and its code there was run as ARM64 code, untranslated. The end is out of the program's way.
-        // An x64 processor needs none: wow64cpu.dll goes to the program's code and back, which has an address of its in 32 bits.
-        if (g_wow && !base && !zero_bits && (sec->nt_path.find(u"\\xtajit") != std::u16string::npos || upcase(sec->nt_path).ends_with(u"\\WOW64CPU.DLL")))
-            zero_bits = 0xFFFFFFFF, sec->last = true;
+        // Native x64 uses wow64cpu.dll. Its return to 32-bit code also needs a 32-bit address.
+        const auto up = upcase(sec->nt_path);
+        if (g_wow && !base && !zero_bits) {
+            const bool fex = g_config.fex && (up.ends_with(u"\\SYSTEM32\\PNTFXLIB.DLL") || up.ends_with(u"\\SYSTEM32\\PNTFEX.DLL"));
+            if (up.ends_with(u"\\XTAJIT.DLL") || up.ends_with(u"\\WOW64CPU.DLL") || fex)
+                zero_bits = 0xFFFFFFFF, sec->last = true;
+        }
         s = map_image(sec, base, zero_bits);
         if (!nt_success(s)) return s;
         size = sec->img.size_of_image;
         PN_INFO("[image] %s at %llx", narrow(sec->nt_path).c_str(), (unsigned long long)base);
-        if (g_ec && !g_translator && sec->nt_path.find(u"\\xtajit64") != std::u16string::npos)
+        if (g_ec && !g_translator && up.ends_with(u"\\XTAJIT64.DLL"))
             g_translator_end = base + sec->img.size_of_image, g_translator = base;
         debug_image_mapped(narrow(sec->nt_path), base);
-        {
-            std::u16string up = upcase(sec->nt_path);
-            const auto is = [&](std::u16string_view n) { return up.size() >= n.size() && up.compare(up.size() - n.size(), n.size(), n) == 0; };
-            if (is(u"\\SYSTEM32\\WIN32U.DLL")) win32k::bind(base);
-            if (g_wow && is(u"\\WOW64WIN.DLL")) {  // it makes the calls itself; their numbers are in the 64-bit win32u.dll
-                u64 at = 0;
-                auto w = open_image_section(u"\\??\\C:\\Windows\\System32\\win32u.dll", s);
-                if (w && nt_success(map_image(w, at))) win32k::bind(at);
-            }
+        if (up.ends_with(u"\\SYSTEM32\\WIN32U.DLL")) win32k::bind(base);
+        if (g_wow && up.ends_with(u"\\WOW64WIN.DLL")) {  // it makes the calls itself, with the numbers of the 64-bit win32u.dll
+            u64 at = 0;
+            auto w = open_image_section(u"\\??\\C:\\Windows\\System32\\win32u.dll", s);
+            if (w && nt_success(map_image(w, at))) win32k::bind(at);
         }
         return st::SUCCESS;  // wherever it is: it has been relocated, and its header says so
     }
