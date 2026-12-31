@@ -64,6 +64,11 @@ if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
     -Wall -Wextra -Wno-unused-parameter -fno-rtti)
   target_link_options(pntgl PRIVATE --target=aarch64-linux-android29 -static-libstdc++)
   target_link_libraries(pntgl PRIVATE EGL GLESv3)
+  # Media Foundation transforms use Android MediaCodec in a separate process.
+  add_executable(pntvideo ../driver/video/main.cpp ../driver/video/decoder.cpp)
+  target_compile_options(pntvideo PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  target_link_options(pntvideo PRIVATE -static-libstdc++)
+  target_link_libraries(pntvideo PRIVATE mediandk log dl)
   # The process with the phone's audio.
   add_executable(pntsound ../driver/sound/main.cpp ../driver/sound/aaudio.cpp)
   target_compile_options(pntsound PRIVATE -Wall -Wextra)

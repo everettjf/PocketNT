@@ -89,6 +89,10 @@ bool vulkan_available();
 bool vulkan_offered();  // whether programs are told of it: only with POCKETNT_VULKAN=1, until it does all that it says
 int spawn_vulkan(const std::vector<int>& fds);
 
+// Starts the Android media decoder with its control socket, transfer memfd and log.
+bool video_available();
+int spawn_video(const std::vector<int>& fds);
+
 // ---- in a child ----
 
 // Reads the BootSpec from the control socket (fd 3). False if this is not a child.

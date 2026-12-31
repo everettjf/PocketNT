@@ -35,6 +35,7 @@
 #include "dxgk.hpp"
 #include "gpu.hpp"
 #include "vulkan.hpp"
+#include "video.hpp"
 #include "draw.hpp"
 #include "internal.hpp"
 #include "win32k.hpp"
@@ -1488,6 +1489,7 @@ NTSYS(NtGdiDdDDIEscape) {
     if (!p) return st::INVALID_PARAMETER;
     u64 data = *gp<u64>(p + 0x10);
     u32 size = *gp<u32>(p + 0x18), code = gp<u32>(p)[2] == 0 && data && size >= 4 ? *gp<u32>(data) : ~0u;
+    if (*gp<u32>(p) == kGpu && code == ::pntvideo::kMagic) return video_escape(data, size);
     if (code == 0xC) {
         if (auto o = find(*gp<u32>(p + 0x1C), Object::Context)) {
             commands_done(o);
@@ -1595,6 +1597,7 @@ void gpu_stats_add_time(u32 pid, u32 engine, u64 time_100ns) {
 }
 
 void gpu_stats_process_gone(u32 pid) {
+    if (pid && pid == current_pid()) video_shutdown();
     if (!pid || !session_has(SLOT_GPU_STATS)) return;
     GpuSessionStats& st = gpu_stats();
     st.lock.lock();
