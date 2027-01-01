@@ -779,14 +779,23 @@ void show(Swapchain& s) {
     std::unique_lock lk(s.lock);
     for (;;) {
         s.changed.wait(lk, [&] { return s.ends || !s.waiting.empty(); });
-        if (s.waiting.empty()) return;
+        if (s.ends) return;
         const uint32_t i = s.waiting.front();
         s.waiting.pop_front();
         Frame& f = s.frames[i];
         const bool skip = s.mode == VK_PRESENT_MODE_MAILBOX_KHR && !s.waiting.empty();
         lk.unlock();
         // This private fence covers the copy into f.memory, which is invalidated below before use.
-        const VkResult r = wait_fences(s.device, 1, &f.copied, VK_TRUE, 5000000000ull, VK_FALSE);
+        VkResult r;
+        do {
+            r = wait_fences(s.device, 1, &f.copied, VK_TRUE, 1000000000ull, VK_FALSE);
+            if (r == VK_TIMEOUT) {
+                // The GPU still owns this slot. Destruction joins this
+                // thread and waits for the device before freeing the buffer.
+                std::lock_guard check(s.lock);
+                if (s.ends) return;
+            }
+        } while (r == VK_TIMEOUT);
         if (r == VK_SUCCESS && !skip) {
             if (f.flush) {
                 const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, f.memory, 0, VK_WHOLE_SIZE};
@@ -899,8 +908,10 @@ void free_swapchain(Swapchain* s) {
 
 VkResult VKAPI_CALL pnt_vkCreateSwapchainKHR(VkDevice d, const VkSwapchainCreateInfoKHR* info, const VkAllocationCallbacks*, VkSwapchainKHR* out) {
     if (info->oldSwapchain) {
-        std::lock_guard lk(chain_of(info->oldSwapchain)->lock);
-        chain_of(info->oldSwapchain)->retired = true;
+        auto& old = *chain_of(info->oldSwapchain);
+        std::lock_guard lk(old.lock);
+        old.retired = true;
+        old.changed.notify_all();
     }
     auto* s = new Swapchain;
     s->device = d;
@@ -966,15 +977,17 @@ VkResult VKAPI_CALL pnt_vkAcquireNextImageKHR(VkDevice d, VkSwapchainKHR which, 
     const VkExtent2D now = client_size(s.window);
     if (!IsWindow(s.window)) return VK_ERROR_SURFACE_LOST_KHR;
     std::unique_lock lk(s.lock);
-    if (s.retired || (now.width && now.height && (now.width != s.size.width || now.height != s.size.height))) return VK_ERROR_OUT_OF_DATE_KHR;
+    if (s.ends || s.retired || (now.width && now.height && (now.width != s.size.width || now.height != s.size.height))) return VK_ERROR_OUT_OF_DATE_KHR;
     uint32_t best = ~0u;
     auto look = [&] {
+        if (s.ends || s.retired) return true;
         for (uint32_t i = 0; i < s.frames.size(); ++i)
             if (s.frames[i].state == Frame::Free && (best == ~0u || s.frames[i].since < s.frames[best].since)) best = i;
         return best != ~0u;
     };
     if (timeout > 10000000000ull) timeout = 10000000000ull;
     if (!s.changed.wait_for(lk, std::chrono::nanoseconds(timeout), look)) return timeout ? VK_TIMEOUT : VK_NOT_READY;
+    if (s.ends || s.retired) return VK_ERROR_OUT_OF_DATE_KHR;
     s.frames[best].state = Frame::Acquired;
     lk.unlock();
     *out = best;
