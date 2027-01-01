@@ -17,6 +17,7 @@
 #include <unistd.h>
 #ifdef __OHOS__
 #include <dlfcn.h>
+#include "maleoon.hpp"
 #endif
 
 #include <algorithm>
@@ -633,6 +634,15 @@ VkResult VKAPI_PTR make_graphics(VkDevice d, VkPipelineCache cache, uint32_t n, 
 
 std::mutex g_devices_lock;
 std::map<VkDevice, VkQueue> g_first;  // a queue of each device
+#ifdef __OHOS__
+std::set<VkDevice> g_maleoon;  // devices with the affected native driver
+maleoon::DescriptorLayouts g_maleoon_layouts;
+
+bool affected_device(VkDevice d) {
+    std::lock_guard g(g_devices_lock);
+    return g_maleoon.contains(d);
+}
+#endif
 
 VkResult make_device(VkPhysicalDevice pd, const VkDeviceCreateInfo& asked, VkDevice* out) {
     const auto there = host_extensions(pd);
@@ -688,6 +698,9 @@ VkResult make_device(VkPhysicalDevice pd, const VkDeviceCreateInfo& asked, VkDev
     {
         std::lock_guard g(g_devices_lock);
         g_first[*out] = q;
+#ifdef __OHOS__
+        if (maleoon::affected(of.vendorID, of.deviceID, of.driverVersion)) g_maleoon.insert(*out);
+#endif
     }
     static bool found = false;
     if (found) return VK_SUCCESS;
@@ -749,10 +762,43 @@ bool carried(Call call, Get& c, Put<false>& out, VkCommandBuffer cmd) {
     return !c.failed;
 }
 
+#ifdef __OHOS__
+bool bind_graphics(Get& c, VkCommandBuffer cmd, std::unique_ptr<maleoon::GraphicsBindings>& graphics) {
+    VkPipelineBindPoint point{};
+    VkPipelineLayout layout{};
+    uint32_t first = 0, count = 0, n = 0;
+    const VkDescriptorSet* sets = nullptr;
+    const uint32_t* offsets = nullptr;
+    c.raw(point);
+    c.raw(layout);
+    c.raw(first);
+    c.raw(count);
+    c.list(sets, count);
+    c.raw(n);
+    c.list(offsets, n);
+    if (c.failed || !vk.CmdBindDescriptorSets || (count && !sets) || (n && !offsets)) return false;
+    auto bind = [&](uint32_t first, uint32_t count, const VkDescriptorSet* sets, uint32_t n, const uint32_t* offsets) {
+        vk.CmdBindDescriptorSets(cmd, point, layout, first, count, sets, n, offsets);
+    };
+    if (point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+        if (const auto plan = g_maleoon_layouts.find(layout); plan || graphics) {
+            if (!graphics) graphics = std::make_unique<maleoon::GraphicsBindings>();
+            graphics->bind(plan, first, count, sets, n, offsets, bind);
+            return true;
+        }
+    }
+    bind(first, count, sets, n, offsets);
+    return true;
+}
+#endif
+
 bool commands(VkCommandBuffer cmd, const uint8_t* p, size_t n, VkResult& r) {
     thread_local Get c;
     thread_local Bytes none;
     Put<false> nothing(none);
+#ifdef __OHOS__
+    std::unique_ptr<maleoon::GraphicsBindings> graphics;
+#endif
     const uint8_t* end = p + n;
     while (p + 16 <= end) {
         uint64_t call, size;
@@ -764,6 +810,16 @@ bool commands(VkCommandBuffer cmd, const uint8_t* p, size_t n, VkResult& r) {
         c.clear();
         c.start(p, size_t(size));
         p += size;
+#ifdef __OHOS__
+        if (t_call == Call::CmdBindDescriptorSets) {
+            if (!bind_graphics(c, cmd, graphics)) return false;
+            continue;
+        }
+        if (graphics && (t_call == Call::CmdExecuteCommands || t_call == Call::CmdBindDescriptorSets2 ||
+                         t_call == Call::CmdPushDescriptorSet || t_call == Call::CmdPushDescriptorSet2 ||
+                         t_call == Call::CmdPushDescriptorSetWithTemplate || t_call == Call::CmdPushDescriptorSetWithTemplate2))
+            graphics->clear();
+#endif
         if (t_call == Call::BeginCommandBuffer) {
             const VkCommandBufferBeginInfo* info = nullptr;
             c.list(info, 1);
@@ -871,10 +927,77 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
         {
             std::lock_guard g(g_devices_lock);
             g_first.erase(d);
+#ifdef __OHOS__
+            g_maleoon.erase(d);
+#endif
         }
+#ifdef __OHOS__
+        g_maleoon_layouts.drop_device(d);
+#endif
         vk.DestroyDevice(d, nullptr);
         return true;
     }
+#ifdef __OHOS__
+    case Call::CreateShaderModule: {
+        const VkShaderModuleCreateInfo* info = nullptr;
+        VkShaderModule* module = nullptr;
+        c.handle(d);
+        c.list(info, 1);
+        c.room(module, 1);
+        if (c.failed || !info || !module || !vk.CreateShaderModule) return false;
+        auto code = affected_device(d) && !(info->codeSize & 3) ? maleoon::unnamed_colors(info->pCode, info->codeSize / 4) : std::vector<uint32_t>{};
+        auto ci = *info;
+        if (!code.empty()) ci.codeSize = code.size() * 4, ci.pCode = code.data();
+        r = vk.CreateShaderModule(d, &ci, nullptr, module);
+        out.raw(said(r));
+        out.list(module, 1);
+        return true;
+    }
+    case Call::CreateDescriptorSetLayout: {
+        const VkDescriptorSetLayoutCreateInfo* info = nullptr;
+        VkDescriptorSetLayout* layout = nullptr;
+        c.handle(d);
+        c.list(info, 1);
+        c.room(layout, 1);
+        if (c.failed || !info || !layout || !vk.CreateDescriptorSetLayout) return false;
+        r = vk.CreateDescriptorSetLayout(d, info, nullptr, layout);
+        if (r == VK_SUCCESS && affected_device(d)) g_maleoon_layouts.create_set(d, *layout, *info);
+        out.raw(said(r));
+        out.list(layout, 1);
+        return true;
+    }
+    case Call::CreatePipelineLayout: {
+        const VkPipelineLayoutCreateInfo* info = nullptr;
+        VkPipelineLayout* layout = nullptr;
+        c.handle(d);
+        c.list(info, 1);
+        c.room(layout, 1);
+        if (c.failed || !info || !layout || !vk.CreatePipelineLayout) return false;
+        r = vk.CreatePipelineLayout(d, info, nullptr, layout);
+        if (r == VK_SUCCESS && affected_device(d)) g_maleoon_layouts.create_layout(d, *layout, *info);
+        out.raw(said(r));
+        out.list(layout, 1);
+        return true;
+    }
+    case Call::DestroyDescriptorSetLayout: {
+        VkDescriptorSetLayout layout{};
+        c.handle(d);
+        c.raw(layout);
+        if (c.failed || !vk.DestroyDescriptorSetLayout) return false;
+        if (affected_device(d)) g_maleoon_layouts.drop_set(layout);
+        vk.DestroyDescriptorSetLayout(d, layout, nullptr);
+        return true;
+    }
+    case Call::DestroyPipelineLayout: {
+        VkPipelineLayout layout{};
+        c.handle(d);
+        c.raw(layout);
+        if (c.failed || !vk.DestroyPipelineLayout) return false;
+        if (affected_device(d)) g_maleoon_layouts.drop_layout(layout);
+        vk.DestroyPipelineLayout(d, layout, nullptr);
+        return true;
+    }
+#endif
     case Call::GetDeviceQueue2: {
         const VkDeviceQueueInfo2* info = nullptr;
         c.handle(d);
