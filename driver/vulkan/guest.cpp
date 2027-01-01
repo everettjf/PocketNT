@@ -526,7 +526,7 @@ VkResult wait(uint64_t timeout, F&& once) {
         if (r != VK_TIMEOUT || !left) return r;
     }
 }
-VkResult VKAPI_CALL pnt_vkWaitForFences(VkDevice d, uint32_t count, const VkFence* fences, VkBool32 all, uint64_t timeout) {
+VkResult wait_fences(VkDevice d, uint32_t count, const VkFence* fences, VkBool32 all, uint64_t timeout, VkBool32 sync_all) {
     return wait(timeout, [&](uint64_t t) {
         Request c(Call::WaitForFences);
         c.handle(d);
@@ -534,11 +534,15 @@ VkResult VKAPI_CALL pnt_vkWaitForFences(VkDevice d, uint32_t count, const VkFenc
         c.list(fences, count);
         c.raw(all);
         c.raw(t);
+        if (!sync_all) c.raw(sync_all);
         VkResult r{};
         if (!c.go()) return VK_ERROR_DEVICE_LOST;
         c.back.raw(r);
         return r;
     });
+}
+VkResult VKAPI_CALL pnt_vkWaitForFences(VkDevice d, uint32_t count, const VkFence* fences, VkBool32 all, uint64_t timeout) {
+    return wait_fences(d, count, fences, all, timeout, VK_TRUE);
 }
 VkResult VKAPI_CALL pnt_vkWaitSemaphores(VkDevice d, const VkSemaphoreWaitInfo* info, uint64_t timeout) {
     return wait(timeout, [&](uint64_t t) {
@@ -780,7 +784,8 @@ void show(Swapchain& s) {
         Frame& f = s.frames[i];
         const bool skip = s.mode == VK_PRESENT_MODE_MAILBOX_KHR && !s.waiting.empty();
         lk.unlock();
-        const VkResult r = pnt_vkWaitForFences(s.device, 1, &f.copied, 1, 5000000000ull);
+        // This private fence covers the copy into f.memory, which is invalidated below before use.
+        const VkResult r = wait_fences(s.device, 1, &f.copied, VK_TRUE, 5000000000ull, VK_FALSE);
         if (r == VK_SUCCESS && !skip) {
             if (f.flush) {
                 const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, f.memory, 0, VK_WHOLE_SIZE};

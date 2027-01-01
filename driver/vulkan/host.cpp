@@ -126,17 +126,29 @@ int make_shared(uint64_t size) {
 }
 
 constexpr size_t kPiece = 4096;
+
+void sync_copy(Memory& m, size_t offset, size_t size, bool in) {
+    if (m.last.empty()) return;
+    const auto* source = in ? m.host : m.shared;
+    auto* destination = in ? m.shared : m.host;
+    const size_t end = offset + size;
+    while (offset < end) {
+        const size_t n = std::min(kPiece, end - offset);
+        auto* baseline = m.last.data() + offset;
+        if (memcmp(source + offset, baseline, n)) {
+            memcpy(baseline, source + offset, n);
+            memcpy(destination + offset, baseline, n);
+        }
+        offset += n;
+    }
+}
+
 void to_gpu() {
     if (!__atomic_load_n(&g_copies, __ATOMIC_ACQUIRE)) return;
     std::lock_guard g(g_memory_lock);
     for (auto& [h, m] : g_memory) {
         if (m.last.empty()) continue;
-        for (size_t at = 0; at < m.size; at += kPiece) {
-            const size_t n = std::min<size_t>(kPiece, m.size - at);
-            if (!memcmp(m.shared + at, m.last.data() + at, n)) continue;
-            memcpy(m.last.data() + at, m.shared + at, n);
-            memcpy(m.host + at, m.last.data() + at, n);
-        }
+        sync_copy(m, 0, m.size, false);
         if (!m.coherent) {
             const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, h, 0, VK_WHOLE_SIZE};
             vk.FlushMappedMemoryRanges(m.device, 1, &all);
@@ -152,12 +164,7 @@ void from_gpu() {
             const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, h, 0, VK_WHOLE_SIZE};
             vk.InvalidateMappedMemoryRanges(m.device, 1, &all);
         }
-        for (size_t at = 0; at < m.size; at += kPiece) {
-            const size_t n = std::min<size_t>(kPiece, m.size - at);
-            if (!memcmp(m.host + at, m.last.data() + at, n)) continue;
-            memcpy(m.last.data() + at, m.host + at, n);
-            memcpy(m.shared + at, m.last.data() + at, n);
-        }
+        sync_copy(m, 0, m.size, true);
     }
 }
 
@@ -690,14 +697,18 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
         c.list(all, n);
         if (c.failed || !all) return false;
         const bool in = call == Call::InvalidateMappedMemoryRanges;
-        in ? from_gpu() : to_gpu();
+        std::lock_guard g(g_memory_lock);
         for (uint32_t i = 0; i < n; ++i) {
-            {
-                std::lock_guard g(g_memory_lock);
-                auto m = g_memory.find(all[i].memory);
-                if (m == g_memory.end() || m->second.coherent || !m->second.host || !m->second.last.empty()) continue;
-            }
-            in ? vk.InvalidateMappedMemoryRanges(d, 1, &all[i]) : vk.FlushMappedMemoryRanges(d, 1, &all[i]);
+            const auto& range = all[i];
+            auto found = g_memory.find(range.memory);
+            if (found == g_memory.end()) continue;
+            auto& m = found->second;
+            if (!m.host || range.offset >= m.size) continue;
+            const auto bytes = range.size == VK_WHOLE_SIZE ? m.size - range.offset : range.size;
+            if (bytes > m.size - range.offset) continue;
+            if (in && !m.coherent) vk.InvalidateMappedMemoryRanges(d, 1, &range);
+            sync_copy(m, range.offset, bytes, in);
+            if (!in && !m.coherent) vk.FlushMappedMemoryRanges(d, 1, &range);
         }
         return true;
     }
@@ -747,14 +758,16 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
         const VkFence* all = nullptr;
         VkBool32 every = 0;
         uint64_t time = 0;
+        VkBool32 sync_all = VK_TRUE;
         c.handle(d);
         c.raw(n);
         c.list(all, n);
         c.raw(every);
         c.raw(time);
+        if (c.at != c.end) c.raw(sync_all);
         if (c.failed) return false;
         r = vk.WaitForFences(d, n, all, every, time);
-        if (r == VK_SUCCESS) from_gpu();
+        if (r == VK_SUCCESS && sync_all) from_gpu();
         out.raw(r);
         return true;
     }
