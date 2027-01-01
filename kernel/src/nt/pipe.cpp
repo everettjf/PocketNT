@@ -17,7 +17,6 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -82,10 +81,8 @@ std::u16string folded(const std::u16string& name) {
 }
 
 std::string address_base(const std::u16string& name) {
-    static const u64 session = [] {
-        struct stat sb;
-        return fstat(win32k::kSessionFd, &sb) == 0 ? static_cast<u64>(sb.st_ino) : static_cast<u64>(getpid());
-    }();
+    // HarmonyOS can deny fstat on the shared memory descriptor. Use the identity shared by both endpoints.
+    const u64 session = win32k::session_id();
     u64 h = 0xCBF29CE484222325;
     for (char16_t ch : folded(name)) h = (h ^ ch) * 0x100000001B3;
     char buf[80];
