@@ -454,7 +454,7 @@ void init_device() {
     if (g_uncompressed && want("VK_EXT_image_compression_control")) chain(compression);
     vkGetPhysicalDeviceFeatures2(g_physical, &f);
     bool draws_streamed = false;
-    if (has_xfb) {
+    if (has_xfb && xfb.transformFeedback) {
         VkPhysicalDeviceTransformFeedbackPropertiesEXT xp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT};
         VkPhysicalDeviceProperties2 pp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &xp};
         vkGetPhysicalDeviceProperties2(g_physical, &pp);
@@ -3199,11 +3199,14 @@ void start_queries() {
         auto& s = g_counting[q.pool()];
         if (!s) {
             if (!g_counts[q.pool()]) continue;
+            // Maleoon can lose the previous capture if the next query
+            // begins before the capture's writes have been published.
+            if (q.pool() == StreamPool && g_props.vendorID == 0x19E5) before_use();
             s = std::make_shared<QuerySlot>(q.pool());
             later([s] {});  // the commands name it, whoever still asks for the result
             vkCmdBeginQuery(g_cmd, s->in, s->at, s->pool == OcclusionPool ? VK_QUERY_CONTROL_PRECISE_BIT : 0);
         }
-        q.slots.push_back(s);
+        if (q.slots.empty() || q.slots.back() != s) q.slots.push_back(s);
     }
 }
 
@@ -3296,6 +3299,12 @@ bool before_draw() {
     }
     return true;
 }
+void close_query_slot(std::shared_ptr<QuerySlot>& s) {
+    if (!s) return;
+    vkCmdEndQuery(g_cmd, s->in, s->at);
+    s.reset();
+}
+
 void after_draw() {
     if (g_streaming) {
         VkBuffer c[4];
@@ -3304,6 +3313,12 @@ void after_draw() {
         for (; n < 4 && g_buffers.get(g_ctx->streams.buffer[n]); ++n) c[n] = g_arenas[g_ctx->streams.counter[n].arena].buffer, co[n] = g_ctx->streams.counter[n].offset;
         p_end_xfb(g_cmd, 0, n, c, co);
         end_rendering();  // the next draw may go on where this one stopped
+        // Maleoon reports only the last capture in an open stream query.
+        // Keep one slot for each capture and sum the slots in finish_query.
+        if (g_counting[StreamPool] && g_props.vendorID == 0x19E5) {
+            close_query_slot(g_counting[StreamPool]);
+            g_restart = true;
+        }
         g_dirty = true;
     }
 }
@@ -3637,8 +3652,7 @@ bool before_dispatch() {
 
 void split_queries() {
     g_restart = true;
-    for (auto& s : g_counting)
-        if (s) vkCmdEndQuery(g_cmd, s->in, s->at), s = nullptr;
+    for (auto& s : g_counting) close_query_slot(s);
 }
 
 
