@@ -393,6 +393,9 @@ Known limits:
   all of them on Mali, where BC1 is kept as ASTC.
 - Where a driver does not count what is streamed out (Mali-G76), `DrawAuto` draws nothing.
 
+**Without Vulkan.** `driver/gpu_gl` is an experimental `pntgpu` on OpenGL 3.3 for older computers. It draws little so far: one 8-bit
+2D target, vertex and pixel shaders, 2D textures, blending, depth and stencil. It is built only with `-DPOCKETNT_GL_BACKEND=ON`.
+
 ## The Android app
 
 `app/` is a small Java app built without Gradle (`scripts/build_apk.sh`). The kernel ships
