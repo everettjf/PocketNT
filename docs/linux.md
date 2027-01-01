@@ -52,6 +52,35 @@ downloads and installs Windows with Microsoft Edge.
 
 If something goes wrong, attach `~/.local/state/pocketnt/kernel.log` to your [report](https://github.com/everettjf/PocketNT/issues/new/choose).
 
+### On a server, without a screen
+
+`pocketnt-desktop` needs X11 or Wayland. On a computer that has neither, such as a virtual machine in a data centre, there are two ways to the desktop:
+
+- **A virtual X server that is a VNC server**, such as TigerVNC's `Xvnc`, and `pocketnt-desktop` in it. Nothing of PocketNT is different:
+
+  ```bash
+  Xvnc :1 -geometry 1280x800 -depth 24 -localhost -SecurityTypes None &
+  DISPLAY=:1 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy POCKETNT_GPU=0 ./pocketnt-desktop
+  ```
+
+  The window is smaller than that screen. A window manager that maximizes it, such as `openbox`, has it fill the screen.
+
+- **[`linux/headless/vnc_host.py`](https://github.com/everettjf/PocketNT/blob/main/linux/headless/vnc_host.py)**, which is not in the archive: a script
+  that takes the place of `pocketnt-desktop` and is the VNC server itself, so that no X server and no window stand in between. It needs Python 3.9 and
+  NumPy, and `pocketnt` beside it. Windows has to be installed already (`./setup.sh`).
+
+  ```bash
+  POCKETNT_GPU=0 python3 vnc_host.py serve &      # listens on 127.0.0.1:5900
+  python3 vnc_host.py run notepad.exe             # starts a program in that Windows; "end" shuts it down
+  ```
+
+  On a virtual machine with four ARM64 cores and no GPU, dragging a window at 1280x800 took about 60 % of one core this way and 155 % with `Xvnc`, and
+  the desktop alone 120 MB instead of 165 MB. While no viewer is connected, Windows draws nothing. There is no sound, and the keys are those of a US
+  keyboard. The top of the script lists its settings.
+
+Either way the port is only as safe as you make it: VNC's password is weak and nothing is encrypted. Leave it on `127.0.0.1` and reach it through SSH
+(`ssh -L 5900:127.0.0.1:5900 server`) or a proxy of yours.
+
 ## The command
 
 ```bash
