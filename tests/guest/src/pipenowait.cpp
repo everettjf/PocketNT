@@ -1,6 +1,7 @@
 // A pipe with PIPE_NOWAIT: no call at that end waits, as installers rely on that start their own helper through one.
 #include <windows.h>
 #include <stdio.h>
+#include <cstring>
 #include <initializer_list>
 
 static const char* name_of(DWORD e) {
@@ -14,6 +15,18 @@ static const char* name_of(DWORD e) {
 }
 
 static DWORD connect(HANDLE h) { return ConnectNamedPipe(h, nullptr) ? 0 : GetLastError(); }
+
+static bool reads_records(HANDLE server, HANDLE client) {
+    DWORD n = 0, left = 0;
+    if (!WriteFile(client, "hello", 5, &n, nullptr) || n != 5 ||
+        !WriteFile(client, "bye", 3, &n, nullptr) || n != 3) return false;
+    if (!PeekNamedPipe(server, nullptr, 0, nullptr, nullptr, &left) || left != 5) return false;
+    char b[16];
+    if (ReadFile(server, b, 2, &n, nullptr) || GetLastError() != ERROR_MORE_DATA || n != 2 ||
+        std::memcmp(b, "he", 2)) return false;
+    if (!ReadFile(server, b, sizeof b, &n, nullptr) || n != 3 || std::memcmp(b, "llo", 3)) return false;
+    return ReadFile(server, b, sizeof b, &n, nullptr) && n == 3 && !std::memcmp(b, "bye", 3);
+}
 
 int main() {
     wchar_t name[64];
@@ -34,6 +47,7 @@ int main() {
         WriteFile(c, "hello", 5, &n, nullptr);
         ok = ReadFile(h, b, sizeof b, &n, nullptr);
         printf(", after a write: %s, %lu, %s\n", name_of(ok ? 0 : GetLastError()), n, b);
+        if (type && !reads_records(h, c)) return printf("  lost a message boundary\n"), 1;
         static char much[1024];
         int full = 0;
         for (int i = 0; i < 100000 && !full; ++i) {
