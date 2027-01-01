@@ -10,9 +10,65 @@
 #include "../syscall.hpp"
 #include "../vm.hpp"
 #include "gpu.hpp"
+#include "dcomp.hpp"
+#include "pointer_transform.hpp"
 #include "window.hpp"
 
 namespace pn::win32k {
+
+// XamlHost opts its dispatcher into WM_POINTER. A mouse has one pointer,
+// one current sample and no touch/pen history. Keep its screen coordinates
+// with the delivered message even if the mouse has moved since then.
+static thread_local bool pointer_enabled;
+static thread_local Msg pointer_message;
+static void forget_pointer_sample() {
+    pointer_message = {};
+    forget_pointer_transform();
+}
+NTSYS(NtUserGetPointerDeviceRects) {
+    auto& vm = AddressSpace::get();
+    if (c.arg(0) != ~0ull || !vm.writable(c.arg(1), sizeof(Rect)) || !vm.writable(c.arg(2), sizeof(Rect))) return 0;
+    *gp<Rect>(c.arg(1)) = *gp<Rect>(c.arg(2)) = {0,0,screen_w(),screen_h()};
+    return 1;
+}
+NTSYS(NtUserGetPointerInfoList) {
+    auto& vm = AddressSpace::get();
+    auto fail = [&](u32 error) -> u64 { set_last_error(c, error); return 0; };
+    Window* consumer = window(pointer_message.hwnd);
+    if (!consumer || consumer->hwnd != pointer_message.hwnd || consumer->dead || consumer->destroying ||
+        consumer->pid != current_pid() || consumer->tid != w32(c).tid ||
+        c.arg32(0) != 1 || c.arg32(1) != 1 || c.arg32(4) != 96) return fail(87);
+    if (!vm.readable(c.arg(5), sizeof(u32)) || !vm.readable(c.arg(6), sizeof(u32)) ||
+        !vm.writable(c.arg(5), sizeof(u32)) || !vm.writable(c.arg(6), sizeof(u32))) return fail(998);
+    // The native win32u entry takes the 96-byte layout. A differently sized
+    // caller was rejected above; never infer its pointer width from the process.
+    auto& m = pointer_message;
+    bool down = m.message == 0x201 || m.message == 0x203, up = m.message == 0x202;
+    struct Info {
+        u32 type,id,frame,flags;
+        u64 device,hwnd;
+        i32 x,y,hx,hy,rx,ry,rhx,rhy;
+        u32 time,count,data,keys;
+        u64 counter;
+        u32 change,pad;
+    };
+    static_assert(sizeof(Info) == 96);
+    bool space = *gp<u32>(c.arg(5)) && *gp<u32>(c.arg(6));
+    if (c.arg(7) && !space) return fail(122);
+    if (c.arg(7) && !vm.writable(c.arg(7), sizeof(Info))) return fail(998);
+    *gp<u32>(c.arg(5)) = *gp<u32>(c.arg(6)) = 1;
+    if (!c.arg(7)) return 1;
+    const bool pressed = down || (!up && (m.wParam & 1));
+    const Info sample{4,1,m.time,0x2002u | (pressed ? 0x14u : 0) | (down ? 0x10000u : up ? 0x40000u : 0x20000u),
+        ~0ull,m.hwnd,m.x,m.y,0,0,m.x,m.y,0,0,m.time,1,0,u32(m.wParam),m.pointer_counter,down?1u:up?2u:0u,0};
+    std::memcpy(gp<void>(c.arg(7)), &sample, sizeof(sample));
+    return 1;
+}
+NTSYS(NtUserEnableMouseInPointerForThread) {
+    pointer_enabled = c.arg32(0) != 0;
+    if (!pointer_enabled) forget_pointer_sample();
+    return 1;
+}
 
 namespace {
 
@@ -76,9 +132,10 @@ u32 self(Call& c) { return static_cast<u32>(c.th->tid); }
 // What is in the queue now, as QS_* bits.
 u32 queue_bits(Queue& q) {
     u32 b = 0;
-    if (!q.posted.empty() || !q.idle.empty() || q.quit) b |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
+    if (!q.posted.empty() || q.quit) b |= QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
     if (!q.input.empty()) b |= QS_INPUT | QS_RAWINPUT;
-    if (!q.sent.empty() || !q.ll_keys.empty() || !q.ll_mice.empty()) b |= QS_SENDMESSAGE;
+    // A scheduled dispatch notification wakes the thread without putting a posted message in its queue.
+    if (!q.sent.empty() || !q.ll_keys.empty() || !q.ll_mice.empty() || !q.idle.empty()) b |= QS_SENDMESSAGE;
     if (q.paint_pending) b |= QS_PAINT;
     u64 t = now_ms();
     for (auto& tm : q.timers)
@@ -731,7 +788,7 @@ void touch_does(Window* w, u64 hit, i32 x, i32 y) {
 
 // The window of a mouse event, and what part of it: asks the windows (WM_NCHITTEST), has a
 // click activate the window, sets the cursor. False when the event goes nowhere.
-bool resolve_mouse(Call& c, Queue& q, Msg& m) {
+bool resolve_mouse(Call& c, Queue& q, Msg& m, bool allow_composition) {
     m.raw = false;
     if (m.still && (m.x != input_state().x || m.y != input_state().y)) return false;  // the mouse has moved since, and that was told
     Window* w = q.capture ? window(q.capture) : window_from_point(m.x, m.y);
@@ -762,6 +819,18 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
         return false;
     }
     u64 hit = 1;
+    auto route_composition = [&] {
+        if (!allow_composition || m.still || m.message<0x200 || m.message>0x203) return;
+        CompositionInputHit route;
+        if (!composition_input_hit(w,m.x,m.y,route)) return;
+        Window* consumer=window(route.hwnd);
+        if (!consumer || consumer->hwnd!=route.hwnd || consumer->tid!=q.tid ||
+            (captured && consumer!=w)) return;
+        m.composition_luid=route.luid;
+        std::memcpy(m.composition_transform,route.transform.m,sizeof m.composition_transform);
+        w=consumer;
+    };
+    if (captured) route_composition();
     if (!captured) {
         for (int guard = 0; guard < 32; ++guard) {
             hit = send_message(c, w, 0x84 /*WM_NCHITTEST*/, 0, point);
@@ -792,6 +861,9 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
                     ours = w->glass;
                 }
             }
+        // The ordinary HWND hit/caption has priority. Only its client
+        // input can hit an associated composition visual's own consumer.
+        if (hit==1) route_composition();
         if (down) {
             u64 h = w->hwnd;
             for (Window *k = w, *p; k->child() && (p = k->parent()) && p != desktop(); k = p) {
@@ -802,7 +874,8 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
                 if (w->dead) return false;
             }
             Window* t = w->top();
-            if (q.active != t->hwnd || foreground_thread() != q.tid) {
+            if (q.active != t->hwnd || foreground_thread() != q.tid ||
+                (m.composition_luid && q.focus != w->hwnd)) {
                 u64 r = send_message(c, w, 0x21 /*WM_MOUSEACTIVATE*/, t->hwnd, hit | (u64(m.message) << 16));
                 if (!window(h)) return false;
                 if (r == 0 || r == 1 || r == 2) activate(&c, t, true);
@@ -842,16 +915,35 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
     return true;
 }
 
-bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m) {
+// The queue and hooks keep raw mouse IDs. Filter the app-facing message by
+// its delivered ID without mutating a queued event (in particular on a peek).
+static u32 delivery_id(u32 msg, bool promote) {
+    if (!promote || msg < 0x200 || msg > 0x203) return msg;
+    return msg == 0x200 ? 0x245 : msg == 0x202 ? 0x247 : 0x246;
+}
+
+bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client) {
+    const bool promote_thread = to_client && pointer_enabled;
     for (size_t i = 0; i < q.input.size();) {
         if (q.input[i].raw) {
-            if (!in_range(lo, hi, 0x200, 0x20E) && !in_range(lo, hi, 0xA0, 0xAD)) {
-                ++i;
-                continue;
+            if (!in_range(lo, hi, 0x200, 0x20E) && !in_range(lo, hi, 0xA0, 0xAD) &&
+                !(promote_thread && in_range(lo, hi, 0x245, 0x247))) {
+                // A window-level composition policy can also produce a pointer
+                // message for a pointer-only filter. Do not resolve unrelated
+                // raw HWND mouse input merely because a filter asks for pointers.
+                CompositionInputHit route;
+                const Msg& raw=q.input[i];
+                Window* at=q.capture?window(q.capture):window_from_point(raw.x,raw.y);
+                if (!to_client || !in_range(lo,hi,0x245,0x247) || raw.still ||
+                    raw.message<0x200 || raw.message>0x203 || !at || at->tid!=q.tid ||
+                    !composition_input_hit(at,raw.x,raw.y,route)) {
+                    ++i;
+                    continue;
+                }
             }
             Msg r = q.input[i];
             q.input.erase(q.input.begin() + static_cast<ptrdiff_t>(i));
-            if (!resolve_mouse(c, q, r)) {
+            if (!resolve_mouse(c, q, r, to_client)) {
                 i = 0;
                 continue;
             }
@@ -859,7 +951,20 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
             i = std::min(i, q.input.size());
             q.input.insert(q.input.begin() + static_cast<ptrdiff_t>(i), r);
         }
-        if (!filter_ok(q.input[i], hwnd, lo, hi)) {
+        Msg delivered = q.input[i];
+        // An earlier non-removing peek may have resolved this event before
+        // a visual was detached, its target moved, or its window destroyed.
+        // Do not manufacture a frame for that now unavailable consumer.
+        if (delivered.composition_luid) {
+            CompositionInputHit current;
+            if (!composition_input_hit(window(delivered.hwnd),delivered.x,delivered.y,current) ||
+                current.hwnd!=delivered.hwnd || current.luid!=delivered.composition_luid) {
+                q.input.erase(q.input.begin()+static_cast<ptrdiff_t>(i));
+                continue;
+            }
+        }
+        delivered.message = delivery_id(delivered.message, promote_thread || (to_client && delivered.composition_luid));
+        if (!filter_ok(delivered, hwnd, lo, hi)) {
             ++i;
             continue;
         }
@@ -914,6 +1019,22 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
             // Nothing more to come: the thread's view of the keyboard is the current one.
             if (q.input.empty()) std::memcpy(q.keys, input_state().keys, sizeof q.keys);
         }
+        // Promote only on delivery to the application. Internal tracking loops
+        // (move/size, caption buttons, menus) need WM_LBUTTONUP to drop capture.
+        if (delivered.message != whole.message) {
+            m.pointer_delivery = true;
+            if (remove) {
+                pointer_message = m;
+                PointerInputTransform matrix{};
+                std::memcpy(matrix.m,m.composition_transform,sizeof matrix.m);
+                remember_pointer_transform(q.tid,m.hwnd,1,m.composition_luid?&matrix:nullptr);
+            }
+            bool down = m.message == 0x201 || m.message == 0x203;
+            unsigned flags = 0x2002 | ((m.wParam & 1) || down ? 0x14 : 0);
+            m.message = delivered.message;
+            m.wParam = (flags << 16) | 1;
+            m.lParam = (u32(m.y) << 16) | u16(m.x);
+        }
         return true;
     }
     return false;
@@ -921,7 +1042,7 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
 
 }  // namespace
 
-bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m) {
+bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client) {
     receive_sent(c, q);
     look_under_mouse();
     if (!q.events.empty()) deliver_events(c, q);
@@ -931,7 +1052,8 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
         auto among = [&](u32 a, u32 b) { return lo <= b && hi >= a; };
         u32 bits = ~0u;
         if (!among(0x100, 0x109)) bits &= ~1u;                         // QS_KEY
-        if (!among(0x200, 0x20E) && !among(0xA0, 0xAD)) bits &= ~6u;  // QS_MOUSE
+        if (!among(0x200, 0x20E) && !among(0xA0, 0xAD) &&
+            !(to_client && among(0x245, 0x247))) bits &= ~6u;  // QS_MOUSE
         if (!among(0x113, 0x118)) bits &= ~QS_TIMER;
         if (!among(0x0F, 0x0F)) bits &= ~QS_PAINT;
         looked_at(q, bits);
@@ -939,7 +1061,20 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
     for (auto it = q.posted.begin(); it != q.posted.end(); ++it) {
         if (!filter_ok(*it, hwnd, lo, hi)) continue;
         m = *it;
-        if (remove) q.posted.erase(it);
+        if (remove) {
+            q.posted.erase(it);
+            // A window's posted CoreMessaging notification is delivered before
+            // Get/PeekMessage returns it, with bit 31 set in the returned wParam.
+            // The receiver can recognize that marker upon DispatchMessage. A
+            // non-removing peek or a thread message does not dispatch it.
+            // Unlink first: the callback can pump again or destroy its window.
+            if (m.message == 0x60) {
+                if (Window* w = window(m.hwnd); w && w->tid == q.tid && !w->dead) {
+                    call_proc(c, w, m.message, m.wParam, m.lParam);
+                    m.wParam |= 0x80000000ull;
+                }
+            }
+        }
         return true;
     }
     if (q.quit) {
@@ -947,7 +1082,7 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
         if (remove) q.quit = false;
         return true;
     }
-    if (take_input(c, q, hwnd, lo, hi, remove, m)) return true;
+    if (take_input(c, q, hwnd, lo, hi, remove, m, to_client)) return true;
     receive_sent(c, q);
     if (q.paint_pending && in_range(lo, hi, WM_PAINT, WM_PAINT)) {
         if (Window* w = window_to_paint(c, q.tid)) {
@@ -1058,7 +1193,7 @@ static u64 get_message(Call& c, u64 msg, u64 hwnd, u32 lo, u32 hi) {
     }
     Msg m;
     u64 before;
-    while (before = now_ms(), !next_message(c, q, hwnd, lo, hi, true, m)) {
+    while (before = now_ms(), !next_message(c, q, hwnd, lo, hi, true, m, true)) {
         sync_cti(c, q);
         // With a filter, what it leaves in the queue must not keep us spinning.
         if (lo || hi || hwnd) q.wake = 0;
@@ -1066,6 +1201,7 @@ static u64 get_message(Call& c, u64 msg, u64 hwnd, u32 lo, u32 hi) {
         wait_for_message(q, 500, lo || hi || hwnd ? before : 0);
     }
     q.last = m;
+    if (!m.pointer_delivery) forget_pointer_sample();
     PN_TRACE("    message %x (%llx, %llx) for %llx", m.message, (unsigned long long)m.wParam, (unsigned long long)m.lParam,
              (unsigned long long)m.hwnd);
     write_msg(msg, m);
@@ -1077,11 +1213,14 @@ static u64 get_message(Call& c, u64 msg, u64 hwnd, u32 lo, u32 hi) {
 static u64 peek_message(Call& c, u64 msg, u64 hwnd, u32 lo, u32 hi, u32 flags) {
     Queue& q = queue_of(w32(c).tid);
     Msg m;
-    if (!next_message(c, q, hwnd, lo, hi, (flags & 1) != 0, m)) {
+    if (!next_message(c, q, hwnd, lo, hi, (flags & 1) != 0, m, true)) {
         sync_cti(c, q);
         return 0;
     }
-    if (flags & 1) q.last = m;
+    if (flags & 1) {
+        q.last = m;
+        if (!m.pointer_delivery) forget_pointer_sample();
+    }
     PN_TRACE("    message %x (%llx, %llx) for %llx", m.message, (unsigned long long)m.wParam, (unsigned long long)m.lParam,
              (unsigned long long)m.hwnd);
     write_msg(msg, m);
@@ -1270,7 +1409,7 @@ void tell_when_idle(u64 h) {
     if (!w) return;
     Queue& q = queue_of(w->tid);
     if (std::find(q.idle.begin(), q.idle.end(), w->hwnd) == q.idle.end()) q.idle.push_back(w->hwnd);
-    q.notify(QS_POSTMESSAGE);
+    q.notify(QS_SENDMESSAGE);
 }
 // NtUserScheduleDispatchNotification(window): CoreMessaging has work that can wait. 2: the window will be told.
 NTSYS(NtUserScheduleDispatchNotification) {

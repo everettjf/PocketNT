@@ -579,6 +579,7 @@ static void tell_of_mouse(Window* w) {
     Queue& q = queue_of(w->tid);
     if (!q.input.empty() && q.input.back().still) q.input.pop_back();  // one is enough, for a thread that takes none for a while
     Msg m = message_now(w->hwnd, 0x200, mouse_keys());
+    m.pointer_counter = performance_counter();  // the generated mouse move's actual queue receipt time
     m.raw = m.still = true;
     q.input.push_back(m);
     q.notify(0x2);
@@ -609,7 +610,10 @@ void look_under_mouse() {
 
 namespace {
 
-void pointer(i32 x, i32 y, u32 buttons, const i32* moved = nullptr) {
+void pointer(i32 x, i32 y, u32 buttons, const i32* moved = nullptr, u64 received = 0) {
+    // Use the same counter and frequency as NtQueryPerformanceCounter, not
+    // the wall clock or a timestamp sampled later by GetPointerInfo.
+    const u64 counter = received ? received : performance_counter();
     Input& in = input_state();
     const i32 dx = moved ? moved[0] : x - in.said_x, dy = moved ? moved[1] : y - in.said_y;
     in.said_x = x;
@@ -641,9 +645,15 @@ void pointer(i32 x, i32 y, u32 buttons, const i32* moved = nullptr) {
             m.x = in.x;
             m.y = in.y;
             m.wParam = mouse_keys();
+            // The coalesced sample contains the most recent position and
+            // button state, so keep that same event's timestamps.
+            m.time = static_cast<u32>(now_ms());
+            m.pointer_counter = counter;
             return;
         }
-        q.input.push_back(Msg{w->hwnd, msg, mouse_keys(), 0, static_cast<u32>(now_ms()), in.x, in.y, true});
+        Msg m{w->hwnd, msg, mouse_keys(), 0, static_cast<u32>(now_ms()), in.x, in.y, true};
+        m.pointer_counter = counter;
+        q.input.push_back(m);
         q.notify(msg == 0x200 ? 0x2 : 0x4);
     };
     static const struct { u32 bit, down; } kButtons[] = {{1, 0x201}, {2, 0x204}, {4, 0x207}};
@@ -713,8 +723,10 @@ void mouse_came(i32 x, i32 y, u32 buttons, const i32* moved, const Injected* by 
     Input& in = input_state();
     const u32 changed = buttons ^ in.told_buttons;
     in.told_buttons = buttons;
-    if (!ll_mouse_hook_owner()) return pointer(x, y, buttons, moved);
+    const u64 counter = performance_counter();
+    if (!ll_mouse_hook_owner()) return pointer(x, y, buttons, moved, counter);
     LlMouse m;
+    m.pointer_counter = counter;
     m.to_x = m.x = x, m.to_y = m.y = y;
     if (moved) m.relative = true, m.by[0] = moved[0], m.by[1] = moved[1];
     if (moved && in.warped && now_ms() - in.warped < 1000) m.x = in.x + moved[0], m.y = in.y + moved[1];
@@ -746,11 +758,12 @@ void input_came() { *gp<u32>(server_info() + srv::dwLastInput) = tick_count(); }
 void deliver_mouse(const LlMouse& m) {
     Input& in = input_state();
     static constexpr i32 kStays[2] = {};
-    if (m.msg == 0x200) return pointer(m.to_x, m.to_y, in.buttons, m.relative ? m.by : nullptr);
+    if (m.msg == 0x200) return pointer(m.to_x, m.to_y, in.buttons, m.relative ? m.by : nullptr, m.pointer_counter);
     if (m.msg >= 0x20A) return wheel(static_cast<i16>(m.data >> 16), m.msg == 0x20E);
     const u32 bit = m.msg < 0x204 ? 1 : m.msg < 0x207 ? 2 : 4;
     const bool down = m.msg == 0x201 || m.msg == 0x204 || m.msg == 0x207;
-    pointer(in.said_x, in.said_y, down ? in.buttons | bit : in.buttons & ~bit, m.relative ? kStays : nullptr);
+    pointer(in.said_x, in.said_y, down ? in.buttons | bit : in.buttons & ~bit,
+            m.relative ? kStays : nullptr, m.pointer_counter);
 }
 
 void deliver_legacy_key(const LlKey& k) {

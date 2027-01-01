@@ -1400,6 +1400,9 @@ static void load_hive(RegNode& n) {
     if (is_service_node(n))
         fix_service(n);
     add_devices(n);
+    if (getenv("POCKETNT_NAS_CONTROL") && n.parent && upcase(n.name) == u"NETWORKPROVIDER" &&
+        upcase(n.parent->name) == u"LANMANWORKSTATION")
+        set_sz(n, u"ProviderPath", u"C:\\Windows\\System32\\pntnas.dll", reg::REG_EXPAND_SZ);
     if (n.parent && upcase(n.name) == u"CONTROL" && upcase(n.parent->name).compare(0, 10, u"CONTROLSET") == 0) {
         set_dword(n, u"AutostartDelay", 1);  // seconds, for services with DelayedAutostart
         // With this much memory each service would get a process of its own. No phone has 64 GB.
@@ -1856,6 +1859,8 @@ static void load_lazy_keys(const std::u16string& path) {
     }
 }
 
+static bool xaml_framework_index(const std::u16string& path);
+
 NTSTATUS reg_open(const std::u16string& path, bool open_link, std::shared_ptr<RegNode>& out) {
     RegistryLock lk;
     load_roots(path);
@@ -1863,6 +1868,8 @@ NTSTATUS reg_open(const std::u16string& path, bool open_link, std::shared_ptr<Re
     auto parts = split(path);
     RegNode* n;
     NTSTATUS s = walk(parts, parts.size(), open_link, n);
+    if (!nt_success(s) && !g_replaying && getenv("POCKETNT_XAML") && xaml_framework_index(path))
+        s = walk(parts, parts.size(), open_link, n);
     if (!nt_success(s)) return s;
     out = shared_of(n);
     return out ? st::SUCCESS : 0xC0000034;
@@ -1996,6 +2003,42 @@ NTSTATUS reg_delete_value(RegNode& n, const std::u16string& name) {
 namespace {
 
 std::u16string g_user_sid;
+
+}  // namespace
+
+bool apps_use_dark_theme() {
+    RegistryLock lk;
+    std::shared_ptr<RegNode> key;
+    const auto path = u"\\REGISTRY\\USER\\" + g_user_sid + u"\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    if (!nt_success(reg_open(path, false, key)) || !key) return false;
+    auto v = reg_value(*key, u"AppsUseLightTheme");
+    return v && v->type == reg::REG_DWORD && v->data.size() == 4 && !v->data[0];
+}
+
+// Windows Setup normally provisions its inbox XAML framework for the desktop
+// user. The guest has no first-logon provisioning. Project only that framework
+// into a separate per-process index when StateRepository has no user entry.
+static bool xaml_framework_index(const std::u16string& path) {
+    static const std::u16string base = u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModel\\StateRepository\\Cache";
+    if (path.size() <= base.size() || !same_name(path,base+u"\\User\\Index\\UserSid\\"+g_user_sid)) return false;
+    auto parts = split(base);
+    RegNode* cache = nullptr;
+    if (!nt_success(walk(parts,parts.size(),false,cache))) return false;
+    auto* families = reg_child(*cache,u"PackageFamily\\Index\\PackageFamilyName\\Microsoft.UI.Xaml.CBS_8wekyb3d8bbwe");
+    auto* users = reg_child(*cache,u"User\\Index\\UserSid");
+    auto* packages = reg_child(*cache,u"PackageUser\\Index\\UserAndPackage");
+    if (!families || !users || !packages || families->kids.size()!=1) return false;
+    auto* ids = reg_child(*cache,u"Package\\Index\\PackageFamily\\"+reg_kid(*families,0)->name);
+    if (!ids || ids->kids.empty()) return false;
+    const std::u16string id = u"7ffffffe";
+    for (auto& pkg : reg_kids(*ids))
+        ensure(ensure(*packages,id+u"^"+pkg->name,true),id,true);
+    ensure(ensure(*users,g_user_sid,true),id,true);
+    PN_INFO("[registry] inbox XAML framework available to desktop");
+    return true;
+}
+
+namespace {
 constexpr const char16_t* kUserFolder = u"C:\\Users\\user";
 
 // Copies what is missing in a folder from another one. Nothing there is replaced.
@@ -2129,6 +2172,28 @@ static void copy_keys(RegNode& from, const std::u16string& to) {
     if (!nt_success(reg_create(to, 0, from.cls, n, created))) return;
     for (auto& v : from.values) reg_set_value(*n, v.name, v.type, v.data.data(), v.data.size());
     for (auto& k : reg_kids(from)) copy_keys(*k, to + u"\\" + k->name);
+}
+
+// AppX saves an independent copy of its activation store. Use the same
+// journal format as RegLoadAppKey, with a new identity for the snapshot.
+NTSTATUS reg_save_app_hive(RegNode& from, int fd) {
+    RegistryLock lk;
+    // The deployment service stages its new hive under .DEFAULT\{GUID}.
+    const bool staging = from.parent && !from.hive && from.name.size() == 38 &&
+        from.name.front() == u'{' && from.name.back() == u'}' &&
+        upcase(reg_path(*from.parent)) == u"\\REGISTRY\\USER\\.DEFAULT";
+    if (!staging && !is_app_hive(from)) return st::ACCESS_DENIED;
+    struct stat sb{};
+    if (fstat(fd, &sb) || !S_ISREG(sb.st_mode) || sb.st_size) return st::INVALID_PARAMETER;
+    auto bytes = empty_hive();
+    auto mark = bytes.data() + kMarkAt;
+    memcpy(mark, kMark, 8);
+    if (getrandom(mark + 8, 16, 0) != 16) return st::UNSUCCESSFUL;
+    char name[33];
+    for (int i = 0; i < 16; ++i) std::snprintf(name + 2*i, 3, "%02x", mark[8+i]);
+    copy_keys(from, std::u16string(kAppHives) + u"\\" + widen(name));
+    if (pwrite(fd, bytes.data(), bytes.size(), 0) != ssize_t(bytes.size())) return 0xC000007F;
+    return st::SUCCESS;
 }
 
 NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out) {

@@ -296,6 +296,10 @@ bool on_disc(const std::string& host) {
 }
 
 bool disc_read(File& f, void* to, size_t len, u64 at, ssize_t& got) {
+    if (on_nas(f.host_path)) {
+        got = nas_request(f.host_path, 'R', to, len, at);
+        return true;
+    }
     if (!on_disc(f.host_path)) return false;
     if (!f.state) f.state = where_of(f.fd);
     if (!f.state) return false;
@@ -304,6 +308,7 @@ bool disc_read(File& f, void* to, size_t len, u64 at, ssize_t& got) {
 }
 
 bool disc_fill(const std::string& host) {
+    if (on_nas(host)) return nas_request(host, 'F') == 0;
     if (!on_disc(host)) return true;
     if (getxattr(host.c_str(), kWhere, nullptr, 0) <= 0) return true;
     Lock lock;

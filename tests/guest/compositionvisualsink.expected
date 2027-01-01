@@ -1,0 +1,8 @@
+attach, repeat, replace: 1
+one visual across channels: 1
+typed handle and per-handle rights: 1
+retained visual and duplicate lifetime: 1
+channel destruction releases binding: 1
+batch stops at failing attachment: 1
+sink identity survives HWND close: 1
+[exit 0]

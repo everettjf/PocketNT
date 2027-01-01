@@ -7,6 +7,7 @@
 #include <string>
 
 #include "../file.hpp"
+#include "../nas.hpp"
 #include "../fs.hpp"
 
 namespace pn {
@@ -24,7 +25,7 @@ std::optional<Disc> disc_info();          // what is mounted
 NTSTATUS disc_mount(const std::string& image);
 NTSTATUS disc_mount_usb(const std::string& abstract_socket);
 NTSTATUS disc_eject();
-inline bool present(const Volume& v) { return v.listed && (!v.optical || disc_info()); }
+inline bool present(const Volume& v) { return v.listed && (!on_nas(v.host) || nas_letter()) && (!v.optical || disc_info()); }
 
 // Reads a file of the disc. False if f is an ordinary file, to be read as any other.
 bool disc_read(File& f, void* to, size_t len, u64 at, ssize_t& got);  // got -1 and errno, as pread

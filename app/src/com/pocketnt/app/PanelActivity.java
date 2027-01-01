@@ -1398,9 +1398,9 @@ abstract class PanelActivity extends Activity implements Link.Listener {
     }
 
     @Override
-    public void onCaret(Rect caret, Rect window) {
+    public void onCaret(Rect caret, Rect window, boolean credential) {
         main.post(() -> {
-            if (panel != null) panel.setCaret(caret, window);
+            if (panel != null) panel.setCaret(caret, window, credential);
         });
     }
 

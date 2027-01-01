@@ -8,6 +8,8 @@
 #include "draw.hpp"
 #include "window.hpp"
 
+#include "windowregion.hpp"
+
 namespace pn::win32k {
 
 Rects visible_region(Window* w, bool whole, bool clip_children, bool clip_siblings) {
@@ -18,15 +20,21 @@ Rects visible_region(Window* w, bool whole, bool clip_children, bool clip_siblin
     for (Window* p = w->parent(); p && p != desk; p = p->parent()) r = intersect(r, p->client());
     if (r.empty()) return v;
     v.push_back(r);
+    for (Window* p = w; p && p != desk && !v.empty(); p = p->parent()) if (p->has_shape) {
+        Rects parts;
+        for (const Rect& piece : v) in_window_region(p, piece, [&](const Rect& q) { parts.push_back(q); });
+        v.swap(parts);
+    }
+    auto exclude = [&](Window* k) { in_window_region(k, r, [&](const Rect& q) { subtract(v, q); }); };
     auto shown = [](Window* k) { return k->visible() && !k->destroying && !(k->exstyle() & WS_EX_TRANSPARENT) && !k->layer(); };
     if (clip_children)
         for (Window* k = w->first_child(); k; k = k->next())
-            if (shown(k)) subtract(v, k->rect());
+            if (shown(k)) exclude(k);
     // Siblings above it, and above the windows it is in. A top-level window has its own surface, and so has a layer.
     for (Window* k = w; !k->layer() && k->parent() && k->parent() != desk; k = k->parent()) {
         if (!(k->style() & WS_CLIPSIBLINGS) || (k == w && !clip_siblings)) continue;
         for (Window* o = k->prev(); o; o = o->prev())
-            if (shown(o)) subtract(v, o->rect());
+            if (shown(o)) exclude(o);
     }
     return v;
 }

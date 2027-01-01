@@ -293,6 +293,7 @@ public final class MainActivity extends PanelActivity {
         driverLine = barButton(R.string.bar_driver, R.drawable.ic_menu_chip, () -> VulkanDrivers.show(this));
         matchDriver();
         if (Programs32.missing(session.kernel)) barButton(Programs32.title(session.kernel), R.drawable.ic_menu_chip, () -> Programs32.show(this));
+        if (Nas.available(this)) barButton(R.string.bar_storage, R.drawable.ic_menu_storage, () -> Nas.show(this)).setText("NAS (SMB) · Y:");
         usbLine = barButton(R.string.bar_usb_optical, R.drawable.ic_menu_features, this::connectUsbOptical);
         addCaptureButton();
         if (Language.canChoose()) barButton(R.string.language_app, R.drawable.ic_menu_language, () -> Language.choose(this));

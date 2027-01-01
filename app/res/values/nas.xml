@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nas_failed">Connection failed. Check the share, credentials and SMB 3 encryption support.</string>
+    <string name="nas_connected">Connected. Open Y:\\ in File Explorer.</string>
+    <string name="nas_busy">A network drive operation is in progress…</string>
+    <string name="nas_path">\\\\server\\share</string>
+    <string name="nas_user">User name</string>
+    <string name="nas_password">Password</string>
+    <string name="nas_title">NAS · Y: (read-only)</string>
+    <string name="nas_close">Close files on the network drive first. Reconnect to refresh folders.</string>
+    <string name="nas_info">Requires SMB 3 encryption. Passwords are not saved.</string>
+    <string name="nas_disconnect">Disconnect</string>
+    <string name="nas_connect">Connect</string>
+    <string name="nas_required">Enter the full share path and user name.</string>
+    <string name="nas_invalid">A field contains invalid characters.</string>
+    <string name="nas_connecting">Connecting…</string>
+    <string name="nas_disconnected">Disconnected</string>
+    <string name="nas_error">Could not start the network drive helper.</string>
+</resources>

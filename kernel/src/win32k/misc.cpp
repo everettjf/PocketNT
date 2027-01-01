@@ -10,6 +10,7 @@
 #include "../nt/devices.hpp"
 #include "../log.hpp"
 #include "../syscall.hpp"
+#include "../vm.hpp"
 #include "draw.hpp"
 #include "refresh.hpp"
 #include "window.hpp"
@@ -1057,7 +1058,39 @@ NTSYS(NtUserCreateActivationObject) {
     if (c.arg(2)) *gp<u64>(c.arg(2)) = process | next++;
     return 1;
 }
-NTSYS(NtUserEnableMouseInPointerForWindow) { return 1; }
+NTSYS(NtUserEnableMouseInPointerForWindow) {
+    auto fail = [&](u32 error) -> u64 { set_last_error(c, error); return 0; };
+    Window* w = window(c.arg(0));
+    if (!w || w->hwnd != c.arg(0) || w->dead || w->destroying) return fail(1400);
+    if (w->pid != current_pid()) return fail(5);
+    if (c.arg32(1) > 1) return fail(87);
+    auto policy = c.arg32(1) ? Window::PointerEnabled : Window::PointerDisabled;
+    if (w->pointer_policy != Window::PointerUnset && w->pointer_policy != policy) return fail(5);
+    w->pointer_policy = policy;
+    return 1;
+}
+
+// Anchor and size are already in the guest's screen coordinates, including its DPI.
+NTSYS(NtUserCalculatePopupWindowPosition) {
+    if (c.arg(3)) return 0;  // Placement around an exclusion rectangle is not implemented.
+    auto& as = AddressSpace::get();
+    if (!as.readable(c.arg(0), sizeof(Point)) || !as.readable(c.arg(1), sizeof(Point)) ||
+        !as.writable(c.arg(4), sizeof(Rect))) return 0;
+    const Point anchor = *gp<Point>(c.arg(0)), size = *gp<Point>(c.arg(1));
+    if (size.x < 0 || size.y < 0) return 0;
+    const u32 flags = c.arg32(2);
+    const Rect work = work_area();
+    const bool in_work = anchor.x >= work.left && anchor.x < work.right && anchor.y >= work.top && anchor.y < work.bottom;
+    const Rect area = (flags & 0x10000) || in_work ? work : Rect{0, 0, screen_w(), screen_h()};  // TPM_WORKAREA
+    auto position = [](i64 p, i64 length, i64 lo, i64 hi, bool center, bool far) {
+        return std::clamp(p - (center ? length / 2 : far ? length : 0), lo, std::max(lo, hi - length));
+    };
+    const i64 x = position(anchor.x, size.x, area.left, area.right, flags & 4, flags & 8);
+    const i64 y = position(anchor.y, size.y, area.top, area.bottom, flags & 16, flags & 32);
+    *gp<Rect>(c.arg(4)) = {i32(x), i32(y), i32(x + size.x), i32(y + size.y)};
+    return 1;
+}
+
 NTSYS(NtUserDisableThreadIme) { return 1; }
 NTSYS(NtUserGetWindowDisplayAffinity) {
     if (!window(c.arg(0)) || !c.arg(1)) return 0;

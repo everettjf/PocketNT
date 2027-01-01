@@ -295,7 +295,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     const bool drive = exists && !path.empty() && (rp.disk || path.back() == u':' || path.back() == u'}') &&
                        volume_of(rp.host) && volume_of(rp.host)->host == rp.host;  // \\.\C:, a drive as a whole
     // Write or append data, write attributes, delete, generic write, everything; or to make or empty a file.
-    if (on_disc(rp.host) && !drive && ((access & 0x50010106) || (exists ? disposition != FILE_OPEN && disposition != FILE_OPEN_IF && disposition != FILE_CREATE
+    if ((on_disc(rp.host) || on_nas(rp.host)) && !drive && ((access & 0x50010106) || (exists ? disposition != FILE_OPEN && disposition != FILE_OPEN_IF && disposition != FILE_CREATE
                                                                : disposition != FILE_OPEN && disposition != FILE_OVERWRITE)))
         return 0xC00000A2;  // STATUS_MEDIA_WRITE_PROTECTED
     if (exists) {
@@ -828,6 +828,8 @@ NTSYS(NtSetInformationFile) {
     if (!f) return s;
     u64 buf = c.arg(2);
     u32 cls = c.arg32(4);
+    if (on_nas(f->host_path) && (cls == 4 || cls == 10 || cls == 11 || cls == 13 || cls == 19 ||
+        cls == 20 || cls == 64 || cls == 65 || cls == 72)) return st::ACCESS_DENIED;
     switch (cls) {
         case 4: {  // FileBasicInformation: 0 leaves a time or the attributes alone
             if (f->host_path.empty() || f->link) break;
@@ -925,6 +927,7 @@ NTSYS(NtSetInformationFile) {
             ResolvedPath rp;
             s = resolve_nt_path(name, rp);
             if (!nt_success(s)) return s;
+            if (on_nas(rp.host)) return st::ACCESS_DENIED;
             // The file itself is not in the way of its own name in another case. The new name is spelled as it is asked for.
             while (name.ends_with(u'\\')) name.pop_back();
             const std::u16string asked = name.substr(name.find_last_of(u"\\/") + 1);
@@ -1027,6 +1030,10 @@ NTSYS(NtQueryVolumeInformationFile) {
             const Volume* v = volume_of(f->host_path);
             const auto disc = v && v->optical ? disc_info() : std::nullopt;
             std::u16string label = disc ? disc->label : v ? v->label : u"";
+            if (on_nas(f->host_path)) {
+                auto name = widen(nas_mapping());
+                if (!name.empty()) label = name.substr(name.rfind(u'\\')+1);
+            }
             n = 0x12 + static_cast<u32>(label.size() * 2);
             if (len < 0x12) return st::INFO_LENGTH_MISMATCH;
             std::memset(gp<void>(buf), 0, std::min(len, n));
@@ -1043,11 +1050,17 @@ NTSYS(NtQueryVolumeInformationFile) {
         case 3:    // FileFsSizeInformation
         case 7: {  // FileFsFullSizeInformation
             struct statvfs v {};
-            fstatvfs(f->fd, &v);
+            if (!on_nas(f->host_path)) fstatvfs(f->fd, &v);
             u64 unit = 4096;
             u64 total = static_cast<u64>(v.f_blocks) * v.f_frsize / unit;
             u64 avail = static_cast<u64>(v.f_bavail) * v.f_frsize / unit;
             const auto disc = on_disc(f->host_path) ? disc_info() : std::nullopt;
+            if (on_nas(f->host_path)) {
+                u64 sizes[2]{};
+                if (nas_request(nas_root(), 'S', sizes, sizeof sizes) != sizeof sizes) return st::UNSUCCESSFUL;
+                total = sizes[0] / unit;
+                avail = sizes[1] / unit;
+            }
             if (disc) total = disc->bytes / 2048, avail = 0;  // units of one sector
             if (cls == 3) {
                 n = 0x18;
@@ -1075,6 +1088,10 @@ NTSYS(NtQueryVolumeInformationFile) {
             const Volume* v = volume_of(f->host_path);
             // FILE_DEVICE_IS_MOUNTED, FILE_REMOVABLE_MEDIA
             *gp<u32>(buf + 4) = f->dev != Device::Disk ? 0 : v && v->removable ? 0x21 : 0x20;
+            if (on_nas(f->host_path)) {
+                *gp<u32>(buf) = 0x14;  // FILE_DEVICE_NETWORK_FILE_SYSTEM
+                *gp<u32>(buf + 4) = 0x32;  // mounted, remote, read-only
+            }
             if (f->dev == Device::Disk && v && v->optical) *gp<u32>(buf) = 2, *gp<u32>(buf + 4) = 0x23;  // FILE_DEVICE_CD_ROM, read-only
             break;
         }
@@ -1084,7 +1101,7 @@ NTSYS(NtQueryVolumeInformationFile) {
             n = 12 + static_cast<u32>(fs.size() * 2);
             if (len < 12) return st::INFO_LENGTH_MISMATCH;
             *gp<u32>(buf) = 0x0000000F | 0x00040000;  // case preserving/sensitive search, unicode, ACLs; named streams
-            if (disc) *gp<u32>(buf) = 0x00080006;  // preserves case, Unicode, read-only
+            if (disc || on_nas(f->host_path)) *gp<u32>(buf) = 0x00080006;  // preserves case, Unicode, read-only
             *gp<int32_t>(buf + 4) = 255;
             *gp<u32>(buf + 8) = static_cast<u32>(fs.size() * 2);
             std::memcpy(gp<void>(buf + 12), fs.data(), std::min<u32>(fs.size() * 2, len - 12));
@@ -1198,6 +1215,7 @@ static NTSTATUS query_directory(Call& c, u64 h, u64 iosb, u64 buf, u32 len, u32 
     std::lock_guard lk(f->mu);
     bool first = !f->listed;
     if (!f->listed || restart) {
+        if (on_nas(f->host_path) && nas_request(f->host_path, 'L') < 0) return st::UNSUCCESSFUL;
         f->entries.clear();
         f->mask = mask_ptr ? read_ustr(mask_ptr) : u"";
         if (!f->pipe_dir && !f->mask.empty() && f->mask != u"." && f->mask != u".." && f->mask.find_first_of(u"*?<>\"") == f->mask.npos &&
@@ -1289,6 +1307,7 @@ NTSYS(NtDeleteFile) {
     s = resolve_nt_path(path, rp);
     if (!nt_success(s)) return s;
     if (!rp.exists && !rp.link) return st::OBJECT_NAME_NOT_FOUND;
+    if (on_nas(rp.host)) return st::ACCESS_DENIED;
     journal(rp.host, kDeleted);
     if (unlink(rp.host.c_str()) != 0 && rmdir(rp.host.c_str()) != 0) return errno_status(errno);
     return st::SUCCESS;
@@ -1386,6 +1405,12 @@ NTSYS(NtDeviceIoControlFile) {
         return s;
     }
     if (f->dev == Device::Android) {
+        if (c.arg32(5) >= 0x222004 && c.arg32(5) <= 0x22200c) {
+            u64 info = 0;
+            s = nas_ioctl(c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9), info);
+            complete_io(c, c.arg(1), c.arg(4), s, info);
+            return s;
+        }
         s = android_ioctl(c.arg32(5), c.arg(6), c.arg32(7));
         complete_io(c, c.arg(1), c.arg(4), s, 0);
         return s;
@@ -1498,7 +1523,7 @@ static NTSTATUS set_link(Call& c, File& f) {
     const u32 text = link.tag == kJunction ? 16 : 20, at = text + *gp<u16>(in + 8), bytes = *gp<u16>(in + 10);
     if (len < text || at + bytes > len || !bytes) return 0xC0000278;
     if (link.tag == kJunction && !f.directory) return st::NOT_A_DIRECTORY;
-    if (on_disc(f.host_path)) return 0xC00000A2;  // STATUS_MEDIA_WRITE_PROTECTED
+    if (on_disc(f.host_path) || on_nas(f.host_path)) return 0xC00000A2;  // STATUS_MEDIA_WRITE_PROTECTED
     std::error_code ec;
     if (f.directory && !f.link && !std::filesystem::is_empty(f.host_path, ec) && !ec) return st::DIRECTORY_NOT_EMPTY;
     link.relative = link.tag == kSymbolicLink && (*gp<u32>(in + 16) & 1);

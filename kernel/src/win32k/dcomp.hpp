@@ -8,9 +8,18 @@
 #include "../nt.hpp"
 #include "../object.hpp"
 #include "gdi.hpp"
+#include "pointer_transform.hpp"
 #include "refresh.hpp"
 
 namespace pn::win32k {
+
+struct Window;
+struct CompositionInputHit {
+    u64 hwnd = 0, luid = 0;
+    PointerInputTransform transform{};
+};
+// Only route to a live, explicitly opted-in consumer of a drawn visual.
+bool composition_input_hit(Window* under_mouse, i32 x, i32 y, CompositionInputHit& out);
 
 // Which picture of a composition surface something is: of which surface, the how manieth there, and its size. Surface 0: any.
 struct Stamp {
@@ -26,6 +35,10 @@ struct Frame {
     const u8* live = nullptr;
     u32 pitch = 0;
     bool opaque = false;  // alpha is to be ignored
+    bool alpha_only = false;  // a live DXGI_FORMAT_A8_UNORM texture
+    u32 sample(i32 x, i32 y) const {
+        return alpha_only ? u32(live[size_t(y) * pitch + x]) * 0x01010101u : row(y)[x];
+    }
     u64 surface = 0, serial = 0;  // see Stamp; a texture that the program draws on has none, as it is another one each time
     Rect recent[4];               // where it is not like the one before, like that and the one before it...
     Stamp stamp() const { return {surface, serial, width, height}; }

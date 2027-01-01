@@ -28,7 +28,7 @@ struct Volume {
     bool listed;     // among the drives; the others can be used all the same
     bool optical = false;  // the drive for disc images (nt/disc.cpp), which is there while it has one
 
-    std::u16string drive() const { return {letter, u':'}; }
+    std::u16string drive() const;
     std::u16string device() const;
     std::u16string name() const;  // Volume{...}
 };

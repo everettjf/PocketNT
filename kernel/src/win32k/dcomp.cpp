@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -23,6 +24,8 @@
 
 #include "../boot.hpp"
 #include "../image.hpp"
+#include "../registry.hpp"
+#include "../thread.hpp"
 #include "../log.hpp"
 #include "../syscall.hpp"
 #include "../vm.hpp"
@@ -43,7 +46,7 @@ enum : u32 {
     kSection = 156, kTranslate = 176, kVisual = 182,
     // Of Windows.UI.Composition, 26H2 only: the number there and 2000.
     kColourBrush = 2022, kTransform = 2030, kFormula = 2058, kTracker = 2088, kBinding = 2089, kNineGrid = 2111, kProperties = 2122,
-    kSprite = 2164, kSurfaceBrush = 2167,
+    kSprite = 2164, kSurfaceBrush = 2167, kLinearGradient = 2097, kMaskBrush = 2105,
 };
 // 26H2 has other numbers for some of the types, and the same for properties and commands.
 u32 known_type(u32 t) {
@@ -76,7 +79,10 @@ namespace brush { enum : u32 { Surface = 0, Part = 1, AlignX = 3, AlignY = 4, St
 enum : i64 { kNone, kFill, kUniform, kUniformToFill };
 constexpr i64 kInvert = 1;  // a visual's mode
 namespace colour { enum : u32 { Rgba = 0 }; }
-namespace nine { enum : u32 { Bottom = 0, Hollow = 2, Left = 3, Right = 5, Source = 7, Top = 8 }; }
+namespace nine { enum : u32 {
+    Bottom = 0, BottomScale = 1, Hollow = 2, Left = 3, LeftScale = 4,
+    Right = 5, RightScale = 6, Source = 7, Top = 8, TopScale = 9
+}; }
 // A drawn surface (type 116 of 26H2): its textures, and where in a section the geometry is.
 namespace drawn { enum : u32 { Textures = 0, Section = 2, Offset = 3, Size = 4 }; }
 // A formula gives a property of another resource its value, or a part of it ("Offset.X"), from the time it runs until it stops.
@@ -120,6 +126,18 @@ struct Surface : pn::Object {
         return frame;
     }
 };
+// The input sink has an identity of its own: duplicating a handle must
+// neither assign another LUID nor tie the LUID to the HWND's lifetime.
+struct Resource;
+struct InputSink : pn::Object {
+    static constexpr char kKind[] = "composition input sink";
+    InputSink(u64 w, u32 p) : pn::Object(pn::ObjType::Composition), hwnd(w), pid(p) { kind = kKind; }
+    const u64 hwnd;  // full HWND including its generation; never a guest-supplied process pointer
+    const u32 pid;
+    const u64 luid = allocate_luid();
+    std::weak_ptr<Resource> visual;  // one live visual, even across channels; guarded by the user lock
+};
+
 struct Target : pn::Object {
     static constexpr char kKind[] = "composition target";
     Target() : pn::Object(pn::ObjType::Other) { kind = kKind; }
@@ -135,6 +153,10 @@ struct Resource {
     };
     u32 type = 0;
     std::shared_ptr<pn::Object> object;  // the kernel object it stands for
+    std::shared_ptr<InputSink> input_sink;  // retained even if the original handle or resource ID is closed
+    bool no_hit_test = false;  // independently masked flag, not paint opacity
+    enum MouseControl : u8 { MouseUnknown, MouseDisabled, MouseEnabled };
+    MouseControl mouse_control = MouseUnknown;
     std::map<u32, i64> ints;
     std::map<u32, float> floats;
     std::map<u32, std::vector<u8>> buffers;
@@ -235,6 +257,9 @@ struct Box {
 struct Picture {
     std::shared_ptr<const Frame> frame;  // only until it is drawn: what a window shows is not to keep a program's memory
     u32 colour = 0;
+    u32 end_colour = 0;
+    float start_y = 0, end_y = 0;  // vertical gradient stops in local coordinates
+    bool nine_grid_mask = false;
     bool inverts = false;  // what is there, by the colour
     Box from{0, 0, 1, 1}, to{};
     Matrix m;
@@ -244,17 +269,33 @@ struct Picture {
     bool opaque = false;
     Rect at;  // the pixels of the window it can cover
     bool same_but_for_pixels(const Picture& o) const {
-        return colour == o.colour && inverts == o.inverts && from == o.from && to == o.to && m == o.m && clip == o.clip && opacity == o.opacity &&
+        return colour == o.colour && end_colour == o.end_colour && start_y == o.start_y && end_y == o.end_y &&
+               inverts == o.inverts && from == o.from && to == o.to && m == o.m && clip == o.clip && opacity == o.opacity &&
                opaque == o.opaque && stamp.width == o.stamp.width && stamp.height == o.stamp.height;
     }
 };
 
+struct InputHitBox {
+    std::weak_ptr<Resource> visual;
+    std::weak_ptr<InputSink> sink;
+    Matrix transform;
+    Box area;
+};
+struct InputHitRoot {
+    i32 width = 0, height = 0;
+    std::vector<InputHitBox> boxes;  // back-to-front, like the visual tree
+};
 struct Channel : pn::Object {
     static constexpr char kKind[] = "composition channel";
+    const bool credential_prompt = upcase(process().image_path).ends_with(u"\\CREDENTIALUIBROKER.EXE");
+    const bool dark_prompt = credential_prompt && apps_use_dark_theme();
     Channel() : pn::Object(pn::ObjType::Other) { kind = kKind; }
     std::mutex mu;
     u64 batch = 0, size = 0;
     u32 commits = 0;
+    bool has_input_attachment = false;  // set only after a verified live input association
+    bool input_pending = true;  // uncommitted resources must not route clicks
+    std::map<u64, InputHitRoot> input_hits;
     std::unordered_map<u32, Resource::Ref> resources;
     std::map<u64, Resource::Ref> roots;  // of the last commit, by window
     Resource::Ref get(u32 id) {
@@ -274,7 +315,7 @@ struct Channel : pn::Object {
         static std::atomic<u32> last{0};
         return u64{current_pid()} << 32 | ++last;
     }();
-    u32 run(u64 at, u64 end);
+    u32 run(u64 at, u64 end, NTSTATUS& status);
     void lead(Resource& r);
     bool draw();  // true: something in it moves
 };
@@ -466,7 +507,29 @@ void Channel::lead(Resource& r) {
 
 // Runs a batch of commands and tells how many there were. A command is its number, the resource it
 // is about, and arguments; most have one size.
-u32 Channel::run(u64 at, u64 end) {
+// Windows 11 26300: CoreIndependentInputSourceController::CreateForVisual
+// attaches an existing sink with command 22 {visual id, handle64}; Close
+// detaches it with a zero handle. Do not route input based on this alone.
+static NTSTATUS attach_input(const Resource::Ref& visual, u64 handle) {
+    if (!visual) return st::ACCESS_DENIED;
+    if (visual->type != kVisual && visual->type != kSprite) return st::INVALID_PARAMETER;
+    std::shared_ptr<InputSink> next;
+    if (handle) {
+        HandleEntry entry;
+        if (!handles().entry(handle, entry)) return st::INVALID_HANDLE;
+        next = as<InputSink>(entry.obj);
+        if (!next || entry.obj->type != pn::ObjType::Composition) return st::OBJECT_TYPE_MISMATCH;
+        if (!(entry.access & 1) || next->pid != static_cast<u32>(process().pid)) return st::ACCESS_DENIED;
+        if (auto other = next->visual.lock(); other && other != visual) return st::UNSUCCESSFUL;
+    }
+    if (visual->input_sink == next) return st::SUCCESS;
+    if (visual->input_sink) visual->input_sink->visual.reset();
+    visual->input_sink = next;
+    if (next) next->visual = visual;
+    return st::SUCCESS;
+}
+
+u32 Channel::run(u64 at, u64 end, NTSTATUS& status) {
     constexpr u8 kSize[24] = {24, 8, 16, 24, 8, 16, 24, 24, 12, 16, 12, 24, 16, 24, 16, 16, 16, 16, 16, 16, 20, 72, 16, 12};
     u32 n = 0;
     while (at + 8 <= end) {
@@ -486,7 +549,8 @@ u32 Channel::run(u64 at, u64 end) {
         if (more > end - at - size) break;
         ++n;
         if (!op) {  // one that is too large for the batch: {0, -, where it is:8, size}
-            n += run(*gp<u64>(at + 8), *gp<u64>(at + 8) + p[4]);
+            n += run(*gp<u64>(at + 8), *gp<u64>(at + 8) + p[4], status);
+            if (!nt_success(status)) break;
         } else if (op == 2 || op == 3) {
             auto r = std::make_shared<Resource>();
             r->type = known_type(p[op == 2 ? 2 : 4]);
@@ -503,11 +567,19 @@ u32 Channel::run(u64 at, u64 end) {
             std::erase(counted, get(id));
             std::erase_if(bindings, [r = get(id)](auto& b) { return b.one == r || b.other == r; });
             resources.erase(id);
+        } else if (op == 22 && g_config.build >= 26300) {
+            const u64 handle = *gp<u64>(at + 8);
+            status = attach_input(get(id), handle);
+            if (!nt_success(status)) break;  // the failed command counts, but later commands are not executed
+            if (handle) has_input_attachment = true;
         } else if (auto r = get(id)) {
             const bool visual = r->type == kVisual || r->type == kSprite;
             switch (op) {
             case 11:
                 r->ints[p[2]] = *gp<i64>(at + 16);
+                // Public Visual.IsHitTestVisible changes this exact flag.
+                if (visual && p[2] == 37 && p[3] == 0x10)
+                    r->no_hit_test = p[4] != 0;
                 if (r->type == kFormula && p[2] == formula::Runs) counted.push_back(r);
                 if (r->type == kFormula && p[2] == formula::Stops) std::erase(counted, r);
                 if (r->type == kTracker && ask(*r, p[2])) lead(*r);
@@ -523,6 +595,11 @@ u32 Channel::run(u64 at, u64 end) {
                 break;
             }
             case 15:
+                // Public SetControlledInput(Mouse) changes this observed
+                // device-specific record. Unknown values never authorize a route.
+                if ((r->type == 0x57 || r->type == 2000 + 0x57) && p[2] == 3 && p[3] == 16 && p[4] == 4)
+                    r->mouse_control = p[5] == 0xcfffffffu ? Resource::MouseEnabled :
+                        p[5] == 0 ? Resource::MouseDisabled : Resource::MouseUnknown;
                 if (r->type == kProperties && p[3] > 12) {  // {number, place, type, value}
                     r->buffers[p[4]].assign(gp<u8>(at + 28), gp<u8>(at + 16) + p[3]);
                     break;
@@ -661,7 +738,20 @@ void put(Canvas& cv, const Picture& p) {
     u32 k = static_cast<u32>(std::lround(std::min(p.opacity, 1.f) * 256)), solid = f.opaque ? 0xFF000000 : 0;
     float sx = (from.r - from.l) / w, sy = (from.b - from.t) / h;
     bool plain = m.a == 1 && m.d == 1 && m.b == 0 && m.c == 0 && std::fabs(sx - 1) < 1e-4f && std::fabs(sy - 1) < 1e-4f;
-    if (plain) {
+    const bool gradient = p.start_y != p.end_y;
+    const bool masked = p.frame && (p.colour || gradient);
+    auto tint = [&](u32 pixel, float y) {
+        if (!masked) return pixel;
+        u32 colour = p.colour;
+        if (gradient) {
+            float t = std::clamp((y - p.start_y) / (p.end_y - p.start_y), 0.f, 1.f);
+            u32 weight = u32(t * 256 + .5f);
+            colour = scaled(colour, 256 - weight) + scaled(p.end_colour, weight);
+        }
+        const u32 a = pixel >> 24;
+        return scaled(colour, a + (a >> 7));
+    };
+    if (plain && !masked && !f.alpha_only) {
         i32 dx = i32(std::lround(from.l - to.l - m.x)), dy = i32(std::lround(from.t - to.t - m.y));
         x0 = std::max(x0, -dx), x1 = std::min(x1, f.width - dx), y0 = std::max(y0, -dy), y1 = std::min(y1, f.height - dy);
         for (i32 y = y0; y < y1; ++y) {
@@ -684,11 +774,11 @@ void put(Canvas& cv, const Picture& p) {
             const float v = (float(y) + .5f - m.y) / m.d - to.t;
             const i32 py = i32(from.t + v * sy);
             if (v < 0 || v >= h || py < 0 || py >= f.height) continue;
-            if (py != last) {
-                const u32* s = f.row(last = py);
+            if (gradient || py != last) {
+                last = py;
                 for (i32 x = x0; x < x1; ++x) {
                     const i32 px = cv.column[size_t(x)];
-                    cv.line[size_t(x)] = px < 0 ? 0 : scaled(s[px] | solid, k);
+                    cv.line[size_t(x)] = px < 0 ? 0 : scaled(tint(f.sample(px, py) | solid, v + to.t), k);
                 }
             }
             over_row(cv.px + size_t(y) * cv.w + x0, cv.line.data() + x0, x1 - x0);
@@ -702,7 +792,7 @@ void put(Canvas& cv, const Picture& p) {
             if (u < 0 || v < 0 || u >= w || v >= h) continue;
             i32 px = i32(from.l + u * sx), py = i32(from.t + v * sy);
             if (px < 0 || py < 0 || px >= f.width || py >= f.height) continue;
-            u32 s = f.row(py)[px] | solid;
+            u32 s = tint(f.sample(px, py) | solid, v + to.t);
             u32& d = cv.px[size_t(y) * cv.w + x];
             d = over_one(k == 256 ? s : scaled(s, k), d);
         }
@@ -784,6 +874,42 @@ void surface(Canvas& cv, const Resource& r, const Box& part, const Box& to, cons
 
 // Paints a rectangle of that size with a brush. The clip is inside of it.
 void paint(Canvas& cv, const Resource& b, float w, float h, const Matrix& m, const Box& clip, float opacity, bool inverts) {
+    if (b.type == kMaskBrush) {
+        const auto source = b.ref(0), mask = b.ref(1);
+        if (!source || !mask || (mask->type != kSurfaceBrush && mask->type != kNineGrid)) return;
+        auto premultiply = [](const float* q) {
+            auto byte = [](float v) { return u32(std::lround(std::clamp(v, 0.f, 1.f) * 255)); };
+            return byte(q[3]) << 24 | byte(q[0]*q[3]) << 16 | byte(q[1]*q[3]) << 8 | byte(q[2]*q[3]);
+        };
+        float rgba[4]{}, end[4]{}, y0 = 0, y1 = 0;
+        if (source->type == kLinearGradient) {
+            // XAML outlines use a two-stop vertical ramp flipped about the bottom edge.
+            auto it = source->lists.find(1);
+            if (it == source->lists.end() || it->second.size() != 2) return;
+            const auto& stops = it->second;
+            float mat[6]{1, 0, 0, 1, 0, 0}, point[2]{};
+            if (auto transform = source->ref(3)) transform->vector(7, mat);
+            if (!source->vector(6, point) || point[0] || mat[1] || mat[2] || !stops[0] || !stops[1] ||
+                !stops[0]->vector(1, rgba) || !stops[1]->vector(1, end)) return;
+            const float extent = point[1] * h * mat[3];
+            y0 = mat[5] + extent * cv.of(*stops[0], 0);
+            y1 = mat[5] + extent * cv.of(*stops[1], 0);
+            // Coincident stops make a hard edge at the focus underline.
+            if (y0 == y1 && extent) y1 = std::nextafter(y0, y0 + extent);
+            if (!std::isfinite(y0) || !std::isfinite(y1)) return;
+        } else if (source->type != kColourBrush || !source->vector(colour::Rgba, rgba) || !(rgba[3] > 0)) return;
+        const auto start = cv.all.size();
+        paint(cv, *mask, w, h, m, clip, opacity, false);
+        for (size_t i = start; i < cv.all.size(); ++i) {
+            cv.all[i].nine_grid_mask = mask->type == kNineGrid;
+            cv.all[i].colour = premultiply(rgba);
+            cv.all[i].end_colour = premultiply(end);
+            cv.all[i].start_y = y0;
+            cv.all[i].end_y = y1;
+            cv.all[i].opaque = false;
+        }
+        return;
+    }
     const auto cut = b.type == kNineGrid ? b.ref(nine::Source) : nullptr;  // another brush, whose picture this one cuts up
     const Resource& of = cut ? *cut : b;
     const auto s = of.type == kSurfaceBrush ? of.ref(brush::Surface) : nullptr;
@@ -803,7 +929,10 @@ void paint(Canvas& cv, const Resource& b, float w, float h, const Matrix& m, con
     if (cut) {  // corners as they are, edges stretched along the sides, the middle both ways
         const float l = cv.of(b, nine::Left), t = cv.of(b, nine::Top), r = cv.of(b, nine::Right), d = cv.of(b, nine::Bottom);
         const float fx[4]{part.l, part.l + l, part.r - r, part.r}, fy[4]{part.t, part.t + t, part.b - d, part.b};
-        const float x[4]{0, l, w - r, w}, y[4]{0, t, h - d, h};
+        // Insets cut the source in texture pixels. XAML supplies separate
+        // scales for the destination so DPI is not applied to corners twice.
+        const float x[4]{0, l * cv.of(b, nine::LeftScale, 1), w - r * cv.of(b, nine::RightScale, 1), w};
+        const float y[4]{0, t * cv.of(b, nine::TopScale, 1), h - d * cv.of(b, nine::BottomScale, 1), h};
         for (int j = 0; j < 3; ++j)
             for (int i = 0; i < 3; ++i)
                 if (i != 1 || j != 1 || !b.whole(nine::Hollow, 0)) draw({fx[i], fy[j], fx[i + 1], fy[j + 1]}, {x[i], y[j], x[i + 1], y[j + 1]});
@@ -858,10 +987,100 @@ void visual(Canvas& cv, const Resource& v, const Matrix& parent, float w, float 
         if (k) visual(cv, *k, m, w, h, clip, opacity, depth + 1);
 }
 
+// Geometry is captured with the rendered frame, not with a speculative batch.
+// An unknown or non-axis-aligned clip/transform cannot authorize a hit.
+static bool has_input_sink(const Resource& v, int depth, u32& budget) {
+    if (!budget || depth > 64) return true;  // an excessively deep tree is not known to be input-free
+    --budget;
+    if (v.input_sink) return true;
+    for (const auto& k : v.children)
+        if (k && has_input_sink(*k, depth + 1, budget)) return true;
+    return false;
+}
+static bool affine_2d(const float (&f)[16]) {
+    return f[2]==0 && f[3]==0 && f[6]==0 && f[7]==0 && f[8]==0 && f[9]==0 &&
+           f[10]==1 && f[11]==0 && f[14]==0 && f[15]==1;
+}
+static bool finite_box(const Box& b) {
+    return std::isfinite(b.l)&&std::isfinite(b.t)&&std::isfinite(b.r)&&std::isfinite(b.b);
+}
+static bool hit_geometry(Canvas& cv, const Resource::Ref& v, const Matrix& parent,
+                         float w, float h, Box clip, InputHitRoot& out, int depth, u32& budget) {
+    if (!v || !v->whole(vis::Visible,1) || v->no_hit_test) return true;
+    if (!budget || depth > 64) return false;
+    --budget;
+    if (!has_input_sink(*v,depth,budget)) return true;
+    float size[2]{},share[2]{},offset[2]{},offset_share[2]{};
+    v->vector(vis::Size,size); v->vector(vis::SizeShare,share);
+    v->vector(vis::Offset,offset); v->vector(vis::OffsetShare,offset_share);
+    const float x=w*offset_share[0]+offset[0], y=h*offset_share[1]+offset[1];
+    w=w*share[0]+size[0]; h=h*share[1]+size[1];
+    Matrix m;
+    if (float f[16]; v->vector(vis::Matrix,f)) {
+        if (!affine_2d(f)) return false;
+        m={f[0],f[1],f[4],f[5],f[12],f[13]};
+    } else if (auto t=v->ref(vis::Transform)) {
+        if (t->type!=kTranslate && t->type!=kScale && t->type!=kRotate && t->type!=kTransform) return false;
+        if (t->type==kTransform) {
+            float f[16];
+            if (t->vector(turn::Matrix,f) && !affine_2d(f)) return false;
+        }
+        m=transform_of(*t,cv,w,h);
+    }
+    m.x+=x+cv.of(*v,vis::OffsetX); m.y+=y+cv.of(*v,vis::OffsetY); m=m.then(parent);
+    if (!std::isfinite(w)||!std::isfinite(h)||!std::isfinite(m.a)||!std::isfinite(m.d)||
+        !std::isfinite(m.x)||!std::isfinite(m.y)||m.b!=0||m.c!=0||m.a==0||m.d==0) return false;
+    if (Box b; v->vector(vis::ClipRect,b)) {
+        if (!finite_box(b)) return false;
+        clip=within(clip,moved(b,m));
+    } else if (auto r=v->ref(vis::Clip)) {
+        if (r->type!=kRectangleClip) return false;
+        const bool inset=r->whole(clip::IsInset,0);
+        b=inset?Box{}:kAll;
+        r->vector(clip::Insets,b);
+        b={cv.of(*r,clip::Left,b.l),cv.of(*r,clip::Top,b.t),
+           cv.of(*r,clip::Right,b.r),cv.of(*r,clip::Bottom,b.b)};
+        if (!finite_box(b)) return false;
+        clip=within(clip,moved(inset?Box{b.l,b.t,w-b.r,h-b.b}:b,m));
+    }
+    if (clip.empty()) return true;
+    if (v->input_sink && w>0 && h>0) {
+        Box area=within(clip,moved({0,0,w,h},m));
+        if (!area.empty()) out.boxes.push_back({v,v->input_sink,m,area});
+    }
+    for (const auto& k:v->children)
+        if (!hit_geometry(cv,k,m,w,h,clip,out,depth+1,budget)) return false;
+    return true;
+}
+
+// The inbox XAML host can emit its light brushes even when AppsUseLightTheme
+// is off. Only adapt that palette in the broker. Keep native dark visuals,
+// coloured icons and alpha masks unchanged.
+static void darken_prompt(std::vector<Picture>& pictures) {
+    auto background = std::find_if(pictures.begin(), pictures.end(), [](const Picture& p) {
+        return p.nine_grid_mask && (p.colour >> 24) == 255;
+    });
+    if (background == pictures.end() || background->colour != 0xffffffff) return;
+    for (auto& p : pictures) {
+        if (p.inverts) continue;
+        switch (p.colour) {
+        case 0xffffffff: p.colour = p.nine_grid_mask ? 0xff202020 : 0xff000000; break;
+        case 0xfff3f3f3: p.colour = 0xff191919; break;
+        case 0xb3b3b3b3: p.colour = 0xff2d2d2d; break;
+        case 0xff0078d4:
+        case 0xff0067c0: p.colour = 0xff4cc2ff; break;
+        default:
+            if (!(p.colour & 0xffffff)) p.colour |= (p.colour >> 24) * 0x010101;
+        }
+        if (p.end_colour == 0x0f000000) p.end_colour = 0x0f0f0f0f;
+    }
+}
+
 bool Channel::draw() {
     UserGuard user;  // first, as in every service that comes here
     std::lock_guard lk(mu);
     std::erase_if(shown, [&](auto& s) { return !roots.contains(s.first) || !window(s.first); });
+    input_hits.clear();
     size_t max_need = 0;
     for (auto& [hwnd, root] : roots) {
         if (!root) continue;
@@ -894,6 +1113,15 @@ bool Channel::draw() {
         if (cx <= 0 || cy <= 0 || cx > 8192 || cy > 8192) continue;
         if (sheet.size() < size_t(cx) * size_t(cy)) sheet.resize(size_t(cx) * size_t(cy));
         Canvas cv{sheet.data(), cx, cy, display_clock()};
+        if (!input_pending && has_input_attachment && std::any_of(resources.begin(), resources.end(), [&](const auto& e) {
+                auto t=as<Target>(e.second->object);
+                return t && t->hwnd==hwnd && e.second->ref(vis::Root)==root;
+            })) {
+            InputHitRoot hr{cx,cy,{}};
+            u32 budget=65536;
+            const bool known=hit_geometry(cv,root,{},float(cx),float(cy),{0,0,float(cx),float(cy)},hr,0,budget);
+            if (known && !hr.boxes.empty()) input_hits.emplace(hwnd,std::move(hr));
+        }
         visual(cv, *root, {}, float(cx), float(cy), {0, 0, float(cx), float(cy)}, 1, 0);
         moves |= cv.moves;
         const auto [before, first] = shown.try_emplace(hwnd);
@@ -907,13 +1135,36 @@ bool Channel::draw() {
             w->over_h = cy;
         }
         w->top()->overlays = true;
+        if (credential_prompt) {
+            // The XAML text box paints its own cursor. The focused outline is
+            // a nine-grid with coincident gradient stops at the underline.
+            Rect field{};
+            for (const Picture& p : cv.all)
+                if (p.nine_grid_mask && p.start_y != p.end_y && std::abs(p.start_y - p.end_y) < .001f)
+                    field = unite(field, p.at);
+            w->credential_field = field;
+            if (dark_prompt) darken_prompt(cv.all);
+            // XAML uses a thin solid or XOR sprite for its insertion caret.
+            // Keep its position and blink, but avoid white-on-white and the
+            // muted grey produced by inverting a dark field.
+            if (!field.empty()) {
+                for (Picture& p : cv.all) {
+                    const Rect& r = p.at;
+                    if (p.frame || r.width() > dp(3) || r.height() < dp(10) ||
+                        r.left <= field.left || r.right >= field.right ||
+                        r.top <= field.top || r.bottom >= field.bottom) continue;
+                    p.inverts = false;
+                    p.colour = dark_prompt ? 0xffffffff : 0xff000000;
+                }
+            }
+        }
         cv.part = all || first || w->over_by != id ? Rect{0, 0, cx, cy} : difference(before->second, cv.all);
         w->over_by = id;
         // Drawn aside first: only what is different from before goes to the screen.
         size_t first_put = 0;
         if (!cv.all.empty() && !cv.part.empty()) {
             auto& p0 = cv.all[0];
-            if (!p0.inverts && p0.frame && p0.at.left <= cv.part.left && p0.at.top <= cv.part.top &&
+            if (!p0.inverts && p0.frame && !p0.frame->alpha_only && !p0.colour && !p0.end_colour && p0.at.left <= cv.part.left && p0.at.top <= cv.part.top &&
                 p0.at.right >= cv.part.right && p0.at.bottom >= cv.part.bottom) {
                 const float pw = p0.to.r - p0.to.l, ph = p0.to.b - p0.to.t;
                 const u32 k = static_cast<u32>(std::lround(std::min(p0.opacity, 1.f) * 256));
@@ -1026,6 +1277,52 @@ void redraw_soon() {
 
 }  // namespace
 
+bool composition_input_hit(Window* under_mouse, i32 x, i32 y, CompositionInputHit& out) {
+    if (!under_mouse || under_mouse->pid != current_pid()) return false;
+    std::vector<std::shared_ptr<Channel>> channels;
+    {
+        std::lock_guard lk(g_mu);
+        for (auto& c:g_channels) if (auto live=c.lock()) channels.push_back(live);
+    }
+    CompositionInputHit found{};
+    // Restrict redirection to the hit HWND's actual own target ancestry.
+    for (Window* target=under_mouse; target && target!=desktop(); target=target->parent()) {
+        if (target->pid!=current_pid() || target->tid!=under_mouse->tid || !target->visible()) break;
+        const Rect client=target->client();
+        const float px=float(x-client.left), py=float(y-client.top);
+        if (px<0||py<0||px>=client.width()||py>=client.height()) continue;
+        for (auto& ch:channels) {
+            std::lock_guard lk(ch->mu);
+            if (ch->input_pending) continue;
+            auto ri=ch->input_hits.find(target->hwnd);
+            if (ri==ch->input_hits.end()||ri->second.width!=client.width()||ri->second.height!=client.height()) continue;
+            for (auto it=ri->second.boxes.rbegin();it!=ri->second.boxes.rend();++it) {
+                if (!(px>=it->area.l&&px<it->area.r&&py>=it->area.t&&py<it->area.b)) continue;
+                auto v=it->visual.lock(); auto sink=it->sink.lock();
+                if (!v||!sink||v->input_sink!=sink||sink->visual.lock()!=v||sink->pid!=current_pid()) return false;
+                if (auto config=v->ref(0x17); config && config->mouse_control!=Resource::MouseEnabled) return false;
+                Window* consumer=window(sink->hwnd);
+                if (!consumer||consumer->hwnd!=sink->hwnd||consumer->dead||consumer->destroying||
+                    consumer->pid!=target->pid||consumer->tid!=target->tid||!enabled(consumer)) return false;
+                bool belongs=false;
+                for (Window* p=consumer;p;p=p->parent()) {
+                    if (!p->visible()||p->pid!=target->pid||p->tid!=target->tid) break;
+                    if (p==target) { belongs=true; break; }
+                }
+                if (!belongs||consumer->pointer_policy!=Window::PointerEnabled) return false;
+                if (found.hwnd&&found.luid!=sink->luid) return false;  // ambiguous across channels/targets
+                found={consumer->hwnd,sink->luid,affine_pointer_transform(
+                    it->transform.a,it->transform.b,it->transform.c,it->transform.d,
+                    it->transform.x+client.left,it->transform.y+client.top)};
+                break;
+            }
+        }
+    }
+    if (!found.hwnd) return false;
+    out=found;
+    return true;
+}
+
 std::shared_ptr<Frame> shown_frame(u64 surface) {
     auto s = object_as<Surface>(surface);
     return s ? s->get() : nullptr;
@@ -1060,7 +1357,7 @@ static std::shared_ptr<Frame> shared_texture(u64 handle) {
     NTSTATUS s;
     for (auto& o : dxgk::shared_objects(handle, s))
         for (auto& t : o->whole)
-            if (t->memory) return std::make_shared<Frame>(Frame{i32(t->what.width), i32(t->what.height), {}, t, gp<u8>(t->memory), t->what.pitch});
+            if (t->memory) return std::make_shared<Frame>(Frame{i32(t->what.width), i32(t->what.height), {}, t, gp<u8>(t->memory), t->what.pitch, false, t->what.format == 65});
     return nullptr;
 }
 // NtBindCompositionSurface(surface, 1, 0, 0, ?, {.., how many textures@0x9C (32 bits: 0x94), a handle for each}*). A swap chain has
@@ -1106,6 +1403,8 @@ NTSYS(NtDCompositionDestroyChannel) {
     {
         std::lock_guard lk(ch->mu);
         ch->roots.clear();
+        ch->input_hits.clear();
+        ch->input_pending = true;
         ch->counted.clear();
         ch->bindings.clear();
         ch->resources.clear();
@@ -1119,10 +1418,13 @@ NTSYS(NtDCompositionProcessChannelBatchBuffer) {
     auto ch = object_as<Channel>(c.arg(0));
     if (!ch) return st::INVALID_HANDLE;
     std::lock_guard lk(ch->mu);
-    u32 n = ch->run(ch->batch, ch->batch + std::min<u64>(c.arg32(1), ch->size));
+    ch->input_pending = true;
+    ch->input_hits.clear();
+    NTSTATUS status = st::SUCCESS;
+    u32 n = ch->run(ch->batch, ch->batch + std::min<u64>(c.arg32(1), ch->size), status);
     if (c.arg(2)) *gp<u32>(c.arg(2)) = n;
     if (c.arg(3)) *gp<u8>(c.arg(3)) = 0;
-    return st::SUCCESS;
+    return status;
 }
 
 // NtDCompositionCreateAndBindSharedSection(channel, resource, size, section handle* out): where
@@ -1158,6 +1460,8 @@ NTSYS(NtDCompositionCommitChannel) {
     {
         std::lock_guard lk(ch->mu);
         ++ch->commits;
+        ch->input_pending = false;
+        ch->input_hits.clear();
         for (auto& [id, r] : ch->resources)
             if (auto t = as<Target>(r->object)) ch->roots[t->hwnd] = r->ref(vis::Root);
         if (c.arg(1)) *gp<u32>(c.arg(1)) = ch->commits;
@@ -1212,11 +1516,44 @@ NTSYS(NtUserCreateDCompositionHwndTarget) {
 }
 NTSYS(NtUserDestroyDCompositionHwndTarget) { return 1; }
 
-// NtCreateCompositionInputSink({size, for whom...}*, handle* out): takes the input of what is composed in a window. Here the
-// window gets it anyway.
+// Windows 11 desktop XAML supplies a 0x128-byte descriptor with three
+// { kind = 2, HWND } entries targeting the same window. Other endpoint
+// forms need their own validation: successful creation is not input routing.
 NTSYS(NtCreateCompositionInputSink) {
-    if (!c.arg(1)) return st::INVALID_PARAMETER;
-    put_word(c.arg(1), handles().insert(std::make_shared<Generic>(pn::ObjType::Other), 0x1F0003));
+    auto& vm = AddressSpace::get();
+    const u64 desc = c.arg(0), out = c.arg(1);
+    if (!vm.readable(desc, sizeof(u32)) || !vm.writable(out, programs_own(out) ? 4 : 8))
+        return st::ACCESS_VIOLATION;
+    std::array<u64, 0x128 / sizeof(u64)> fields{};
+    if (*gp<u32>(desc) != sizeof(fields)) return st::NOT_SUPPORTED;
+    if (!vm.readable(desc, sizeof(fields))) return st::ACCESS_VIOLATION;
+    std::memcpy(fields.data(), gp<void>(desc), sizeof(fields));
+    const u64 hwnd = fields[0x10 / 8];
+    std::array<u64, 0x128 / sizeof(u64)> expected{};
+    expected[0] = sizeof(expected);
+    for (unsigned offset : {0x08u, 0x78u, 0xb0u}) {
+        expected[offset / 8] = 2;
+        expected[offset / 8 + 1] = hwnd;
+    }
+    if (fields != expected) return st::NOT_SUPPORTED;
+    const Window* w = window(hwnd);
+    if (!w || w->dead || w->destroying) return st::INVALID_HANDLE;
+    if (w->pid != static_cast<u32>(process().pid)) return st::ACCESS_DENIED;
+    auto sink = std::make_shared<InputSink>(w->hwnd, w->pid);
+    sink->grantable = 0x20003;
+    put_word(out, handles().insert(sink, sink->grantable));
+    return st::SUCCESS;
+}
+
+NTSYS(NtQueryCompositionInputSinkLuid) {
+    HandleEntry e;
+    if (!handles().entry(c.arg(0), e)) return st::INVALID_HANDLE;
+    auto sink = as<InputSink>(e.obj);
+    if (!sink || e.obj->type != pn::ObjType::Composition) return st::OBJECT_TYPE_MISMATCH;
+    if (!(e.access & 1)) return st::ACCESS_DENIED;
+    const u64 out = c.arg(1);
+    if (!AddressSpace::get().writable(out, sizeof(u64))) return st::ACCESS_VIOLATION;
+    std::memcpy(gp<void>(out), &sink->luid, sizeof(sink->luid));
     return st::SUCCESS;
 }
 

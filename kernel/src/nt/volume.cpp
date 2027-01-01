@@ -1,4 +1,5 @@
 #include "volume.hpp"
+#include "../nas.hpp"
 
 #include <cstdio>
 #include <sys/random.h>
@@ -258,6 +259,7 @@ NTSTATUS file_usn(Call& c, const std::shared_ptr<File>& f) {
 }
 
 NTSTATUS volume_fsctl(Call& c, const std::shared_ptr<File>& f, const Volume& v) {
+    if (on_nas(v.host)) return st::INVALID_DEVICE_REQUEST;
     const u64 in = c.arg(6);
     const u32 in_len = c.arg32(7);
     switch (c.arg32(5)) {
@@ -378,6 +380,7 @@ void identify(u8* d, u64 bytes) {
 }  // namespace
 
 NTSTATUS volume_ioctl(Call& c, const std::shared_ptr<File>& f, const Volume& v) {
+    if (on_nas(v.host)) return st::INVALID_DEVICE_REQUEST;
     struct statvfs sv {};
     statvfs(v.host.c_str(), &sv);
     const u64 bytes = u64(sv.f_blocks) * sv.f_frsize;

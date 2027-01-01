@@ -473,10 +473,10 @@ final class Session implements Link.Listener {
     }
 
     @Override
-    public void onCaret(Rect caret, Rect window) {
+    public void onCaret(Rect caret, Rect window, boolean credential) {
         if (external.isActive()) external.onCaret(caret);
         MainActivity d = desktop;
-        if (d != null) d.onCaret(caret, window);
+        if (d != null) d.onCaret(caret, window, credential);
     }
 
     @Override

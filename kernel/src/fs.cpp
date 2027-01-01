@@ -1,4 +1,5 @@
 #include "fs.hpp"
+#include "nas.hpp"
 #include "image.hpp"
 #include "log.hpp"
 
@@ -36,6 +37,10 @@ void fs_init(const std::string& root) {
     if (access("/", R_OK) != 0) g_volumes.back().listed = false;  // an app may not look there
 }
 
+std::u16string Volume::drive() const {
+    const char16_t mapped = on_nas(host) ? nas_letter() : 0;
+    return {mapped ? mapped : letter, u':'};
+}
 std::u16string Volume::device() const { return u"\\Device\\HarddiskVolume" + std::u16string(1, static_cast<char16_t>(u'0' + number)); }
 std::u16string Volume::name() const {
     return u"Volume{504e5400-0000-0000-0000-00000000000" + std::u16string(1, static_cast<char16_t>(u'0' + number)) + u"}";
@@ -247,6 +252,15 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
     for (auto& c : p)
         if (c == u'/') c = u'\\';
 
+    if (starts_with_i(p, u"\\??\\UNC\\") || starts_with_i(p, u"\\Device\\Mup\\")) {
+        const auto mapping = widen(nas_mapping());
+        if (mapping.empty()) return st::OBJECT_PATH_NOT_FOUND;
+        auto share = mapping.substr(4);
+        auto rest = p.substr(starts_with_i(p,u"\\??\\UNC\\") ? 8 : 12);
+        if (!starts_with_i(rest, share) || (rest.size() > share.size() && rest[share.size()] != u'\\'))
+            return st::OBJECT_PATH_NOT_FOUND;
+        p = u"\\??\\" + mapping.substr(0,2) + rest.substr(share.size());
+    }
     std::u16string drive_rel;  // path after "X:"
     char16_t drive = 0;
     auto take_drive = [&](size_t prefix) -> bool {
@@ -313,6 +327,14 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
     const Volume* volume = nullptr;
     for (auto& v : g_volumes)
         if (v.letter == drive) volume = &v;
+    if (drive >= 'F' && drive <= 'Z' && !nas_root().empty()) {
+        const auto letter = nas_letter();
+        if (drive == letter) {
+            for (const auto& v : g_volumes) if (on_nas(v.host)) volume = &v;
+        } else if (volume && on_nas(volume->host) && !starts_with_i(p,volume->device())) {
+            return st::OBJECT_PATH_NOT_FOUND;
+        }
+    }
     if (!volume) return st::OBJECT_PATH_NOT_FOUND;
 
     // Split into components.
@@ -331,6 +353,24 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
             }
         }
         i = j;
+    }
+
+    if (on_nas(volume->host)) {
+        if (!nas_online()) return st::OBJECT_PATH_NOT_FOUND;
+        // Also handle direct opens without a preceding directory enumeration.
+        std::string parent = volume->host;
+        for (const auto& component : comps) {
+            auto name = narrow(component);
+            if (name.find('/') != name.npos || name.find('\0') != name.npos) return st::OBJECT_PATH_NOT_FOUND;
+            std::string child = parent + "/" + name;
+            if (access(child.c_str(), F_OK) != 0) {
+                if (nas_request(parent, 'L') < 0) return st::UNSUCCESSFUL;
+                std::vector<std::string> names;
+                if (!entry_named(parent, name, names) || names.empty()) break;
+                child = parent + "/" + names.front();
+            }
+            parent = child;
+        }
     }
 
     // Windows' sxs.dll installs assemblies with a service that is not here: who loads it gets ours (driver/sxs), which

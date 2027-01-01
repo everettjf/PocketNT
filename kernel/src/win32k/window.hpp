@@ -85,6 +85,10 @@ struct Window {
     bool tell_size = false;  // WM_SIZE and WM_MOVE are due when it is first shown
     bool thin = false;         // of a program older than Windows Vista: fixed frames have no padding
     u32 previous_dpi = 0;  // before the first scale change still waiting for this thread
+    // Mouse-in-pointer registration is a window-lifetime contract. Once
+    // explicitly registered, a window cannot switch to the opposite policy.
+    enum PointerPolicy : u8 { PointerUnset, PointerDisabled, PointerEnabled };
+    PointerPolicy pointer_policy = PointerUnset;
     bool server_proc = false;  // messages are handled by the kernel (menus)
     bool frame_ours = true;    // WM_NCPAINT came to us; otherwise uxtheme draws the frame, but for the scroll bars
     bool nc_active = false;    // the caption shows the window as active
@@ -119,6 +123,7 @@ struct Window {
     // What DirectComposition puts over the client area, colours multiplied by alpha (dcomp.cpp).
     u32* over = nullptr;
     i32 over_w = 0, over_h = 0;
+    Rect credential_field{};  // focused XAML input, client pixels
     u64 over_by = 0;  // the channel that drew it (dcomp.cpp)
     bool overlays = false;     // of a top-level window: it or a child has that
     svector<Rect> shape;       // SetWindowRgn, relative to the window; empty: a rectangle
@@ -154,7 +159,7 @@ struct Window {
     Window* prev() const;
     bool top_level() const;    // a child of the desktop
     Window* top();             // the top-level window this one is in
-    bool layer() const;        // a layered child with a bitmap, in a window that has none: it has its own picture
+    bool layer() const;        // a layered child with its own redirected picture
     // WS_EX_NOREDIRECTIONBITMAP, without a caption of ours: where nothing is drawn it is transparent, all zeros.
     bool no_bitmap() const { return (exstyle() & 0x200000) && (style() & WS_CAPTION) != WS_CAPTION; }
     Window* canvas();          // whose picture this one draws into: such a layer's, else the top-level window's
@@ -234,6 +239,10 @@ struct Msg {
     i32 x = 0, y = 0;
     bool raw = false;  // a mouse event whose window part (hit test) is still to be asked
     bool still = false;  // not the user has moved the mouse, but the windows under it (look_under_mouse) or a program (mouse_put)
+    bool pointer_delivery = false;  // genuine queue input translated for the receiver, never a posted message
+    u64 composition_luid = 0;  // only set by actual raw input at a committed visual sink
+    float composition_transform[16]{};  // frame-time affine client-to-screen matrix
+    u64 pointer_counter = 0;  // actual receipt-time QPC of this queued mouse frame
 };
 
 struct Timer {
@@ -273,6 +282,7 @@ struct LlMouse {
     i32 to_x = 0, to_y = 0;        // what was said of it, and how far a mouse went
     i32 by[2] = {};
     bool relative = false;
+    u64 pointer_counter = 0;  // keep receipt time through a delayed low-level mouse hook
 };
 
 struct Queue {
@@ -332,7 +342,7 @@ void post_thread_message(u32 tid, u32 msg, u64 wp, u64 lp);
 // Answers the messages other threads sent to this one; true if there was one of a program's.
 bool receive_sent(Call& c, Queue& q);
 // Takes the next message (as PeekMessage does); with wait, only returns with one.
-bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m);
+bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client = false);
 // Timers that ran out before `after` do not end the wait.
 void wait_for_message(Queue& q, u64 max_ms = 500, u64 after = 0);
 // Waits until something comes that was not there at `seen`, the queue's ev.seq before it was looked through. For those who

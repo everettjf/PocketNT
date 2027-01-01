@@ -62,6 +62,7 @@ private:
     std::unique_lock<std::recursive_mutex> lk_;
 };
 
+bool apps_use_dark_theme();
 void registry_init(const std::string& root, const std::u16string& user_sid);
 // The build number of the installed Windows, 0 if its registry has none.
 u32 installed_build();
@@ -88,6 +89,7 @@ NTSTATUS reg_create(const std::u16string& path, u32 options, const std::u16strin
 NTSTATUS reg_delete(RegNode& n);
 // The root of the hive that a program keeps in this file, which is made if there is none.
 NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out);
+NTSTATUS reg_save_app_hive(RegNode& from, int fd);
 // Whether a key is the root of the person's own registry, which is there from the start.
 bool reg_is_users(const RegNode& n);
 // Whether a key is the root of a program's own hive (\REGISTRY\A\<id>).

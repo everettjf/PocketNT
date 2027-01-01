@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="nas_failed">连接失败，请检查共享名称、凭据和 SMB 3 加密支持。</string>
+    <string name="nas_connected">已连接，请在文件资源管理器中打开 Y:\\</string>
+    <string name="nas_busy">正在处理网络驱动器连接…</string>
+    <string name="nas_path">\\\\服务器\\共享名称</string>
+    <string name="nas_user">用户名</string>
+    <string name="nas_password">密码</string>
+    <string name="nas_title">NAS · Y:（只读）</string>
+    <string name="nas_close">请先关闭网络驱动器上的文件。重新连接可刷新目录。</string>
+    <string name="nas_info">需要 SMB 3 加密支持。不会保存密码。</string>
+    <string name="nas_disconnect">断开连接</string>
+    <string name="nas_connect">连接</string>
+    <string name="nas_required">请输入完整的共享路径和用户名</string>
+    <string name="nas_invalid">字段包含无效字符</string>
+    <string name="nas_connecting">正在连接…</string>
+    <string name="nas_disconnected">已断开连接</string>
+    <string name="nas_error">无法启动网络驱动器连接程序</string>
+</resources>

@@ -283,6 +283,14 @@ NTSYS(NtQueryInformationProcess) {
             } dm{};
             for (auto& v : volumes()) {
                 if (!present(v)) continue;
+                if (on_nas(v.host)) {
+                    const auto letter = nas_letter();
+                    if (letter >= 'F' && letter <= 'Z') {
+                        dm.DriveMap |= 1u << (letter - 'A');
+                        dm.DriveType[letter - 'A'] = 4;  // DRIVE_REMOTE
+                    }
+                    continue;
+                }
                 dm.DriveMap |= 1u << (v.letter - u'A');
                 dm.DriveType[v.letter - u'A'] = v.optical ? 5 : v.removable ? 2 : 3;  // DRIVE_CDROM, DRIVE_REMOVABLE, DRIVE_FIXED
             }

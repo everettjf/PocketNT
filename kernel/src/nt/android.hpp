@@ -6,6 +6,7 @@ namespace pn {
 
 // The input is "open" or "share", a tab, and a Windows path or an address, in UTF-16; or "menu" and a tab, for the app's menu;
 // or "taskbar", a tab and where the taskbar's button for that menu is, in thousandths of the screen's width, 0 while it is covered.
+NTSTATUS nas_ioctl(u32 code, u64 in, u32 len, u64 out, u32 capacity, u64& info);
 NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len);
 
 }  // namespace pn

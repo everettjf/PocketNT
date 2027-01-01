@@ -30,7 +30,7 @@ if [ ${#names[@]} -eq 0 ]; then
     for f in tests/guest/*.cmd; do
         n=$(basename "$f" .cmd)
         [[ $n == _* ]] && continue  # helpers that tests call
-        [[ -n "${X86:-}" && ( $n == atomics || $n == answers ) ]] && continue  # these know 64-bit processors and structures only
+        [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == dxgpriority || $n == compositionsink || $n == compositionvisualsink || $n == compositionpointerroute || $n == pointerqpc ) ]] && continue  # these know 64-bit processors and structures only
         [ -f "tests/guest/$n.expected" ] || [ $update = 1 ] || continue
         names+=("$n")
     done
@@ -78,6 +78,7 @@ if command -v zig >/dev/null; then
     guest graphics -ld2d1 -ldwrite -ld3d11 -ldxgi -ldcomp -ld3dcompiler_47 -luser32 -lgdi32
     guest hardware -ldxgi -ladvapi32 -lntdll
     guest sixteen -ld3d11 -ldxgi -luser32 -lgdi32
+    [ -n "${X86:-}" ] || guest dxgpriority -lgdi32  # native 64-bit D3DKMT layouts
     [ -n "${X86:-}" ] || guest atomics
     guest changes
     guest keysecurity -ladvapi32 -municode
@@ -105,6 +106,8 @@ if command -v zig >/dev/null; then
     guest messagepos -luser32
     guest automation -lole32 -loleaut32 -luser32
     guest msgwait -luser32
+    guest dispatchidle -luser32
+    guest posteddispatch -luser32
     guest signals -luser32
     guest threads -lgdi32 -luser32
     guest newapc
@@ -118,6 +121,7 @@ if command -v zig >/dev/null; then
     guest objectinfo -luser32
     guest sameserial
     guest monitorof -luser32
+    guest popupplace -luser32
     guest fullmode -luser32
     guest sharing
     guest shorter
@@ -214,6 +218,13 @@ if command -v zig >/dev/null; then
     guest pieces
     guest unanswered -lrpcrt4
     guest pointers -luser32
+    guest pointertransform -luser32
+    guest pointerwindow -luser32
+    [ -n "${X86:-}" ] || guest pointerqpc -luser32  # genuine pointer info uses the tested 64-bit layout
+    guest pointermove -luser32
+    [ -n "${X86:-}" ] || guest compositionsink -luser32  # the tested descriptor layout is x64/ARM64
+    [ -n "${X86:-}" ] || guest compositionvisualsink -luser32  # native 26300 visual attachment batch
+    [ -n "${X86:-}" ] || guest compositionpointerroute -luser32  # isolated 64-bit guest input routing, build 26300
     guest clrhost
     guest connections -lws2_32 -lmswsock -liphlpapi -lsetupapi -lcfgmgr32
     guest datagrams -lws2_32
@@ -243,6 +254,7 @@ if command -v zig >/dev/null; then
     guest reframe -luser32 -lgdi32
     guest layers -luser32 -lgdi32
     guest menuvisuals -ld3d11 -ldxgi -ldcomp -lgdi32 -luser32
+    guest regioncompose -ld3d11 -ldxgi -ldcomp -lgdi32 -luser32
     guest folders -lshell32 -lole32 -luuid
     guest records -lole32 -loleaut32 -luuid
     guest contexts -luser32

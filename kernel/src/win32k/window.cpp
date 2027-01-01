@@ -279,12 +279,12 @@ Window* Window::top() {
     return w;
 }
 
-// Since Windows 11 24H2 the desktop is made of such layers: the icons are one, and programs with moving wallpapers put theirs below.
+// A layered child has its own redirected bitmap, including when its parent also has a bitmap.
 // A child that has no bitmap either is none: it shows its visuals only, as the ones do that Edge has in its menus.
 bool Window::layer() const {
     constexpr u32 kLayered = 0x80000 /*WS_EX_LAYERED*/, kNoBitmap = 0x200000 /*WS_EX_NOREDIRECTIONBITMAP*/;
     const Window* p = parent();
-    return p && p->top_level() && (exstyle() & (kLayered | kNoBitmap)) == kLayered && (p->exstyle() & kNoBitmap);
+    return p && p->top_level() && (exstyle() & (kLayered | kNoBitmap)) == kLayered;
 }
 
 Window* Window::canvas() {

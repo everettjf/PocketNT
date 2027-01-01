@@ -1,0 +1,7 @@
+two committed visual consumers: 1
+outside remains ordinary HWND input: 1
+peeked input rejected after detach: 1
+hit test disabled affects only bound visual: 1
+detached sink no longer receives frames: 1
+destroyed sink HWND rejected: 1
+[exit 0]

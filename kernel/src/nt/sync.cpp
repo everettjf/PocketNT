@@ -652,7 +652,23 @@ NTSYS(NtDuplicateObject) {
         if (access & ~generic_rights(e.access, kSectionRights) & ~obj->grantable & 0xFFFF) return st::ACCESS_DENIED;
     }
     NTSTATUS result = st::SUCCESS;
-    if (dst_proc) {
+    if (obj->type == ObjType::Composition && !(options & DUPLICATE_SAME_ACCESS)) {
+        // A sink maps generic read/write/execute to READ_CONTROL + 1/2/0.
+        // A native object DACL can authorize a fresh grant even from a limited
+        // handle. We do not have such a validated DACL: never grant more
+        // access than the source held. These are the observed desktop forms.
+        constexpr u32 generic_r = 0x80000000u, generic_w = 0x40000000u, generic_x = 0x20000000u;
+        constexpr u32 maximum = 0x02000000u, read_control = 0x20000u, specific = 3u;
+        if (access & ~(generic_r | generic_w | generic_x | maximum | read_control | specific | 4u))
+            result = st::ACCESS_DENIED;
+        u32 granted = access & (specific | read_control);
+        if (access & generic_r) granted |= read_control | 1u;
+        if (access & generic_w) granted |= read_control | 2u;
+        if (access & generic_x) granted |= read_control;
+        if (granted & ~(e.access & obj->grantable)) result = st::ACCESS_DENIED;
+        access = granted;
+    }
+    if (nt_success(result) && dst_proc) {
         ke::Message q, a;
         SpecHandle h;
         h.access = access;
@@ -667,7 +683,7 @@ NTSYS(NtDuplicateObject) {
             else result = a.status;
             if (nt_success(result) && out) *gp<u64>(out) = a.a[0];
         }
-    } else if (out) {
+    } else if (nt_success(result) && out) {
         put_word(out, handles().insert(obj, access, c.arg32(5)));
     }
     if ((options & DUPLICATE_CLOSE_SOURCE) && !src_proc) close_handle(src, dst_proc != nullptr);

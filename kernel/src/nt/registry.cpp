@@ -2,6 +2,8 @@
 #include <cstring>
 
 #include "../fs.hpp"
+#include "../file.hpp"
+#include "../nas.hpp"
 #include "../log.hpp"
 #include "../registry.hpp"
 #include "../syscall.hpp"
@@ -570,6 +572,21 @@ static NTSTATUS unload_key(u64 target) {
     RegistryLock lk;
     std::shared_ptr<RegNode> n;
     return nt_success(reg_open(path, false, n)) && n && (reg_is_users(*n) || reg_is_app_hive(*n)) ? st::SUCCESS : st::ACCESS_DENIED;
+}
+
+NTSYS(NtSaveKeyEx) {
+    if (c.arg32(2) != 2) return st::NOT_IMPLEMENTED;
+    NTSTATUS s;
+    auto k = key_of(c.arg(0), s);
+    if (!k) return s;
+    auto f = ref_as<File>(c.arg(1), ObjType::File, s);
+    if (!f) return s;
+    if (f->dev != Device::Disk || f->directory || on_nas(f->host_path) || !(f->access & 0x50000002))
+        return st::ACCESS_DENIED;
+    s = reg_save_app_hive(*k->node, f->fd);
+    PN_INFO("[registry] save app hive: %08x", s);
+    if (nt_success(s)) f->changed = true;
+    return s;
 }
 
 NTSYS(NtLoadKey) { return load_key(c.arg(0), c.arg(1), 0, 0, 0); }

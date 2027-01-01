@@ -64,6 +64,17 @@ done
 [[ -f "$ROOT/driver/vulkan/pntvk.json" ]] && cp "$ROOT/driver/vulkan/pntvk.json" "$OUT/apk/assets/"
 # Without what only a debugger needs; the files in build/android keep it.
 NDK="${ANDROID_NDK_HOME:-$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1)}"
+# Optional read-only SMB3 mapping. See docs/network-drives.md for the dependency.
+if [[ -n "${LIBSMB2_SOURCE:-}" ]]; then
+  cmake -S "$ROOT/app/nas" -B "$ROOT/build/nas" -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DANDROID_STL=c++_static \
+    -DCMAKE_BUILD_TYPE=Release -DLIBSMB2_SOURCE:PATH="$LIBSMB2_SOURCE"
+  cmake --build "$ROOT/build/nas" --target pntnas
+  cp "$ROOT/build/nas/pntnas" "$OUT/apk/lib/arm64-v8a/libnas.so"
+  zig cc -target aarch64-windows-gnu -Os -shared "$ROOT/app/nas/provider.c" \
+    -o "$OUT/apk/assets/pntnas.dll" -lkernel32 -luser32 -lshell32 -lcredui -lole32
+fi
 STRIP="$(ls "$NDK"/toolchains/llvm/prebuilt/*/bin/llvm-strip 2>/dev/null | head -1 || true)"
 [[ -n "$STRIP" ]] && "$STRIP" --strip-debug "$OUT"/apk/lib/arm64-v8a/*.so
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
