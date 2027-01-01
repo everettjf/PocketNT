@@ -226,11 +226,15 @@ int main() {
         ImageCopy copies[2] = {{0, 0, 0, 1, 0, 0, 1, 0, 0, 0, kSize, kSize, 1}, {kPart, 40, 0, 1, 0, 0, 1, 28, 32, 0, 16, 8, 1}};
         call("vkCmdCopyImageToBuffer", commands, image, 6u, a, 2u, copies);
     }));
+    // A fence also has to make GPU writes visible when memory was already mapped.
+    p = nullptr;
+    const int mapped = call("vkMapMemory", g_device, memory[1], uint64_t{0}, kAll, 0u, &p);
+    if (mapped || !p) return show("mapped", mapped), 3;
     show("buffer copied", submit(commands, fence, [&] {
         BufferCopy all{0, 0, kAll};
         call("vkCmdCopyBuffer", commands, a, b, 1u, &all);
     }));
-    show("mapped", call("vkMapMemory", g_device, memory[1], uint64_t{0}, kAll, 0u, &p));
+    show("mapped", mapped);
     const auto* seen = static_cast<const uint8_t*>(p);
     const auto at_pixel = [&](uint32_t x, uint32_t y) { return seen + (y * kSize + x) * 4; };
     pixel("center", at_pixel(32, 32));

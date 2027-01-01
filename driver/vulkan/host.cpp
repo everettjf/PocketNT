@@ -109,12 +109,83 @@ struct Memory {
     uint8_t* host = nullptr;    // mapped by the driver
     uint8_t* shared = nullptr;  // the same as `fd`
     std::vector<uint8_t> last;  // Way::Copies: what both were at the last time
+#ifdef __OHOS__
+    uint64_t write_begin = UINT64_MAX, write_end = 0;
+#endif
 };
 std::mutex g_memory_lock;
 std::map<VkDeviceMemory, Memory> g_memory;
-std::map<uint32_t, std::pair<int, uint64_t>> g_maps;  // by their numbers
+struct Descriptor {
+    int fd;
+    uint64_t size;
+    uint32_t flags;
+};
+std::map<uint32_t, Descriptor> g_maps;  // by their numbers
 uint32_t g_next_map = 1;
 int g_copies = 0;
+
+#ifdef __OHOS__
+struct BufferAccess {
+    VkDevice device;
+    uint64_t size;
+    bool writable;
+};
+std::map<VkBuffer, BufferAccess> g_buffer_access;  // protected by g_memory_lock
+bool g_sparse_bindings = false;
+
+void buffer_created(VkDevice d, VkBuffer buffer, const VkBufferCreateInfo& info) {
+    constexpr auto reads = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
+        VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+    std::lock_guard g(g_memory_lock);
+    g_buffer_access[buffer] = {d, info.size, info.pNext || (info.usage & ~reads)};
+}
+
+// A fence can make any GPU write visible, even from a buffer that has since
+// been destroyed. Keep the bounds until the allocation itself is freed.
+void gpu_writes(VkDeviceMemory memory, VkBuffer buffer = 0, uint64_t offset = 0) {
+    auto mem = g_memory.find(memory);
+    if (mem == g_memory.end()) return;
+    auto& m = mem->second;
+    auto b = g_buffer_access.find(buffer);
+    if (b == g_buffer_access.end()) {
+        m.write_begin = 0, m.write_end = m.size;  // images and unknown bindings
+    } else if (b->second.writable && offset < m.size) {
+        m.write_begin = std::min(m.write_begin, offset);
+        m.write_end = std::max(m.write_end, offset + std::min(b->second.size, m.size - offset));
+    }
+}
+
+void track_bindings(Call call, const Get& request) {
+    Get c;
+    c.start(request.at, request.end - request.at);
+    VkDevice d = nullptr;
+    c.handle(d);
+    std::lock_guard g(g_memory_lock);
+    if (call == Call::BindBufferMemory || call == Call::BindImageMemory) {
+        uint64_t object = 0, offset = 0;
+        VkDeviceMemory memory = 0;
+        c.raw(object);
+        c.raw(memory);
+        c.raw(offset);
+        if (!c.failed) gpu_writes(memory, call == Call::BindBufferMemory ? object : 0, offset);
+    } else {
+        uint32_t count = 0;
+        c.raw(count);
+        if (call == Call::BindBufferMemory2) {
+            const VkBindBufferMemoryInfo* binds = nullptr;
+            c.list(binds, count);
+            for (uint32_t i = 0; !c.failed && binds && i < count; ++i)
+                gpu_writes(binds[i].memory, binds[i].buffer, binds[i].memoryOffset);
+        } else {
+            const VkBindImageMemoryInfo* binds = nullptr;
+            c.list(binds, count);
+            for (uint32_t i = 0; !c.failed && binds && i < count; ++i)
+                gpu_writes(binds[i].memory);
+        }
+    }
+}
+#endif
 
 int make_shared(uint64_t size) {
     const int fd = int(syscall(SYS_memfd_create, "pntvk-memory", MFD_CLOEXEC));
@@ -148,6 +219,10 @@ void to_gpu() {
     std::lock_guard g(g_memory_lock);
     for (auto& [h, m] : g_memory) {
         if (m.last.empty()) continue;
+#ifdef __OHOS__
+        // The application's flush call makes non-coherent writes visible.
+        if (!m.coherent) continue;
+#endif
         sync_copy(m, 0, m.size, false);
         if (!m.coherent) {
             const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, h, 0, VK_WHOLE_SIZE};
@@ -160,6 +235,16 @@ void from_gpu() {
     std::lock_guard g(g_memory_lock);
     for (auto& [h, m] : g_memory) {
         if (m.last.empty()) continue;
+#ifdef __OHOS__
+        // Non-coherent reads are requested explicitly. For coherent memory,
+        // the driver can only have changed storage bound for GPU writes.
+        if (!m.coherent) continue;
+        if (!g_sparse_bindings) {
+            if (m.write_begin < m.write_end)
+                sync_copy(m, m.write_begin, m.write_end - m.write_begin, true);
+            continue;
+        }
+#endif
         if (!m.coherent) {
             const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, h, 0, VK_WHOLE_SIZE};
             vk.InvalidateMappedMemoryRanges(m.device, 1, &all);
@@ -268,7 +353,7 @@ MapReply map(VkDevice d, VkDeviceMemory h) {
             __atomic_fetch_add(&g_copies, 1, __ATOMIC_ACQ_REL);
         }
         m.id = g_next_map++;
-        g_maps[m.id] = {m.fd, (m.size + 4095) & ~4095ull};
+        g_maps[m.id] = {m.fd, (m.size + 4095) & ~4095ull, 0};
     }
     return {(m.size + 4095) & ~4095ull, m.id, !m.coherent || !m.last.empty()};
 }
@@ -423,7 +508,13 @@ VkResult make_device(VkPhysicalDevice pd, const VkDeviceCreateInfo& asked, VkDev
     };
     for (uint32_t i = 0; i < asked.enabledExtensionCount; ++i) {
         const std::string_view n = asked.ppEnabledExtensionNames[i];
-        if (n == "VK_KHR_swapchain" || n == "VK_KHR_swapchain_mutable_format") continue;  // ours
+        if (n == "VK_KHR_swapchain") {
+#ifdef __OHOS__
+            add("VK_OHOS_external_memory");
+#endif
+            continue;
+        }
+        if (n == "VK_KHR_swapchain_mutable_format") continue;  // ours
         if (std::none_of(std::begin(kDeviceExtensions), std::end(kDeviceExtensions), [&](const char* e) { return n == e; }) ||
             !has(there, asked.ppEnabledExtensionNames[i]))
             return VK_ERROR_EXTENSION_NOT_PRESENT;
@@ -559,6 +650,24 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
     VkDevice d = nullptr;
     VkResult r = VK_SUCCESS;
     switch (call) {
+    case Call::QueueSubmit: {
+        VkQueue queue = nullptr;
+        uint32_t count = 0;
+        const VkSubmitInfo* submits = nullptr;
+        VkFence fence = 0;
+        VkBool32 upload = VK_TRUE;
+        c.handle(queue);
+        c.raw(count);
+        c.list(submits, count);
+        c.raw(fence);
+        if (c.at != c.end) c.raw(upload);
+        if (c.failed || !vk.QueueSubmit) return false;
+        if (upload) to_gpu();
+        std::lock_guard turn(g_queue);
+        r = vk.QueueSubmit(queue, count, submits, fence);
+        out.raw(said(r));
+        return true;
+    }
     case Call::EnumeratePhysicalDevices: {
         VkPhysicalDevice all[16];
         uint32_t n = 16;
@@ -621,6 +730,9 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
                 if (i->second.device == d) drop(i->second), i = g_memory.erase(i);
                 else ++i;
             }
+#ifdef __OHOS__
+            std::erase_if(g_buffer_access, [d](const auto& b) { return b.second.device == d; });
+#endif
         }
         {
             std::lock_guard g(g_devices_lock);
@@ -643,13 +755,41 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
     case Call::CreateBuffer: {
         const VkBufferCreateInfo* info = nullptr;
         VkBuffer b = 0;
+        VkBuffer* output = nullptr;
         c.handle(d);
         c.list(info, 1);
+        c.room(output, 1);
         if (c.failed || !info) return false;
+        // The generated request includes output space before the private tag.
+        if (c.at != c.end) {
+            VkBool32 native = VK_FALSE;
+            c.raw(native);
+            if (c.failed || !native) return false;
+            NativePresentReply reply{};
+#ifdef __OHOS__
+            const uint64_t size = (info->size + 4095) & ~4095ull;
+            if (info->size && info->size <= INT32_MAX && size <= INT32_MAX) {
+                int fd = host_native_present(d, size, reply.buffer, reply.memory);
+                if (fd >= 0) {
+                    std::lock_guard g(g_memory_lock);
+                    const uint32_t id = g_next_map++;
+                    auto& m = g_memory[reply.memory];
+                    m.device = d, m.size = size, m.fd = fd, m.id = id;
+                    g_maps[id] = {fd, size, kNativePresent};
+                    reply.size = size, reply.id = id;
+                }
+            }
+#endif
+            out.raw(reply);
+            return true;
+        }
         VkBufferCreateInfo ci = *info;
         const VkExternalMemoryBufferCreateInfo ex{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, ci.pNext, uint32_t(g_kind)};
         if (g_way != Way::Copies && !(ci.flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT)) ci.pNext = &ex;
         r = vk.CreateBuffer(d, &ci, nullptr, &b);
+#ifdef __OHOS__
+        if (r == VK_SUCCESS) buffer_created(d, b, *info);
+#endif
         out.raw(r);
         const VkBuffer* made = &b;
         out.list(made, 1);
@@ -812,7 +952,26 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
 
 bool run(Call call, Get& c, Put<false>& out) {
     t_call = call;
-    if (call == Call::QueueSubmit || call == Call::QueueSubmit2) to_gpu();
+#ifdef __OHOS__
+    if (call == Call::BindBufferMemory || call == Call::BindBufferMemory2 ||
+        call == Call::BindImageMemory || call == Call::BindImageMemory2)
+        track_bindings(call, c);
+    if (call == Call::DestroyBuffer || call == Call::QueueBindSparse) {
+        std::lock_guard g(g_memory_lock);
+        if (call == Call::DestroyBuffer) {
+            Get args;
+            args.start(c.at, c.end - c.at);
+            args.number();  // the device
+            VkBuffer buffer = 0;
+            args.raw(buffer);
+            if (!args.failed) g_buffer_access.erase(buffer);
+        } else {
+            // Sparse resources can change their backing without either bind call.
+            g_sparse_bindings = true;
+        }
+    }
+#endif
+    if (call == Call::QueueSubmit2) to_gpu();
     bool done = false;
     if (!own(call, c, out, done)) return false;
     if (!done && !carried(call, c, out, nullptr)) return false;
@@ -886,7 +1045,8 @@ void give_descriptor(int socket, const MapRequest& r) {
     int fd = -1;
     {
         std::lock_guard g(g_memory_lock);
-        if (auto i = g_maps.find(r.id); i != g_maps.end() && i->second.second == r.size) id = r.id, fd = dup(i->second.first);
+        if (auto i = g_maps.find(r.id); i != g_maps.end() && i->second.size == r.size && i->second.flags == r.flags)
+            id = r.id, fd = dup(i->second.fd);
     }
     iovec io{&id, sizeof id};
     alignas(cmsghdr) char room[CMSG_SPACE(sizeof(int))] = {};
@@ -917,6 +1077,9 @@ int pocketnt_vulkan_run(int socket_fd, int memory_fd) {
     auto* header = static_cast<Header*>(p);
     auto* channels = reinterpret_cast<Channel*>(static_cast<uint8_t*>(p) + kHeaderBytes);
     header->version = kProtocolVersion;
+#ifdef __OHOS__
+    header->features = kNativePresent;
+#endif
     const bool good = host_start();
     struct sigaction s {};
     s.sa_sigaction = ends;

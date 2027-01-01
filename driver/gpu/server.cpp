@@ -35,7 +35,7 @@
 struct AHardwareBuffer;
 #endif
 #ifdef __OHOS__
-#include "ohos_memory.hpp"
+#include "../common/ohos_memory.hpp"
 #endif
 
 #include <algorithm>

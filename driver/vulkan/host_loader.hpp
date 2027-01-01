@@ -1,5 +1,6 @@
 // The host's Vulkan, as host.cpp needs it. It is apart since that has types of its own (gen/types.hpp), and not those of the host's headers.
 #pragma once
+#include <stdint.h>
 
 using HostCall = void (*)();
 
@@ -7,3 +8,6 @@ bool host_start();                       // finds a driver, and makes an instanc
 HostCall host_call(const char* name);    // of the instance
 void* host_instance();
 void host_describe();                    // for --probe
+#ifdef __OHOS__
+int host_native_present(void* device, uint64_t size, uint64_t& buffer, uint64_t& memory);
+#endif
