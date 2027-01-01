@@ -400,6 +400,7 @@ static NSString* const kLatest = @"https://github.com/everettjf/PocketNT/release
 
 int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);
+    raise_nofile();
     @autoreleasepool {
         [NSApplication sharedApplication];
         static App* app;

@@ -199,6 +199,7 @@ static void usage(void) {
 }
 
 int main(int argc, char** argv) {
+    raise_nofile();
     char self[PATH_MAX], home[PATH_MAX];
     uint32_t size = sizeof self;
     if (_NSGetExecutablePath(self, &size) != 0 || !realpath(self, home)) fail("where am I?");

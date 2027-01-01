@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <mach/mach_time.h>
 #include <poll.h>
 #include <signal.h>
@@ -11,8 +12,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -48,6 +51,22 @@ uint64_t awake(void) {
 }
 
 // ---- the machine ----
+
+// Finder and launchd start apps with a soft limit of 256 open files, while libkrun's event pipes and virtiofs need more.
+void raise_nofile(void) {
+    struct rlimit r;
+    if (getrlimit(RLIMIT_NOFILE, &r) != 0) return;
+    int most = 65536;
+    size_t n = sizeof most;
+    if (sysctlbyname("kern.maxfilesperproc", &most, &n, NULL, 0) == 0 && (most <= 0 || most > 65536)) most = 65536;
+    const rlim_t want = (rlim_t)most < r.rlim_max ? (rlim_t)most : r.rlim_max;
+    if (want <= r.rlim_cur) return;
+    struct rlimit to = {.rlim_cur = want, .rlim_max = r.rlim_max};
+    if (setrlimit(RLIMIT_NOFILE, &to) != 0 && (rlim_t)OPEN_MAX > r.rlim_cur) {
+        to.rlim_cur = (rlim_t)OPEN_MAX < r.rlim_max ? (rlim_t)OPEN_MAX : r.rlim_max;
+        setrlimit(RLIMIT_NOFILE, &to);
+    }
+}
 
 // Everybody who means the same disk has to find the same socket, whatever TMPDIR is.
 void find_machine(const char* home, const char* disk) {

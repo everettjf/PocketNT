@@ -11,6 +11,7 @@ uint64_t awake(void);  // while the Mac was awake
 bool write_all(int fd, const void* p, size_t n);
 bool read_all(int fd, void* p, size_t n);
 
+void raise_nofile(void);
 void find_machine(const char* home, const char* disk);
 int stop_machine(void);
 enum { WINDOWS, PLAIN, ALONE };  // struct pnt_run.plain
