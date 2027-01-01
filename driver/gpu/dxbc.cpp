@@ -546,9 +546,24 @@ private:
         }
         return v;
     }
+    u32 blend_args_ = 0, blend_input_ = 0;
+    u32 blend_argument(u32 i) {
+        if (!blend_args_) {
+            const u32 block = m_.own_type(OpTypeStruct, {m_.f32(4), m_.uint(), m_.uint(), m_.uint()});
+            m_.decorate(block, Block);
+            m_.decorate_member(block, 0, Offset, {0});
+            for (u32 j = 1; j < 4; ++j) m_.decorate_member(block, j, Offset, {12 + 4 * j});
+            blend_args_ = m_.global(PushConstant, block);
+        }
+        const u32 ty = i ? m_.uint() : m_.f32(4);
+        const u32 address = m_.op(OpAccessChain, m_.pointer(PushConstant, ty), {blend_args_, m_.cu(i)});
+        return m_.op(OpLoad, ty, {address});
+    }
+
     u32 builtin_uint(u32 b) {
         if (inner_ && b == BPrimitiveId) return get(primitive_);
         if (inner_ && b == BInvocationId) return get(copy_);
+        if (b == BPrimitiveId && stage_ == Stage::Pixel && key_.signed_blend.op) return blend_argument(1);
         u32 v = builtin(b, Input, m_.sint(), true);
         if (b == BPrimitiveId && stage_ == Stage::Pixel) m_.cap(g_no_geometry ? 3 : 2);  // Geometry, or Tessellation: either will do
         return m_.op(OpBitcast, m_.uint(), {m_.op(OpLoad, m_.sint(), {v})});
@@ -614,7 +629,8 @@ private:
         }
         bool linked = r.system.empty() || r.plain || key_.link_all || stage_ == Stage::Hull;
         const bool weighted = stage_ == Stage::Pixel && i < 2 && (key_.source_rgb || key_.source_alpha);
-        if (linked && !(weighted && i == 1)) {
+        const bool blending = stage_ == Stage::Pixel && key_.signed_blend.op;
+        if (linked && !((weighted || blending) && i == 1)) {
             u32 ty = type(t, 4);
             if (stage_ == Stage::Hull) ty = m_.array(ty, std::max(out_points_, 1u));
             r.link = m_.global(Output, ty);
@@ -628,7 +644,8 @@ private:
             info_.outputs |= 1u << (i & 31);
         }
         if (stage_ == Stage::Hull) return r;
-        bool direct = !weighted && r.system.empty() && t == F && !index_out_ && key_.so.empty();
+        const bool packed = stage_ == Stage::Pixel && i < 8 && (key_.signed_targets >> i & 1);
+        bool direct = !packed && !weighted && r.system.empty() && t == F && !index_out_ && key_.so.empty();
         if (direct) {
             r.var = r.link;
             r.storage = Output;
@@ -750,7 +767,10 @@ private:
                         m_.cap(4427);  // DrawParameters
                         b = m_.op(OpLoad, m_.sint(), {builtin(vertex ? BBaseVertex : BBaseInstance, Input, m_.sint())});
                     }
-                    one(m_.op(OpISub, m_.sint(), {a, b}));
+                    u32 id = m_.op(OpISub, m_.sint(), {a, b});
+                    if (key_.split_primitive_ids)
+                        id = m_.op(OpIAdd, m_.sint(), {id, m_.op(OpBitcast, m_.sint(), {blend_argument(vertex ? 2 : 3)})});
+                    one(id);
                     break;
                 }
                 case N_PRIMITIVE_ID: one(builtin_uint(BPrimitiveId)); break;
@@ -838,6 +858,72 @@ private:
         return m_.op(OpFMul, vec, {source, scale});
     }
 
+    u32 blend_signed(u32 source) {
+        const u32 vec = m_.f32(4);
+        const u32 zero = m_.null(vec), one = m_.splat(m_.cf(1), vec, 4);
+        m_.cap(40);  // InputAttachment
+        const u32 image = m_.type(OpTypeImage, {m_.f32(), 6, 0, 0, 0, 2, 0});  // SubpassData
+        if (!blend_input_) {
+            blend_input_ = m_.global(UniformConstant, image);
+            m_.decorate(blend_input_, InputAttachmentIndex, {0});
+            slot(Kind::InputAttachment, Tex2D, 0, kAttachment, blend_input_);
+        }
+        const u32 tile = m_.op(OpLoad, image, {blend_input_});
+        u32 dest = m_.op(OpImageRead, vec, {tile, m_.null(m_.sint(2))});
+        const auto second_output = out_.find(1);
+        const u32 weight = second_output == out_.end() ? zero : m_.op(OpLoad, vec, {second_output->second.var});
+
+        dest = m_.glsl(UnpackSnorm4x8, vec, {m_.glsl(PackUnorm4x8, m_.uint(), {dest})});
+        const u32 low = m_.splat(m_.cf(-1.f), vec, 4);
+        const auto clamp = [&](u32 v) { return m_.glsl(NClamp, vec, {v, low, one}); };
+        source = clamp(source);
+        const u32 second = clamp(weight);
+        u32 blend_constant = 0;
+        const auto constant = [&] {
+            if (!blend_constant) blend_constant = clamp(blend_argument(0));
+            return blend_constant;
+        };
+        const auto alpha = [&](u32 v) { return m_.op(OpVectorShuffle, vec, {v, v, 3, 3, 3, 3}); };
+        const auto inverse = [&](u32 v) { return m_.op(OpFSub, vec, {one, v}); };
+        const auto factor = [&](u32 f) -> u32 {
+            switch (f) {
+            case 1: return zero;
+            case 2: return one;
+            case 3: return source;
+            case 4: return inverse(source);
+            case 5: return alpha(source);
+            case 6: return inverse(alpha(source));
+            case 7: return alpha(dest);
+            case 8: return inverse(alpha(dest));
+            case 9: return dest;
+            case 10: return inverse(dest);
+            case 11: {
+                u32 rgb = m_.glsl(NMin, vec, {alpha(source), inverse(alpha(dest))});
+                return m_.op(OpVectorShuffle, vec, {rgb, one, 0, 1, 2, 7});
+            }
+            case 14: return constant();
+            case 15: return inverse(constant());
+            case 16: return second;
+            case 17: return inverse(second);
+            case 18: return alpha(second);
+            case 19: return inverse(alpha(second));
+            default: return one;
+            }
+        };
+        const auto apply = [&](u32 sf, u32 df, u32 op) {
+            if (op == 4 || op == 5) return m_.glsl(op == 4 ? NMin : NMax, vec, {source, dest});
+            const u32 s = m_.op(OpFMul, vec, {source, factor(sf)});
+            const u32 d = m_.op(OpFMul, vec, {dest, factor(df)});
+            if (op == 2) return m_.op(OpFSub, vec, {s, d});
+            if (op == 3) return m_.op(OpFSub, vec, {d, s});
+            return m_.op(OpFAdd, vec, {s, d});
+        };
+        const auto& blend = key_.signed_blend;
+        const u32 rgb = apply(blend.src, blend.dst, blend.op);
+        const u32 a = apply(blend.src_alpha, blend.dst_alpha, blend.op_alpha);
+        return m_.op(OpVectorShuffle, vec, {rgb, a, 0, 1, 2, 7});
+    }
+
     // Copies the output registers to where Vulkan looks for them: at the end, or for each vertex emitted.
     void store_outputs() {
         if (stage_ == Stage::Hull) return;
@@ -865,6 +951,9 @@ private:
             if (r.link && (r.link != r.var || out_array_)) {
                 u32 v = whole();
                 if (i == 0 && (key_.source_rgb || key_.source_alpha)) v = weighted_source(v);
+                if (i == 0 && key_.signed_blend.op) v = blend_signed(v);
+                if (stage_ == Stage::Pixel && i < 8 && (key_.signed_targets >> i & 1))
+                    v = m_.glsl(UnpackUnorm4x8, m_.f32(4), {m_.glsl(PackSnorm4x8, m_.uint(), {v})});
                 m_.put(OpStore, {r.link, as(v, F, T(r.link_type), 4)});
             }
             for (auto& s : r.system) {

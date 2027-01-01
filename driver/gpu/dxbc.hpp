@@ -12,7 +12,7 @@ using u8 = uint8_t;
 using u32 = uint32_t;
 
 enum class Stage : u8 { Pixel = 0, Vertex = 1, Geometry = 2, Hull = 3, Domain = 4, Compute = 5 };
-enum class Kind : u8 { Constants, Sampler, Texture, TypedBuffer, RawBuffer, Image, ImageBuffer, RwBuffer, Counter, Arguments, Instance };
+enum class Kind : u8 { Constants, Sampler, Texture, TypedBuffer, RawBuffer, Image, ImageBuffer, RwBuffer, Counter, Arguments, Instance, InputAttachment };
 // As the bytecode numbers them (D3D10_SB_RESOURCE_DIMENSION).
 enum Dim : u8 { Unknown, Buffer, Tex1D, Tex2D, Tex2DMS, Tex3D, Cube, Tex1DArray, Tex2DArray, Tex2DMSArray, CubeArray };
 
@@ -27,6 +27,7 @@ constexpr u32 kMostParts = 32;
 // Where a slot is in its stage's descriptor set.
 constexpr u32 kConstants = 0, kSamplers = 16, kResources = 32, kUavs = 160, kCounters = 224, kBorder = 288;
 constexpr u32 kArguments = kBorder + 16, kInstances = kArguments + 1;
+constexpr u32 kAttachment = kInstances + 32;
 
 struct Slot {
     Kind kind;
@@ -64,6 +65,10 @@ struct SteppedInput {
     u32 stride = 0, bytes = 0, padding = 0;
     bool operator==(const SteppedInput&) const = default;
 };
+struct SignedBlend {
+    u8 src = 0, dst = 0, op = 0, src_alpha = 0, dst_alpha = 0, op_alpha = 0;
+    bool operator==(const SignedBlend&) const = default;
+};
 
 struct Key {
     u8 in[32] = {};             // vertex shader: the type of each input register: 0 float, 1 unsigned, 2 signed
@@ -73,6 +78,9 @@ struct Key {
     bool second_first = false;  // pixel shader: o1 goes where o0 does, for GPUs without dual source blending
     u8 source_rgb = 0, source_alpha = 0;  // source weights applied by the shader
     bool source_unorm = false;
+    u8 signed_targets = 0;      // encode signed bytes into byte-compatible UNORM attachments
+    SignedBlend signed_blend;
+    bool split_primitive_ids = false;
     bool linked_id = false;     // pixel shader: the primitive's number comes in its register, from a merged shader
     u8 patch = 0;               // hull shader: control points that come in
     u8 clip[32] = {};           // pixel shader: the clip distances in each register, for GPUs that do not clip with them
@@ -88,7 +96,8 @@ struct Key {
     bool operator==(const Key& o) const {
         if (first_instance != o.first_instance || stepped != o.stepped) return false;
         if (texels != o.texels || borders != o.borders) return false;
-        if (source_rgb != o.source_rgb || source_alpha != o.source_alpha || source_unorm != o.source_unorm) return false;
+        if (source_rgb != o.source_rgb || source_alpha != o.source_alpha || source_unorm != o.source_unorm || signed_targets != o.signed_targets) return false;
+        if (signed_blend != o.signed_blend || split_primitive_ids != o.split_primitive_ids) return false;
         if (link_all != o.link_all || dual_source != o.dual_source || second_first != o.second_first || linked_id != o.linked_id || patch != o.patch || pass != o.pass || so_id != o.so_id) return false;
         for (int i = 0; i < 32; ++i) if (in[i] != o.in[i] || clip[i] != o.clip[i]) return false;
         for (int i = 0; i < 8; ++i) if (out[i] != o.out[i]) return false;

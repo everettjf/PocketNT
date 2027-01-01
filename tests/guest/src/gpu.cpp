@@ -268,7 +268,57 @@ static void dual(Dev& v, Out&) {
     constants(v);
     v.c->Draw(3, 0);
 }
+static void signed_multisample(Dev& v) {
+    constexpr auto kSigned = DXGI_FORMAT_R8G8B8A8_SNORM;
+    UINT q = 0, support = 0;
+    CK(v.d->CheckFormatSupport(kSigned, &support));
+    CK(v.d->CheckMultisampleQualityLevels(kSigned, 4, &q));
+    if (!q || !(support & D3D11_FORMAT_SUPPORT_RENDER_TARGET)) return;
+    auto* t = texture(v, S, S, DXGI_FORMAT_R8G8B8A8_TYPELESS, 1, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0, 4);
+    auto* flat = texture(v, S, S, kSigned, 1, 1, 0, 0);
+    if (!t || !flat) return;
+    D3D11_RENDER_TARGET_VIEW_DESC view = {kSigned, D3D11_RTV_DIMENSION_TEXTURE2DMS};
+    ID3D11RenderTargetView* r = 0;
+    CK(v.d->CreateRenderTargetView(t, &view, &r));
+    v.c->OMSetRenderTargets(1, &r, 0);
+    shaders(v, "float4 x(uint s : SV_SampleIndex) : SV_Target { return float4(s < 2 ? -1 : 1, s == 2 ? 1 : -1, -.5, 1); }", "full", "x");
+    constants(v);
+    v.c->Draw(3, 0);
+    D3D11_BLEND_DESC blend = {};
+    blend.RenderTarget[0] = {TRUE, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD, 15};
+    ID3D11BlendState* b = 0;
+    CK(v.d->CreateBlendState(&blend, &b));
+    v.c->OMSetBlendState(b, 0, ~0u);
+    shaders(v, "", "full", "color");
+    constants(v, 0, 0, 0, 0, 0, 0, .25f, 1);
+    v.c->Draw(3, 0);
+    v.c->OMSetRenderTargets(0, 0, 0);
+    v.c->ResolveSubresource(flat, 0, t, 0, kSigned);
+    D3D11_TEXTURE2D_DESC desc = {S, S, 1, 1, kSigned, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ};
+    ID3D11Texture2D* staging = 0;
+    CK(v.d->CreateTexture2D(&desc, 0, &staging));
+    v.c->CopyResource(staging, flat);
+    D3D11_MAPPED_SUBRESOURCE m;
+    CK(v.c->Map(staging, 0, D3D11_MAP_READ, 0, &m));
+    const int expected[] = {0, -64, -32, 127};
+    for (UINT y = 0; y < S && !g_failed; ++y) {
+        const auto* row = static_cast<const signed char*>(m.pData) + y * m.RowPitch;
+        for (UINT x = 0; x < S && !g_failed; ++x)
+            for (UINT c = 0; c < 4; ++c)
+                if (abs(row[4 * x + c] - expected[c]) > 1) {
+                    printf("    %s: signed resolve at %u,%u channel %u: %d, not %d\n", g_where, x, y, c, row[4 * x + c], expected[c]);
+                    g_failed = true;
+                    break;
+                }
+    }
+    v.c->Unmap(staging, 0);
+    staging->Release(), b->Release(), r->Release(), flat->Release(), t->Release();
+}
+
 static void multisample(Dev& v, Out& o) {
+    signed_multisample(v);
+    v.c->ClearState();
+    viewport(v);
     UINT q = 0;
     CK(v.d->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM, 4, &q));
     ID3D11Texture2D* t = texture(v, S, S, DXGI_FORMAT_R8G8B8A8_UNORM, 1, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0, 4);
