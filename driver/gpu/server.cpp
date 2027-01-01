@@ -2969,7 +2969,7 @@ bool two_passes() {
     auto& b = blend->is.target[0];
     auto second = [](u32 f) { return f >= 16; };
     auto fixed = [](u32 f) { return f == 1 || f == 2 || f == 14 || f == 15; };
-    auto own = [&](u32 f) { return fixed(f) || (f >= 3 && f <= 6); };
+    auto own = [&](u32 f) { return fixed(f) || second(f) || (f >= 3 && f <= 6); };
     if (!second(b.dst) && !second(b.dst_alpha)) return false;
     if (b.op > 1 || b.op_alpha > 1 || !own(b.src) || !own(b.src_alpha)) return false;
     if (!(second(b.dst) || fixed(b.dst)) || !(second(b.dst_alpha) || fixed(b.dst_alpha))) return false;
@@ -3037,6 +3037,30 @@ bool prepare_pipeline() {
             key[0].second_first = true;
         } else {
             b.dst = b.dst_alpha = 2;
+        }
+    }
+    if (auto& b = k.blend[0]; b.enable && !g_first_pass && !g_can.dualSrcBlend && (b.src >= 16 || b.src_alpha >= 16)) {
+        // Bake the second source's weights into the first color. The
+        // destination must not depend on that unweighted color afterwards.
+        auto independent = [](u32 f) { return f <= 2 || (f >= 7 && f <= 10) || f == 14 || f == 15; };
+        if (independent(b.dst) && independent(b.dst_alpha)) {
+            if (b.src >= 16 || (b.src_alpha >= 16 && (b.src == 5 || b.src == 6))) {
+                key[0].source_rgb = b.src;
+                b.src = 2;
+            }
+            if (b.src_alpha >= 16) {
+                key[0].source_alpha = b.src_alpha;
+                b.src_alpha = 2;
+            }
+            switch (k.color[0]) {
+            case VK_FORMAT_R8G8B8A8_SRGB: case VK_FORMAT_B8G8R8A8_SRGB:
+            case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_B8G8R8A8_UNORM:
+            case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R8_UNORM: case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+            case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16_UNORM: case VK_FORMAT_R16_UNORM:
+                key[0].source_unorm = true;
+                break;
+            default: break;
+            }
         }
     }
     if (auto* v = g_views.get(x.targets.depth); v && v->view) {

@@ -46,6 +46,8 @@ struct Key {
     bool link_all = false;      // the next stage is not the rasterizer: it reads system values as plain registers
     bool dual_source = false;   // pixel shader: o1 is the second source of target 0's blending
     bool second_first = false;  // pixel shader: o1 goes where o0 does, for GPUs without dual source blending
+    u8 source_rgb = 0, source_alpha = 0;  // source weights applied by the shader
+    bool source_unorm = false;
     bool linked_id = false;     // pixel shader: the primitive's number comes in its register, from a merged shader
     u8 patch = 0;               // hull shader: control points that come in
     u8 clip[32] = {};           // pixel shader: the clip distances in each register, for GPUs that do not clip with them
@@ -56,6 +58,7 @@ struct Key {
     u32 so_id = 0;              // which declaration that is
     bool operator==(const Key& o) const {
         if (texels != o.texels) return false;
+        if (source_rgb != o.source_rgb || source_alpha != o.source_alpha || source_unorm != o.source_unorm) return false;
         if (link_all != o.link_all || dual_source != o.dual_source || second_first != o.second_first || linked_id != o.linked_id || patch != o.patch || pass != o.pass || so_id != o.so_id) return false;
         for (int i = 0; i < 32; ++i) if (in[i] != o.in[i] || clip[i] != o.clip[i]) return false;
         for (int i = 0; i < 8; ++i) if (out[i] != o.out[i]) return false;

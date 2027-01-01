@@ -613,7 +613,8 @@ private:
             return r;
         }
         bool linked = r.system.empty() || r.plain || key_.link_all || stage_ == Stage::Hull;
-        if (linked) {
+        const bool weighted = stage_ == Stage::Pixel && i < 2 && (key_.source_rgb || key_.source_alpha);
+        if (linked && !(weighted && i == 1)) {
             u32 ty = type(t, 4);
             if (stage_ == Stage::Hull) ty = m_.array(ty, std::max(out_points_, 1u));
             r.link = m_.global(Output, ty);
@@ -627,7 +628,7 @@ private:
             info_.outputs |= 1u << (i & 31);
         }
         if (stage_ == Stage::Hull) return r;
-        bool direct = r.system.empty() && t == F && !index_out_ && key_.so.empty();
+        bool direct = !weighted && r.system.empty() && t == F && !index_out_ && key_.so.empty();
         if (direct) {
             r.var = r.link;
             r.storage = Output;
@@ -763,6 +764,27 @@ private:
         return per_vertex_ ? m_.op(OpAccessChain, m_.pointer(Output, m_.f32(4)), {per_vertex_, m_.cu(0)}) : builtin(BPosition, Output, m_.f32(4));
     }
 
+    u32 weighted_source(u32 source) {
+        const u32 vec = m_.f32(4), zero = m_.null(vec), one = m_.splat(m_.cf(1), vec, 4);
+        u32 second = zero;
+        if (const auto it = out_.find(1); it != out_.end()) {
+            const u32 from = out_array_ ? m_.op(OpAccessChain, m_.pointer(Private, vec), {out_array_, m_.cu(1)}) : it->second.var;
+            second = m_.op(OpLoad, vec, {from});
+        }
+        if (key_.source_unorm) {
+            source = m_.glsl(NClamp, vec, {source, zero, one});
+            second = m_.glsl(NClamp, vec, {second, zero, one});
+        }
+        const auto factor = [&](u32 f) {
+            if (!f) return one;
+            u32 weight = f < 16 ? source : second;
+            if (f < 16 || f >= 18) weight = m_.op(OpVectorShuffle, vec, {weight, weight, 3, 3, 3, 3});
+            return (f == 6 || f == 17 || f == 19) ? m_.op(OpFSub, vec, {one, weight}) : weight;
+        };
+        const u32 scale = m_.op(OpVectorShuffle, vec, {factor(key_.source_rgb), factor(key_.source_alpha), 0, 1, 2, 7});
+        return m_.op(OpFMul, vec, {source, scale});
+    }
+
     // Copies the output registers to where Vulkan looks for them: at the end, or for each vertex emitted.
     void store_outputs() {
         if (stage_ == Stage::Hull) return;
@@ -787,7 +809,11 @@ private:
                 (void)st;
                 return value = m_.op(OpLoad, m_.f32(4), {from});
             };
-            if (r.link && (r.link != r.var || out_array_)) m_.put(OpStore, {r.link, as(whole(), F, T(r.link_type), 4)});
+            if (r.link && (r.link != r.var || out_array_)) {
+                u32 v = whole();
+                if (i == 0 && (key_.source_rgb || key_.source_alpha)) v = weighted_source(v);
+                m_.put(OpStore, {r.link, as(v, F, T(r.link_type), 4)});
+            }
             for (auto& s : r.system) {
                 switch (s.name) {
                 case N_POSITION: m_.put(OpStore, {position(), whole()}); break;
