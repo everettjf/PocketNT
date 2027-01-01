@@ -363,6 +363,30 @@
     {
       "name": "cancel_download",
       "value": "取消下载"
+    },
+    {
+      "name": "share_title",
+      "value": "共享文件夹（E:）"
+    },
+    {
+      "name": "share_name",
+      "value": "E: %1$s"
+    },
+    {
+      "name": "share_choose",
+      "value": "选择文件夹"
+    },
+    {
+      "name": "share_remove",
+      "value": "移除"
+    },
+    {
+      "name": "share_failed",
+      "value": "无法共享所选文件夹。"
+    },
+    {
+      "name": "share_unavailable",
+      "value": "E: 当前不可用，请重新选择共享文件夹。"
     }
   ]
 }

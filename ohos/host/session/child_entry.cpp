@@ -269,11 +269,12 @@ extern "C" __attribute__((visibility("default"))) void PntOhosTest(NativeChildPr
 
     namespace fs = std::filesystem;
     const std::string root = home + "/guest-test-root";
-    if (action == "prepare") {
+    if (action == "prepare" || action == "prepare-check") {
         if (fs::exists(fs::symlink_status(root, ec))) {
             dprintf(STDERR_FILENO, "[test error] The guest fixture is already installed\n");
             _exit(2);
         }
+        if (action == "prepare-check") _exit(0);
         const auto image = home + "/guest-test.esd";
         const auto staged = root + ".importing";
         fs::remove_all(staged, ec);
@@ -295,7 +296,7 @@ extern "C" __attribute__((visibility("default"))) void PntOhosTest(NativeChildPr
         fs::remove_all(root + "/t", ec);
         _exit(ec ? 2 : 0);
     }
-    const bool graphics = action == "run-gpu";
+    const bool graphics = action == "run-gpu" || action == "gpu-no-transcode";
     if ((action != "run" && !graphics) || name.empty() ||
         name.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_") != std::string::npos)
         _exit(2);
@@ -326,6 +327,11 @@ extern "C" __attribute__((visibility("default"))) void PntOhosTest(NativeChildPr
             const auto crashes = root + "/t/crashes.txt";
             if (unlink(crashes.c_str()) != 0 && errno != ENOENT) _exit(2);
             setenv(key.c_str(), crashes.c_str(), 1);
+        } else if (key == "POCKETNT_CGROUP") {
+            if (value != "limits") _exit(2);
+            const auto group = root + "/t/limits";
+            if (!directory(group)) _exit(2);
+            setenv(key.c_str(), group.c_str(), 1);
         } else {
             bool recognized = false;
             for (const auto allowed_key : allowed) recognized |= key == allowed_key;

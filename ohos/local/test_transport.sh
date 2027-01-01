@@ -44,7 +44,7 @@ request() {
             return 0
         fi
         if [[ $action != cancel ]] && tail -n 1 "$output" | grep -q '^\[exit [0-9][0-9]*\]$'; then
-            if [[ $action == run-gpu || ( $action == run && ${OHOS_TEST_TRACE:-0} == 1 ) ]]; then
+            if [[ $action == run-gpu || $action == gpu-no-transcode || ( $action == run && ${OHOS_TEST_TRACE:-0} == 1 ) ]]; then
                 hdc file recv -b "$OHOS_BUNDLE" "$base/test/$id.log" "$OHOS_TEST_DIR/$id.log" >/dev/null 2>&1 || true
             fi
             cat "$output"
@@ -53,7 +53,7 @@ request() {
     done
     echo "HarmonyOS $action ${name:-fixture} did not report completion." >&2
     echo "Request and any partial output: $input and $output" >&2
-    if [[ $action == run || $action == run-gpu ]] && request cancel "$id" '' 12; then
+    if [[ $action == run || $action == run-gpu || $action == gpu-no-transcode ]] && request cancel "$id" '' 12; then
         [[ ${OHOS_UPDATE_EXPECTED:-0} != 1 ]] || return 2
         if [[ -s $output ]]; then cat "$output"; fi
         printf '\n[test timeout] %s\n' "$name"

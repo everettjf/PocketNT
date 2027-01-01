@@ -24,6 +24,7 @@ Upgrading PocketNT keeps the existing Windows installation.
 - Open the PocketNT menu from the Windows taskbar. The left-edge handle opens the same menu if the taskbar button is out of reach.
 - The HarmonyOS input method follows the active Windows text field. The clipboard shares text with Windows.
 - Windows uses the app's Download folder as D: when HarmonyOS grants access to it.
+- With Windows shut down, choose a folder to make it available as E: on the next start. Use **Remove** to disconnect it.
 - PocketNT probes the GPU before opening Windows and can fall back to software graphics.
 - Choose **Shut down Windows** in the desktop menu to end the session.
 
@@ -49,10 +50,10 @@ The guest tests ([tests/guest](../tests/guest)) use a dedicated HAP and a separa
 GUEST_TESTS=1 ohos/sign_app.sh VERSION hap
 hdc install -r build/ohos/hap/PocketNT-guest-test-signed.hap
 DEVICE=<hdc target> ohos/test_device.sh --prepare <Windows image>
-DEVICE=<hdc target> ohos/test_device.sh          # or provide test names, for example pipes dpi live_dpi
+DEVICE=<hdc target> ohos/test_device.sh          # or provide test names, for example pipes dpi limits
 ```
 
 Prepare the fixture once per device. The app runs each test in its own native child process and saves the output
 under `build/ohos/test/run.*` on the build machine. Set `GUEST_TEST_GPU=1` to run graphics tests with the HarmonyOS
-renderer, for example `ohos/test_device.sh graphics vk_smoke vk_objects vk_draw`. Renderer diagnostics are saved
+renderer, for example `ohos/test_device.sh graphics gpu vk_smoke vk_objects vk_draw`. Renderer diagnostics are saved
 alongside the test output. Set `GUEST_TEST_TRACE=1` to include verbose kernel logs. The test fixture has no desktop sound service.

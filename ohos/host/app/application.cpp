@@ -91,7 +91,7 @@ std::string start_child(const char* entry, std::string params, int fd, std::atom
     return {};
 }
 
-std::string start_child_with_graphics(const char* entry, std::string params, bool graphics, bool compatible,
+std::string start_child_with_graphics(const char* entry, std::string params, bool graphics, GraphicsRequest direct3d,
                                       std::atomic<int32_t>& slot)
 {
     if (!graphics) return start_child(entry, std::move(params), -1, slot);
@@ -100,7 +100,7 @@ std::string start_child_with_graphics(const char* entry, std::string params, boo
         return "Could not open the renderer channel";
     const auto error = start_child(entry, std::move(params), channel[1], slot);
     close(channel[1]);
-    if (error.empty()) std::thread(serve_graphics_launcher, channel[0], compatible).detach();
+    if (error.empty()) std::thread(serve_graphics_launcher, channel[0], direct3d).detach();
     else close(channel[0]);
     return error;
 }
@@ -154,7 +154,7 @@ napi_value run_test(napi_env env, napi_callback_info info)
     if (argc != 5) return string_value(env, "Missing arguments");
     const auto home = text_value(env, args[0]);
     const auto id = text_value(env, args[1], false, 64);
-    const auto action = text_value(env, args[2], false, 8);
+    const auto action = text_value(env, args[2], false, 16);
     const auto name = text_value(env, args[3], false, 80);
     const auto settings = text_value(env, args[4]);
     if (home.empty() || !id.starts_with("pnt-") || id.find_first_not_of("0123456789-", 4) != std::string::npos)
@@ -171,9 +171,11 @@ napi_value run_test(napi_env env, napi_callback_info info)
     } else if (running(session_pid)) error = "Shut down the Windows desktop before running guest tests";
     else if (running(install_pid) || running(test_pid)) error = "Another Windows task is running";
     else {
+        const bool without_transcode = action == "gpu-no-transcode";
         error = start_child_with_graphics("libpnt_ohos_child.so:PntOhosTest",
                                           home + '\n' + id + '\n' + action + '\n' + name + '\n' + settings,
-                                          action == "run-gpu", false, test_pid);
+                                          action == "run-gpu" || without_transcode,
+                                          without_transcode ? RunRendererWithoutTranscode : RunRenderer, test_pid);
         if (error.empty()) active_test_id = id;
     }
     if (!error.empty() || cancelled) {
@@ -216,7 +218,8 @@ napi_value start(napi_env env, napi_callback_info info)
     const auto error = start_child_with_graphics("libpnt_ohos_child.so:PntOhosSession",
                                                  home + '\n' + socket + '\n' + zone + '\n' + download + '\n' + shared + '\n' +
                                                      std::to_string(std::clamp(dpi, 96, 480)),
-                                                 graphics_setting == GraphicsMode::On || compatible, compatible, session_pid);
+                                                 graphics_setting == GraphicsMode::On || compatible,
+                                                 compatible ? RunCompatibleRenderer : RunRenderer, session_pid);
     if (error.empty()) display::begin(socket, home, graphics_setting == GraphicsMode::On);
     return string_value(env, error);
 }

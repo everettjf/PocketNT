@@ -24,12 +24,14 @@ OHOS_TEST_DIR=$(mktemp -d "$PWD/build/ohos/test/run.XXXXXXXX")
 export OHOS_TEST_DIR
 source ohos/local/test_transport.sh
 export OHOS_ROOT=$base/guest-test-root
-start_ability
+start_ability '--ps pntGuestTests 1'
 if [[ ${1:-} == --prepare ]]; then
     if [[ $# -ne 2 || ! -f $2 ]]; then
         echo 'Usage: ohos/test_device.sh --prepare <Windows image>' >&2
         exit 2
     fi
+    result=$(request prepare-check '' '' 30)
+    [[ $result == '[exit 0]' ]] || { printf '%s\n' "$result" >&2; exit 2; }
     send "$2" "$base/guest-test.esd"
     result=$(request prepare '' '' 1800)
     printf '%s\n' "$result"

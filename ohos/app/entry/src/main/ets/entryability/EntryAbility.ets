@@ -4,9 +4,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import nt from 'libpnt_ohos.so';
 
-// Guest tests (ohos/test_device.sh) reach the kernel through this ability: `aa start` with the
-// parameter pntTestFile names a request in the app's pnt_ohos directory. Only the guest test HAP consumes it.
+// Only the guest test HAP consumes requests in the app's PocketNT files directory.
 const TEST_REQUEST = 'pntTestFile';
+const TEST_START = 'pntGuestTests';
 
 export default class EntryAbility extends UIAbility {
   private runTest(want: Want): void {
@@ -29,6 +29,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want): void {
+    if (nt.runTest !== undefined && (want.parameters?.[TEST_START] === '1' || typeof want.parameters?.[TEST_REQUEST] === 'string')) {
+      AppStorage.setOrCreate('pocketntGuestTests', true);
+    }
     this.runTest(want);
   }
 

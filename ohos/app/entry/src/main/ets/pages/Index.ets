@@ -14,7 +14,8 @@ import { GraphicsMode, graphicsPreference, hasWow64, installGraphicsDrivers, ins
   resolveGraphics, saveGraphicsSetting } from '../windows/GuestComponents';
 import { ImageDownloadState, WindowsDownload } from '../windows/WindowsDownload';
 import { defaultWindowsImage, WINDOWS_IMAGES, WINDOWS_VERSION, WindowsImage } from '../windows/WindowsCatalog';
-import { appDownload } from '../windows/WindowsFiles';
+import { appDownload, changeSharedFolder, sharedFolder, sharedFolderName, sharedFolderPath,
+  supportsSharedFolder } from '../windows/WindowsFiles';
 import { professionalEdition } from '../windows/WindowsImages';
 
 const DESKTOP_FOCUS: string = 'windows-desktop';
@@ -118,6 +119,7 @@ struct Index {
   @State private clipboardPasteAvailable: boolean = false;
   @State private clipboardPermissionAvailable: boolean = false;
   @State private hardwareGraphics: boolean = false;
+  @State private shareName: string = '';
   @State private drawWidth: number = 1;
   @State private drawHeight: number = 1;
   private resizeTimer: number = -1;
@@ -171,12 +173,13 @@ struct Index {
       }, 1500);
       this.hardwareGraphics = graphicsPreference(this.home) !== GraphicsMode.Off;
       this.downloadFolder = appDownload(this.context()).catch(() => '');
+      void sharedFolder(this.context()).then((uri: string) => this.shareName = sharedFolderName(uri)).catch(() => {});
       void loadClipboardSync(this.context()).then((enabled: boolean) => this.clipboardSync = enabled).catch(() => {});
       void hasClipboardReadDeclaration().then((available: boolean) => this.clipboardPermissionAvailable = available)
         .catch(() => {});
       nt.onFrameAvailable(() => this.requestDesktopFrame());
       this.timer = setInterval(() => this.tick(), 33);
-      if (this.ready) void this.start();
+      if (this.ready && !AppStorage.get<boolean>('pocketntGuestTests')) void this.start();
     } catch (error) {
       this.status = $r('app.string.home_unavailable');
     }
@@ -611,6 +614,19 @@ struct Index {
     }
   }
 
+  private async chooseSharedFolder(remove: boolean): Promise<void> {
+    if (!this.workspaceAvailable()) return;
+    this.busy = true;
+    try {
+      this.shareName = sharedFolderName(await changeSharedFolder(this.context(), remove));
+      this.status = '';
+    } catch (error) {
+      this.status = $r('app.string.share_failed');
+    } finally {
+      this.busy = false;
+    }
+  }
+
   private async start(): Promise<void> {
     if (this.busy || this.opening || this.mode !== 0 || !this.ready) return;
     this.busy = true;
@@ -639,14 +655,18 @@ struct Index {
         }
       }
       const downloaded = await this.downloadFolder;
+      const share = await sharedFolder(context).then((uri: string) => sharedFolderPath(uri)).catch(() => '');
+      if (this.shareName && !share) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.share_unavailable') });
+      }
       const dpi = Math.round(this.getUIContext().vp2px(96) / 24) * 24;
       const timezone = systemDateTime.getTimezoneSync();
-      let error = nt.start(this.home, timezone, downloaded, '', dpi, graphics);
+      let error = nt.start(this.home, timezone, downloaded, share, dpi, graphics);
       if (error && preference === GraphicsMode.Automatic && this.hardwareGraphics) {
         // A failed launch has no session. Retry without passing a renderer socket.
         console.warn('Windows graphics startup: ' + error);
         this.hardwareGraphics = false;
-        error = nt.start(this.home, timezone, downloaded, '', dpi, GraphicsMode.Off);
+        error = nt.start(this.home, timezone, downloaded, share, dpi, GraphicsMode.Off);
       }
       if (error) {
         console.error('Windows start: ' + error);
@@ -1028,6 +1048,18 @@ struct Index {
     } else {
       this.SetupHeading($r('app.string.app_name'));
       this.ActionButton($r('app.string.start_windows'), () => void this.start(), true, this.workspaceAvailable());
+      if (supportsSharedFolder()) {
+        Row({ space: 8 }) {
+          Text(this.shareName ? $r('app.string.share_name', this.shareName) : $r('app.string.share_title'))
+            .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+          this.ActionButton($r('app.string.share_choose'), () => void this.chooseSharedFolder(false), false,
+            this.workspaceAvailable());
+          if (this.shareName) {
+            this.ActionButton($r('app.string.share_remove'), () => void this.chooseSharedFolder(true), false,
+              this.workspaceAvailable());
+          }
+        }.width('100%').padding(12).borderRadius(12).backgroundColor($r('app.color.workspace_control'));
+      }
       if (this.graphicsRecovery) {
         this.ActionButton($r('app.string.software_retry'), () => void this.useCompatibleRendering(), false, this.workspaceAvailable());
       }

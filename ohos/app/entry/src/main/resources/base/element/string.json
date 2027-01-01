@@ -363,6 +363,30 @@
     {
       "name": "cancel_download",
       "value": "Cancel download"
+    },
+    {
+      "name": "share_title",
+      "value": "Shared folder (E:)"
+    },
+    {
+      "name": "share_name",
+      "value": "E: %1$s"
+    },
+    {
+      "name": "share_choose",
+      "value": "Choose folder"
+    },
+    {
+      "name": "share_remove",
+      "value": "Remove"
+    },
+    {
+      "name": "share_failed",
+      "value": "Could not share the selected folder."
+    },
+    {
+      "name": "share_unavailable",
+      "value": "E: is unavailable. Choose the shared folder again."
     }
   ]
 }

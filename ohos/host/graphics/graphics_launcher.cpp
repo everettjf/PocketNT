@@ -71,7 +71,7 @@ void launch_renderer(const Launch& launch)
 }
 }
 
-void serve_graphics_launcher(int socket, bool compatible)
+void serve_graphics_launcher(int socket, GraphicsRequest direct3d)
 {
     for (;;) {
         RendererCommand command{};
@@ -103,7 +103,7 @@ void serve_graphics_launcher(int socket, bool compatible)
             continue;
         }
         switch (command) {
-        case RendererCommand::Direct3D: launch_renderer({fds, compatible ? RunCompatibleRenderer : RunRenderer}); break;
+        case RendererCommand::Direct3D: launch_renderer({fds, direct3d}); break;
         case RendererCommand::DeviceInfo: launch_renderer({fds, RunRendererInfo}); break;
         case RendererCommand::Vulkan: launch_renderer({fds, RunVulkan}); break;
         default: for (int fd : fds) close(fd);
