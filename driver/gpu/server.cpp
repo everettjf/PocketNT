@@ -1226,6 +1226,22 @@ struct Table {
 };
 Table<Image> g_images;
 Table<Buffer> g_buffers;
+struct IndirectInputs {
+    Buffer* arguments = nullptr;
+    u32 offset = 0, bytes = 0;
+} g_indirect;
+
+u32 input_prefix(const Buffer& b, u32 offset) {
+    const u64 alignment = std::max<u64>(4, g_props.limits.minStorageBufferOffsetAlignment);
+    return u32((u64(b.at.offset) + offset) % alignment);
+}
+
+VkDescriptorBufferInfo input_view(const Buffer& b, u32 offset, u32 bytes) {
+    const u64 prefix = input_prefix(b, offset);
+    const u64 limit = g_props.limits.maxStorageBufferRange & ~u64(3);
+    return {b.vk(), u64(b.at.offset) + offset - prefix, std::min(limit, (prefix + bytes + 3) & ~u64(3))};
+}
+
 Table<View> g_views;
 Table<Shader> g_shaders;
 Table<InputLayout> g_layouts;
@@ -2814,6 +2830,8 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
                 case dxbc::Kind::Constants:
                 case dxbc::Kind::RawBuffer:
                 case dxbc::Kind::RwBuffer:
+                case dxbc::Kind::Arguments:
+                case dxbc::Kind::Instance:
                 case dxbc::Kind::Counter: ++cap_bi, ++cap_w; break;
                 case dxbc::Kind::Sampler:
                 case dxbc::Kind::Texture:
@@ -2902,6 +2920,17 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
                     if (view && view->counter.buffer) buffer({}, 0, 4, view->counter.buffer);
                     else buffer(view ? view->is.counter : Place{}, 0, 4);
                     break;
+                case dxbc::Kind::Arguments:
+                    bi[nbi] = input_view(*g_indirect.arguments, g_indirect.offset, g_indirect.bytes);
+                    d.pBufferInfo = &bi[nbi++];
+                    break;
+                case dxbc::Kind::Instance: {
+                    const auto& input = g_ctx->vertex[x.slot];
+                    auto* b = use_buffer(input.buffer);
+                    bi[nbi] = input_view(*b, input.offset, b->size - input.offset);
+                    d.pBufferInfo = &bi[nbi++];
+                    break;
+                }
                 }
                 w[nw++] = d;
             }
@@ -3096,9 +3125,29 @@ bool prepare_pipeline() {
     k.topology = x.topology;
     k.layout = x.layout;
     if (g_old) bake(k.baked);
-    if (auto* l = g_layouts.get(x.layout))
-        for (auto& e : l->elements)
-            if (e.reg < 32) key[1].in[e.reg] = format_of(e.format).type;
+    auto& vertex = key[1];
+    if (g_indirect.arguments)
+        vertex.first_instance = (input_prefix(*g_indirect.arguments, g_indirect.offset) + g_indirect.bytes) / 4 - 1;
+    if (auto* layout = g_layouts.get(x.layout)) {
+        for (const auto& e : layout->elements) {
+            if (e.reg >= 32) continue;
+            const auto format = format_of(e.format);
+            vertex.in[e.reg] = format.type;
+            if (!vertex.first_instance || g_divisor || !e.per_instance || e.step == 1 || e.slot >= 32) continue;
+            dxbc::Attribute attribute;
+            if (!attribute_of(e, e.slot, attribute)) continue;
+            auto& stepped = vertex.stepped[e.reg];
+            const auto& v = x.vertex[e.slot];
+            const auto* buffer = g_buffers.get(v.buffer);
+            if (!buffer || !format.bytes || u64(v.offset) + e.offset + format.bytes > buffer->size) continue;
+            const u32 prefix = input_prefix(*buffer, v.offset);
+            const u64 end = u64(prefix) + buffer->size - v.offset;
+            const auto view = input_view(*buffer, v.offset, buffer->size - v.offset);
+            attribute.offset += prefix;
+            if (u64(attribute.offset) + format.bytes <= view.range)
+                stepped = {attribute, v.stride, format.bytes, u32(view.range - std::min(view.range, end))};
+        }
+    }
     key[1].link_all = tess || sh[2];
     key[4].link_all = sh[2] != nullptr;
     key[sh[2] ? 2 : tess ? 4 : 1].so_id = so;
@@ -4688,11 +4737,11 @@ void run(const Command* c) {
         auto& k = as<IndirectCmd>(c);
         Buffer* b = use_buffer(k.buffer);
         if (g_dirty) end_rendering();
-        if (!b) break;
+        const u32 bytes = k.indexed ? 20 : 16;
+        if (!b || (k.offset & 3) || u64(k.offset) + bytes > b->size) break;
         VkBuffer q = b->vk();
         if (makes_geometry()) {
             u32 v[5] = {};
-            const u32 bytes = k.indexed ? 20 : 16;
             if (b->local.buffer) {
                 outside();
                 const ScratchSlice s = scratch(bytes);
@@ -4714,10 +4763,23 @@ void run(const Command* c) {
             draw_vertices(d, k.indexed);
             break;
         }
+#ifdef __OHOS__
+        // Maleoon can report stale base indices while consuming an indirect packet.
+        // Read them on the GPU so arguments produced by a dispatch stay on the queue.
+        if (g_props.vendorID == 0x19E5 || !g_divisor) {
+            g_indirect = {b, k.offset, bytes};
+            x.stage[1].dirty = true;
+            g_rec.pipeline_dirty = true;
+        }
+#endif
         draw([&] {
             if (k.indexed) vkCmdDrawIndexedIndirect(g_cmd, q, b->at.offset + k.offset, 1, 20);
             else vkCmdDrawIndirect(g_cmd, q, b->at.offset + k.offset, 1, 16);
         });
+        if (g_indirect.arguments) {
+            g_indirect = {};
+            g_rec.pipeline_dirty = true;
+        }
         break;
     }
     case Op::DrawAuto: {

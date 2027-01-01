@@ -12,7 +12,7 @@ using u8 = uint8_t;
 using u32 = uint32_t;
 
 enum class Stage : u8 { Pixel = 0, Vertex = 1, Geometry = 2, Hull = 3, Domain = 4, Compute = 5 };
-enum class Kind : u8 { Constants, Sampler, Texture, TypedBuffer, RawBuffer, Image, ImageBuffer, RwBuffer, Counter };
+enum class Kind : u8 { Constants, Sampler, Texture, TypedBuffer, RawBuffer, Image, ImageBuffer, RwBuffer, Counter, Arguments, Instance };
 // As the bytecode numbers them (D3D10_SB_RESOURCE_DIMENSION).
 enum Dim : u8 { Unknown, Buffer, Tex1D, Tex2D, Tex2DMS, Tex3D, Cube, Tex1DArray, Tex2DArray, Tex2DMSArray, CubeArray };
 
@@ -26,6 +26,7 @@ constexpr u32 kMostParts = 32;
 
 // Where a slot is in its stage's descriptor set.
 constexpr u32 kConstants = 0, kSamplers = 16, kResources = 32, kUavs = 160, kCounters = 224, kBorder = 288;
+constexpr u32 kArguments = kBorder + 16, kInstances = kArguments + 1;
 
 struct Slot {
     Kind kind;
@@ -48,6 +49,22 @@ struct BorderColor {
 };
 using BorderColors = std::map<u32, BorderColor>;
 
+// A vertex attribute fetched from a buffer by the shader.
+struct Attribute {
+    enum Type : u8 { Float, Unorm, Snorm, Uint, Sint } type = Float;
+    enum Shape : u8 { Even, Tens, Floats11 } shape = Even;  // Tens: 10, 10, 10 and 2 bits; Floats11: 11, 11 and 10
+    u8 count = 4, bits = 32;
+    bool swapped = false, per_instance = false;             // swapped: blue comes first
+    u8 reg = 0, binding = 0;
+    u32 offset = 0, step = 1;
+    bool operator==(const Attribute&) const = default;
+};
+struct SteppedInput {
+    Attribute attribute;
+    u32 stride = 0, bytes = 0, padding = 0;
+    bool operator==(const SteppedInput&) const = default;
+};
+
 struct Key {
     u8 in[32] = {};             // vertex shader: the type of each input register: 0 float, 1 unsigned, 2 signed
     u8 out[8] = {};             // pixel shader: the same for each render target
@@ -60,6 +77,8 @@ struct Key {
     u8 patch = 0;               // hull shader: control points that come in
     u8 clip[32] = {};           // pixel shader: the clip distances in each register, for GPUs that do not clip with them
     u32 pass = 0;               // hull shader: the registers that come in, for one that only passes its control points on
+    u32 first_instance = 0;     // word in the bound indirect arguments, zero for the built-in value
+    std::map<u32, SteppedInput> stepped;
     std::map<u32, Texels> texels;  // by SRV slot, where it is not the usual
     BorderColors borders;  // by sampler slot, where Vulkan needs an extra sample
     u32 sampler_limit = 0;
@@ -67,6 +86,7 @@ struct Key {
     u32 so_stride[4] = {};
     u32 so_id = 0;              // which declaration that is
     bool operator==(const Key& o) const {
+        if (first_instance != o.first_instance || stepped != o.stepped) return false;
         if (texels != o.texels || borders != o.borders) return false;
         if (source_rgb != o.source_rgb || source_alpha != o.source_alpha || source_unorm != o.source_unorm) return false;
         if (link_all != o.link_all || dual_source != o.dual_source || second_first != o.second_first || linked_id != o.linked_id || patch != o.patch || pass != o.pass || so_id != o.so_id) return false;
@@ -93,14 +113,6 @@ bool translate(const u32* code, u32 words, const Key& key, u32 set, std::vector<
 
 // A vertex shader and a geometry shader in one, for GPUs without the latter; or either of them with what comes out written down, for stream
 // output without transform feedback. The shader fetches its vertices itself.
-struct Attribute {
-    enum Type : u8 { Float, Unorm, Snorm, Uint, Sint } type = Float;
-    enum Shape : u8 { Even, Tens, Floats11 } shape = Even;  // Tens: 10, 10, 10 and 2 bits; Floats11: 11, 11 and 10
-    u8 count = 4, bits = 32;
-    bool swapped = false, per_instance = false;             // swapped: blue comes first
-    u8 reg = 0, binding = 0;
-    u32 offset = 0, step = 1;
-};
 struct Merge {
     std::vector<Attribute> attributes;
     u32 topology = 0, index_bits = 0;  // as Direct3D numbers them; 0, 16 or 32

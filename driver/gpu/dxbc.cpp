@@ -566,7 +566,7 @@ private:
         if (r.var || r.link) return r;
         T t = stage_ == Stage::Vertex && i < 32 ? T(key_.in[i] == 1 ? U : key_.in[i] == 2 ? I : F) : F;
         r.link_type = t;
-        if (inner_) {
+        if (inner_ || key_.stepped.contains(i)) {
             r.var = m_.global(Private, m_.f32(4));
             return r;
         }
@@ -659,6 +659,53 @@ private:
         return m_.op(OpLoad, m_.f32(), {q});
     }
 
+    u32 indirect_arguments_ = 0, indirect_first_ = 0;
+    std::map<u32, u32> instance_buffers_;
+
+    u32 indirect_parameter(bool vertex) {
+        if (!indirect_arguments_) {
+            indirect_arguments_ = m_.global(StorageBuffer, words_block(true));
+            slot(Kind::Arguments, Buffer, 0, kArguments, indirect_arguments_);
+        }
+        // Both packet types put the vertex offset immediately before firstInstance.
+        if (vertex) return word(indirect_arguments_, m_.cu(key_.first_instance - 1));
+        if (!indirect_first_) indirect_first_ = word(indirect_arguments_, m_.cu(key_.first_instance));
+        return indirect_first_;
+    }
+
+    u32 stepped_input(const SteppedInput& e) {
+        if (!e.bytes) return m_.null(m_.f32(4));
+        const auto& a = e.attribute;
+        auto& buffer = instance_buffers_[a.binding];
+        if (!buffer) {
+            buffer = m_.global(StorageBuffer, words_block(true));
+            slot(Kind::Instance, Buffer, a.binding, kInstances, buffer);
+        }
+        const auto first = indirect_parameter(false);
+        auto index = first;
+        if (a.step) {
+            const auto instance = m_.op(OpBitcast, m_.uint(), {m_.op(OpLoad, m_.sint(), {builtin(BInstanceIndex, Input, m_.sint())})});
+            const auto relative = u(OpISub, instance, first);
+            index = u(OpIAdd, first, u(OpUDiv, relative, m_.cu(a.step)));
+        }
+        const auto words = m_.op(OpArrayLength, m_.uint(), {buffer, 0});
+        const auto end = u(OpISub, u(OpShiftLeftLogical, words, m_.cu(2)), m_.cu(e.padding));
+        auto at = m_.cu(a.offset);
+        u32 valid = 0;
+        if (e.stride) {
+            const auto room = u(OpISub, end, m_.cu(a.offset + e.bytes));
+            const auto last = u(OpUDiv, room, m_.cu(e.stride));
+            valid = is_true(OpULessThanEqual, index, last);
+            if (a.step) valid = m_.op(OpLogicalAnd, m_.bool_(), {valid, is_true(OpUGreaterThanEqual, index, first)});
+            at = u(OpIAdd, at, u(OpIMul, choose(valid, index, m_.cu(0)), m_.cu(e.stride)));
+        }
+        const u32 alignment = a.shape == Attribute::Even ? a.bits / 8 : 4;
+        const auto value = attribute(a, buffer, at, end, ((a.offset | e.stride) % alignment) != 0);
+        if (!valid) return value;
+        const auto vec = m_.f32(4);
+        return m_.op(OpSelect, vec, {m_.op(OpCompositeConstruct, m_.bool_(4), {valid, valid, valid, valid}), value, m_.null(vec)});
+    }
+
     void load_inputs() {
         if (arrayed_input()) {
             if (in_array_)
@@ -672,6 +719,8 @@ private:
         }
         for (auto& [i, r] : in_) {
             if (arrayed_input()) break;
+            if (const auto e = key_.stepped.find(i); e != key_.stepped.end())
+                m_.put(OpStore, {r.var, stepped_input(e->second)});
             if (r.link && r.var != r.link) {
                 u32 v = m_.op(OpLoad, type(T(r.link_type), 4), {r.link});
                 m_.put(OpStore, {r.var, as(v, T(r.link_type), F, 4)});
@@ -694,9 +743,13 @@ private:
                         break;
                     }
                     bool vertex = s.name == N_VERTEX_ID;
-                    m_.cap(4427);  // DrawParameters
                     u32 a = m_.op(OpLoad, m_.sint(), {builtin(vertex ? BVertexIndex : BInstanceIndex, Input, m_.sint())});
-                    u32 b = m_.op(OpLoad, m_.sint(), {builtin(vertex ? BBaseVertex : BBaseInstance, Input, m_.sint())});
+                    u32 b;
+                    if (key_.first_instance) b = m_.op(OpBitcast, m_.sint(), {indirect_parameter(vertex)});
+                    else {
+                        m_.cap(4427);  // DrawParameters
+                        b = m_.op(OpLoad, m_.sint(), {builtin(vertex ? BBaseVertex : BBaseInstance, Input, m_.sint())});
+                    }
                     one(m_.op(OpISub, m_.sint(), {a, b}));
                     break;
                 }
@@ -1086,15 +1139,25 @@ private:
     }
 
     // One attribute at this byte, as the four components of a register.
-    u32 attribute(const Attribute& a, u32 block, u32 at, u32 end) {
+    u32 unaligned_word(u32 block, u32 at, u32 end) {
+        const auto low = word_with(block, at, end);
+        const auto offset = u(OpBitwiseAnd, at, m_.cu(3));
+        const auto shift = u(OpShiftLeftLogical, offset, m_.cu(3));
+        const auto high = word_with(block, u(OpIAdd, u(OpBitwiseAnd, at, m_.cu(~3u)), m_.cu(4)), end);
+        const auto left = u(OpBitwiseAnd, u(OpISub, m_.cu(32), shift), m_.cu(31));
+        return u(OpBitwiseOr, u(OpShiftRightLogical, low, shift),
+                 choose(is_true(OpINotEqual, shift, m_.cu(0)), u(OpShiftLeftLogical, high, left), m_.cu(0)));
+    }
+
+    u32 attribute(const Attribute& a, u32 block, u32 at, u32 end, bool unaligned = false) {
         std::vector<u32> c;
-        u32 packed = a.shape != Attribute::Even ? word_with(block, at, end) : 0;
+        u32 packed = a.shape != Attribute::Even ? (unaligned ? unaligned_word(block, at, end) : word_with(block, at, end)) : 0;
         for (u32 i = 0; i < a.count; ++i) {
             u32 bits = a.bits, w, from;
             if (a.shape == Attribute::Even) {
                 u32 p = u(OpIAdd, at, m_.cu(i * bits / 8));
-                w = word_with(block, p, end);
-                from = u(OpShiftLeftLogical, u(OpBitwiseAnd, p, m_.cu(3)), m_.cu(3));
+                w = unaligned ? unaligned_word(block, p, end) : word_with(block, p, end);
+                from = unaligned ? m_.cu(0) : u(OpShiftLeftLogical, u(OpBitwiseAnd, p, m_.cu(3)), m_.cu(3));
             } else {
                 static constexpr u8 kBits[2][4] = {{10, 10, 10, 2}, {11, 11, 10, 0}}, kFrom[2][4] = {{0, 10, 20, 30}, {0, 11, 22, 0}};
                 bool floats = a.shape == Attribute::Floats11;
