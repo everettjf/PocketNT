@@ -224,6 +224,7 @@
     <string name="update_about">У вас версия %1$s. Windows и ваши файлы сохранятся.</string>
     <string name="update_save">При установке Windows завершит работу, поэтому сначала сохраните в ней всё нужное.</string>
     <string name="update_no_news">Не удалось загрузить список изменений. Он есть на странице скачивания.</string>
+    <string name="update_loading">Скачивание PocketNT %1$s</string>
     <string name="update_now">Обновить</string>
     <string name="update_get">Страница скачивания</string>
     <string name="update_skip">Пропустить эту версию</string>

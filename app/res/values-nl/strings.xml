@@ -224,6 +224,7 @@
     <string name="update_about">Je hebt %1$s. Windows en je bestanden blijven bewaard.</string>
     <string name="update_save">Bij het installeren wordt Windows afgesloten. Sla je werk daar dus eerst op.</string>
     <string name="update_no_news">Het overzicht van wat er nieuw is, kan niet worden geladen. Het staat op de downloadpagina.</string>
+    <string name="update_loading">PocketNT %1$s wordt gedownload</string>
     <string name="update_now">Updaten</string>
     <string name="update_get">Downloadpagina</string>
     <string name="update_skip">Deze versie overslaan</string>

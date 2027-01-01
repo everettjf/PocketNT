@@ -224,6 +224,7 @@
     <string name="update_about">Máte verzi %1$s. Windows i vaše soubory zůstanou zachovány.</string>
     <string name="update_save">Instalace ukončí Windows, proto si v nich nejprve uložte práci.</string>
     <string name="update_no_news">Seznam novinek se nepodařilo načíst. Najdete ho na stránce ke stažení.</string>
+    <string name="update_loading">Stahuje se PocketNT %1$s</string>
     <string name="update_now">Aktualizovat</string>
     <string name="update_get">Stránka ke stažení</string>
     <string name="update_skip">Přeskočit tuto verzi</string>

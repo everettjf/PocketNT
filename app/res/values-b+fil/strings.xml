@@ -224,6 +224,7 @@
     <string name="update_about">Mayroon kang %1$s. Mananatili ang Windows at ang iyong mga file.</string>
     <string name="update_save">Isasara ng pag-install ang Windows, kaya i-save mo muna ang iyong ginagawa roon.</string>
     <string name="update_no_news">Hindi mabasa kung ano ang bago. Nasa page ng pag-download ito.</string>
+    <string name="update_loading">Dina-download ang PocketNT %1$s</string>
     <string name="update_now">I-update</string>
     <string name="update_get">Page ng pag-download</string>
     <string name="update_skip">Laktawan ang bersyong ito</string>

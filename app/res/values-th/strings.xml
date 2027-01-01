@@ -195,6 +195,7 @@
     <string name="update_about">คุณใช้เวอร์ชัน %1$s อยู่ Windows และไฟล์ของคุณจะยังอยู่</string>
     <string name="update_save">การติดตั้งจะปิด Windows โปรดบันทึกงานของคุณก่อน</string>
     <string name="update_no_news">อ่านรายการสิ่งที่เปลี่ยนแปลงไม่ได้ ดูได้ที่หน้าดาวน์โหลด</string>
+    <string name="update_loading">กำลังดาวน์โหลด PocketNT %1$s</string>
     <string name="update_now">อัปเดต</string>
     <string name="update_get">หน้าดาวน์โหลด</string>
     <string name="update_skip">ข้ามเวอร์ชันนี้</string>

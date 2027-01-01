@@ -195,6 +195,7 @@
     <string name="update_about">Bạn đang dùng %1$s. Windows và các tệp của bạn được giữ nguyên.</string>
     <string name="update_save">Quá trình cài đặt sẽ đóng Windows, vì vậy hãy lưu công việc trong đó trước.</string>
     <string name="update_no_news">Không tải được thông tin về điểm mới. Bạn có thể xem trên trang tải xuống.</string>
+    <string name="update_loading">Đang tải xuống PocketNT %1$s</string>
     <string name="update_now">Cập nhật</string>
     <string name="update_get">Trang tải xuống</string>
     <string name="update_skip">Bỏ qua phiên bản này</string>

@@ -195,6 +195,7 @@
     <string name="update_about">Ai versiunea %1$s. Windows și fișierele tale se păstrează.</string>
     <string name="update_save">Instalarea închide Windows, așa că salvează-ți mai întâi lucrul.</string>
     <string name="update_no_news">Noutățile nu au putut fi încărcate. Le găsești pe pagina de descărcare.</string>
+    <string name="update_loading">Se descarcă PocketNT %1$s</string>
     <string name="update_now">Actualizează</string>
     <string name="update_get">Pagina de descărcare</string>
     <string name="update_skip">Omite această versiune</string>

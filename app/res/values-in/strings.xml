@@ -196,6 +196,7 @@
     <string name="update_about">Anda menggunakan versi %1$s. Windows dan file Anda tetap ada.</string>
     <string name="update_save">Penginstalan akan menghentikan Windows, jadi simpan pekerjaan Anda terlebih dahulu.</string>
     <string name="update_no_news">Info tentang yang baru tidak dapat dimuat. Lihat di halaman download.</string>
+    <string name="update_loading">Mendownload PocketNT %1$s</string>
     <string name="update_now">Update</string>
     <string name="update_get">Halaman download</string>
     <string name="update_skip">Lewati versi ini</string>

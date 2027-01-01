@@ -224,6 +224,7 @@
     <string name="update_about">Sie haben %1$s. Windows und Ihre Dateien bleiben erhalten.</string>
     <string name="update_save">Beim Installieren wird Windows beendet. Speichern Sie dort vorher Ihre Arbeit.</string>
     <string name="update_no_news">Die Neuerungen konnten nicht geladen werden. Sie stehen auf der Downloadseite.</string>
+    <string name="update_loading">PocketNT %1$s wird heruntergeladen</string>
     <string name="update_now">Aktualisieren</string>
     <string name="update_get">Downloadseite</string>
     <string name="update_skip">Diese Version überspringen</string>

@@ -195,6 +195,9 @@
     <string name="update_about">你目前使用 %1$s。Windows 和你的檔案都會保留。</string>
     <string name="update_save">安裝更新會結束 Windows，請先儲存 Windows 中的工作。</string>
     <string name="update_no_news">無法讀取更新內容，請前往下載頁面查看。</string>
+    <string name="update_loading">正在下載 PocketNT %1$s</string>
+    <string name="update_invalid">此安裝包與預期的 PocketNT 版本或簽章不符。</string>
+    <string name="update_install">Android 可能會要求您允許 PocketNT 安裝應用程式。</string>
     <string name="update_now">更新</string>
     <string name="update_get">下載頁面</string>
     <string name="update_skip">略過這個版本</string>

@@ -224,6 +224,7 @@
     <string name="update_about">Anda ada %1$s. Windows dan fail anda dikekalkan.</string>
     <string name="update_save">Pemasangan akan menamatkan Windows, jadi simpan kerja anda di sana dahulu.</string>
     <string name="update_no_news">Maklumat tentang perkara baharu tidak dapat dibaca. Maklumat itu ada di halaman muat turun.</string>
+    <string name="update_loading">Memuat turun PocketNT %1$s</string>
     <string name="update_now">Kemas kini</string>
     <string name="update_get">Halaman muat turun</string>
     <string name="update_skip">Langkau versi ini</string>

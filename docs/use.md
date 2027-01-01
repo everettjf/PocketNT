@@ -212,7 +212,9 @@ Since 0.2.7 it cannot install other apps, not even its own updates.
 
 Once a day the app asks GitHub whether there is a new PocketNT. GitHub sees that request like a visit to its website; nothing about you or
 the phone is added to it. *Help and feedback* → *Check for a new version* turns it off. Which version you have is in the menu under *More* → *About PocketNT*.
-*Update* opens the new version's download in your browser. Open the file when it is there, and Android installs it over the old one. Windows, your programs and files stay.
+*Update* downloads the APK in PocketNT. Save your work in Windows, tap *Install* and confirm the update in Android. The first time, Android
+may ask you to allow installs from PocketNT. If the prompt closes, choose *Update* again to reuse the download. Windows, your programs and files
+stay. You can also choose *Download page* to use your browser.
 
 ## Security
 

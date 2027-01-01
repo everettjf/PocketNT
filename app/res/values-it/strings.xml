@@ -224,6 +224,7 @@
     <string name="update_about">Hai la versione %1$s. Windows e i tuoi file vengono conservati.</string>
     <string name="update_save">L\'installazione chiude Windows, quindi prima salva il tuo lavoro.</string>
     <string name="update_no_news">Impossibile caricare le novità. Le trovi nella pagina di download.</string>
+    <string name="update_loading">Download di PocketNT %1$s</string>
     <string name="update_now">Aggiorna</string>
     <string name="update_get">Pagina di download</string>
     <string name="update_skip">Salta questa versione</string>

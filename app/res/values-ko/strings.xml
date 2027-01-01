@@ -195,6 +195,7 @@
     <string name="update_about">현재 버전은 %1$s입니다. Windows와 파일은 그대로 유지됩니다.</string>
     <string name="update_save">업데이트를 설치하면 Windows가 종료되므로 먼저 Windows에서 작업을 저장하세요.</string>
     <string name="update_no_news">새로운 기능을 불러오지 못했습니다. 다운로드 페이지에서 확인할 수 있습니다.</string>
+    <string name="update_loading">PocketNT %1$s 다운로드 중</string>
     <string name="update_now">업데이트</string>
     <string name="update_get">다운로드 페이지</string>
     <string name="update_skip">이 버전 건너뛰기</string>

@@ -195,6 +195,7 @@
     <string name="update_about">現在のバージョンは %1$s です。Windows とファイルはそのまま残ります。</string>
     <string name="update_save">インストールすると Windows が終了します。先に Windows での作業を保存してください。</string>
     <string name="update_no_news">変更内容を読み込めませんでした。ダウンロード ページで確認できます。</string>
+    <string name="update_loading">PocketNT %1$s をダウンロードしています</string>
     <string name="update_now">更新</string>
     <string name="update_get">ダウンロード ページ</string>
     <string name="update_skip">このバージョンをスキップ</string>

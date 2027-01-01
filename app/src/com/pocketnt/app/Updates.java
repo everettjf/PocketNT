@@ -2,10 +2,15 @@ package com.pocketnt.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.StyleSpan;
@@ -21,17 +26,20 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Whether there is a newer PocketNT. At most once a day the app asks GitHub for the address of the latest release, which
- * ends in its version. If that is newer, it reads what has changed, and shows it. The browser gets the new version
- * when the user wants it, and Android installs it, which asks and takes only one with the same signature. It can be turned off.
+ * ends in its version. Only on request does it download the APK and offer it to Android for installation.
  */
 final class Updates {
     private static final String REPO = "everettjf/PocketNT";
     static final String PAGE = "https://github.com/" + REPO + "/releases/latest";
+    static final String FILE = "PocketNT-update.apk";
+    private static boolean downloading;  // main thread
     private static final int MOST_NOTES = 1 << 20;
     private static final Pattern TAG = Pattern.compile("/releases/tag/v(\\d+(?:\\.\\d+)*)$");
     private static final long DAY = 24 * 3600 * 1000L;
@@ -66,9 +74,9 @@ final class Updates {
 
     /** Once a day, and only heard of if there is one. */
     static void look(Activity a) {
+        if (!downloading && known(a) == null) new File(a.getCacheDir(), FILE).delete();
         long now = System.currentTimeMillis(), last = prefs(a).getLong("looked for updates", 0);
         if (!on(a) || now >= last && now - last < DAY) return;
-        new File(a.getCacheDir(), "PocketNT-update.apk").delete();  // of 0.2.6 and before
         ask(a, (latest, news) -> {
             if (latest == null) return;  // another time
             prefs(a).edit().putLong("looked for updates", now).apply();
@@ -110,12 +118,100 @@ final class Updates {
         b.show();
     }
 
-    /**
-     * The browser downloads it, and Android's installer opens from there. The app does not install anything itself: one that may, and
-     * downloads programs, looks to Google Play Protect like those that bring harmful ones.
-     */
+    @SuppressWarnings("deprecation")
     private static void get(Activity a, String latest) {
-        Help.open(a, "https://github.com/" + REPO + "/releases/download/v" + latest + "/PocketNT-" + latest + ".apk");
+        if (downloading || !latest.matches("[0-9]+(?:\\.[0-9]+)*")) return;
+        downloading = true;
+        AtomicBoolean cancelled = new AtomicBoolean();
+        ProgressDialog dialog = new ProgressDialog(a);
+        dialog.setTitle(a.getString(R.string.update_loading, latest));
+        dialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        dialog.setProgressNumberFormat(null);
+        dialog.setIndeterminate(true);
+        dialog.setCancelable(false);
+        dialog.setButton(AlertDialog.BUTTON_NEGATIVE, a.getString(R.string.cancel), (d, w) -> {
+            cancelled.set(true);
+            downloading = false;
+        });
+        dialog.show();
+        new Thread(() -> {
+            File apk = new File(a.getCacheDir(), FILE);
+            File incoming = null;
+            String address = "https://github.com/" + REPO + "/releases/download/v" + latest + "/PocketNT-" + latest + ".apk";
+            String error = null;
+            try {
+                // If Android asked for permission or installation was cancelled, reuse the verified download.
+                if (!valid(a, apk, latest)) {
+                    // A cancelled connection can still be timing out when the user starts again.
+                    incoming = File.createTempFile("update-", ".apk", a.getCacheDir());
+                    Download.get(a, address, null, incoming, new Download.Progress() {
+                        int last = -1;
+
+                        public boolean at(long done, long all) {
+                            if (cancelled.get() || a.isDestroyed() || a.isFinishing()) return false;
+                            int percent = all > 0 ? (int) (done * 100 / all) : -1;
+                            if (percent > last) {
+                                last = percent;
+                                a.runOnUiThread(() -> {
+                                    if (!dialog.isShowing()) return;
+                                    dialog.setIndeterminate(false);
+                                    dialog.setProgress(percent);
+                                });
+                            }
+                            return true;
+                        }
+                    });
+                    if (!valid(a, incoming, latest)) throw new IOException(a.getString(R.string.update_invalid));
+                    if (!cancelled.get() && !incoming.renameTo(apk)) throw new IOException(a.getString(R.string.error_open));
+                }
+            } catch (IOException | PackageManager.NameNotFoundException | RuntimeException e) {
+                error = String.valueOf(e.getMessage());
+            } finally {
+                if (incoming != null) incoming.delete();
+            }
+            String why = error;
+            a.runOnUiThread(() -> {
+                if (cancelled.get()) return;
+                downloading = false;
+                if (a.isDestroyed() || a.isFinishing()) return;
+                dialog.dismiss();
+                if (why != null) fail(a, latest, why);
+                else new AlertDialog.Builder(a).setTitle(a.getString(R.string.update_title, latest))
+                        .setMessage(Session.get(a).running() ? R.string.update_save : R.string.update_install)
+                        .setPositiveButton(R.string.install, (d, w) -> install(a, latest))
+                        .setNegativeButton(R.string.cancel, null).show();
+            });
+        }, "pocketnt-update").start();
+    }
+
+    private static boolean valid(Context ctx, File apk, String latest) throws PackageManager.NameNotFoundException {
+        if (!apk.isFile()) return false;
+        PackageManager pm = ctx.getPackageManager();
+        PackageInfo next = pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);
+        PackageInfo mine = pm.getPackageInfo(ctx.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+        return next != null && mine.packageName.equals(next.packageName) && latest.equals(next.versionName)
+                && next.getLongVersionCode() > mine.getLongVersionCode()
+                && next.signingInfo != null && mine.signingInfo != null
+                && Arrays.equals(next.signingInfo.getApkContentsSigners(), mine.signingInfo.getApkContentsSigners());
+    }
+
+    /** Android handles both the per-source permission prompt and the final confirmation. */
+    @SuppressWarnings("deprecation")
+    private static void install(Activity a, String latest) {
+        Uri apk = new Uri.Builder().scheme("content").authority(a.getPackageName() + ".files")
+                .appendPath("update").appendPath(FILE).build();
+        try {
+            a.startActivity(new Intent(Intent.ACTION_INSTALL_PACKAGE, apk).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (ActivityNotFoundException | SecurityException e) {
+            fail(a, latest, String.valueOf(e.getMessage()));
+        }
+    }
+
+    private static void fail(Activity a, String latest, String why) {
+        new AlertDialog.Builder(a).setTitle(a.getString(R.string.program_failed, "PocketNT " + latest)).setMessage(why)
+                .setPositiveButton(R.string.net_retry, (d, w) -> get(a, latest))
+                .setNeutralButton(R.string.update_get, (d, w) -> Help.open(a, PAGE))
+                .setNegativeButton(R.string.close, null).show();
     }
 
     private interface Answer {

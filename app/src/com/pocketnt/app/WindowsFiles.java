@@ -74,6 +74,7 @@ public final class WindowsFiles extends ContentProvider {
         Context ctx = getContext();
         if (path == null || ctx == null || path.length() < 4) throw new FileNotFoundException(String.valueOf(uri));
         if (path.matches("/clip/clip-?[0-9]+\\.png")) return new File(ctx.getCacheDir(), path.substring(6));
+        if (path.equals("/update/" + Updates.FILE)) return new File(ctx.getCacheDir(), Updates.FILE);
         File base = path.startsWith("/c/") ? root(ctx) : path.startsWith("/d/") ? storage() : null;
         if (base == null) throw new FileNotFoundException(path);
         try {

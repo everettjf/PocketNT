@@ -201,6 +201,7 @@
     <string name="update_about">لديك %1$s. يبقى ويندوز وملفاتك كما هي.</string>
     <string name="update_save">يؤدي التثبيت إلى إغلاق ويندوز، فاحفظ عملك فيه أولًا.</string>
     <string name="update_no_news">تعذّرت قراءة الجديد. تجده في صفحة التنزيل.</string>
+    <string name="update_loading">جارٍ تنزيل PocketNT %1$s</string>
     <string name="update_now">تحديث</string>
     <string name="update_get">صفحة التنزيل</string>
     <string name="update_skip">تخطي هذا الإصدار</string>

@@ -224,6 +224,7 @@
     <string name="update_about">Sizde %1$s yüklü. Windows ve dosyalarınız korunur.</string>
     <string name="update_save">Kurulum Windows\'u kapatır; önce çalışmanızı kaydedin.</string>
     <string name="update_no_news">Yenilikler okunamadı. İndirme sayfasında yer alıyor.</string>
+    <string name="update_loading">PocketNT %1$s indiriliyor</string>
     <string name="update_now">Güncelle</string>
     <string name="update_get">İndirme sayfası</string>
     <string name="update_skip">Bu sürümü atla</string>

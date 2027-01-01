@@ -242,6 +242,9 @@
     <string name="update_about">You have %1$s. Windows and your files stay.</string>
     <string name="update_save">Installing ends Windows, so save your work there first.</string>
     <string name="update_no_news">What is new could not be read. It is on the download page.</string>
+    <string name="update_loading">Downloading PocketNT %1$s</string>
+    <string name="update_invalid">This APK does not match the expected PocketNT version or signature.</string>
+    <string name="update_install">Android may ask you to allow installs from PocketNT.</string>
     <string name="update_now">Update</string>
     <string name="update_get">Download page</string>
     <string name="update_skip">Skip this version</string>

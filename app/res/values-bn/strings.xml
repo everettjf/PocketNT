@@ -224,6 +224,7 @@
     <string name="update_about">আপনার আছে %1$s। Windows ও আপনার ফাইলগুলি থেকে যাবে।</string>
     <string name="update_save">ইনস্টল করলে Windows বন্ধ হয়ে যাবে, তাই আগে সেখানে আপনার কাজ সেভ করুন।</string>
     <string name="update_no_news">নতুন কী আছে তা জানা যায়নি। ডাউনলোড পৃষ্ঠায় তা পাবেন।</string>
+    <string name="update_loading">PocketNT %1$s ডাউনলোড হচ্ছে</string>
     <string name="update_now">আপডেট করুন</string>
     <string name="update_get">ডাউনলোড পৃষ্ঠা</string>
     <string name="update_skip">এই ভার্সনটি বাদ দিন</string>
