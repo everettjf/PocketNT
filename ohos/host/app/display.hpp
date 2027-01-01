@@ -16,6 +16,8 @@ void set_visible(bool visible);
 void resize(int width, int height);
 int poll_session();
 bool desktop_ready();
+int taskbar_menu_button();
+bool take_menu_request();
 bool present_frame();
 bool send_line(const std::string& line);
 const std::string& text_focus();

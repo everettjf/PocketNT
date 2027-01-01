@@ -12,7 +12,9 @@ case $what in
             "uname -m") echo aarch64 ;;
             "getprop ro.hardware.egl") ;;
             "mkdir -p $PNT_DIR/rootfs/t"|"TZ=UTC touch -t 202601150000 $PNT_DIR/rootfs/t/_helper.cmd") ;;
-            ": > $PNT_DIR/rootfs/t/net.in"|": > $PNT_DIR/rootfs/t/pad.in"|"cd $PNT_DIR && : >rootfs/t/live_dpi.in")
+            ": > $PNT_DIR/rootfs/t/net.in"|": > $PNT_DIR/rootfs/t/pad.in"|": > $PNT_DIR/rootfs/t/keypoll.in"|\
+            ": > $PNT_DIR/rootfs/t/bar.in"|"cd $PNT_DIR && : >rootfs/t/live_dpi.in"|"cd $PNT_DIR && : >rootfs/t/startscale.in"|\
+            "rm -f $PNT_DIR/rootfs/t/crashes.txt")
                 # The child creates and empties the requested input file before the guest kernel starts.
                 ;;
             "cp $PNT_DIR/rootfs/Windows/System32/pntshell.exe $PNT_DIR/rootfs/Windows/SysWOW64/")
@@ -32,6 +34,7 @@ case $what in
                 name=${BASH_REMATCH[1]}
                 settings=${settings//POCKETNT_INPUT=$PNT_DIR\/rootfs\/t\//POCKETNT_INPUT=}
                 settings=${settings//POCKETNT_INPUT=rootfs\/t\//POCKETNT_INPUT=}
+                settings=${settings//POCKETNT_CRASHES=$PNT_DIR\/rootfs\/t\//POCKETNT_CRASHES=}
                 action=run
                 if [[ ${OHOS_TEST_GPU:-0} == 1 ]]; then action=run-gpu; fi
                 if [[ ${OHOS_TEST_TRACE:-0} == 1 ]]; then settings+=" POCKETNT_TEST_TRACE=1"; fi

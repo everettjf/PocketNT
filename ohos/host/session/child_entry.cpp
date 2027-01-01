@@ -94,7 +94,7 @@ bool activate_x86(const std::string& staged, const std::string& root)
         fs::rename(source / "ntdll.dll", target / loader);
         return true;
     } catch (const std::exception& error) {
-        dprintf(STDERR_FILENO, "无法安装 32 位组件：%s\n", error.what());
+        dprintf(STDERR_FILENO, "Could not install 32-bit components: %s\n", error.what());
         return false;
     }
 }
@@ -169,9 +169,9 @@ extern "C" __attribute__((visibility("default"))) void PntOhosSession(NativeChil
     const bool trace = trace_enabled(home, "trace.verbose");
     std::vector<std::string> command = {"pocketnt", "--root", windows_root(home), "--log", log,
                                         trace ? "-vv" : "-v", "--session", socket};
-    command.insert(command.end(), {"--drive", "D=" + (directory(download) ? download : home + "/exchange") + "=下载"});
+    command.insert(command.end(), {"--drive", "D=" + (directory(download) ? download : home + "/exchange") + "=Download"});
     if (directory(shared)) command.insert(command.end(), {"--drive", "E=" + shared + "=Shared"});
-    else if (!shared.empty()) dprintf(STDERR_FILENO, "无法访问 E: 共享目录。\n");
+    else if (!shared.empty()) dprintf(STDERR_FILENO, "Could not access the folder for E:.\n");
     auto argv = arguments(command);
     _exit(pocketnt_main(static_cast<int>(command.size()), argv.data(), false));
 }
@@ -197,12 +197,12 @@ extern "C" __attribute__((visibility("default"))) void PntOhosInstall(NativeChil
     std::error_code ec;
     std::filesystem::remove_all(staged, ec);
     if (ec) {
-        dprintf(STDERR_FILENO, "清理上次未完成的导入失败。\n");
+        dprintf(STDERR_FILENO, "Could not clean up the previous installation.\n");
         _exit(1);
     }
     if (add_x86 && (!std::filesystem::is_regular_file(root + "/Windows/System32/xtajit.dll", ec) ||
                     std::filesystem::exists(root + "/Windows/SysWOW64/ntdll.dll", ec))) {
-        dprintf(STDERR_FILENO, "当前 Windows 缺少 x86 转译器，或已安装 32 位组件。\n");
+        dprintf(STDERR_FILENO, "This installation lacks the x86 translator or already has 32-bit components.\n");
         _exit(1);
     }
     std::vector<std::string> command = {"pntsetup", add_x86 ? "add" : "install", "-", edition, staged};
@@ -218,16 +218,16 @@ extern "C" __attribute__((visibility("default"))) void PntOhosInstall(NativeChil
     }
     if (status == 0) {
         if (!std::filesystem::is_regular_file(staged + "/Windows/System32/ntdll.dll", ec)) {
-            dprintf(STDERR_FILENO, "镜像缺少 Windows/System32/ntdll.dll。\n");
+            dprintf(STDERR_FILENO, "The image does not contain Windows/System32/ntdll.dll.\n");
         } else {
             const auto activation = activate_windows_root(home, staged, reinstall);
             if (activation != WindowsActivation::Failed) {
-                dprintf(STDOUT_FILENO, "Windows 镜像已启用。\n");
+                dprintf(STDOUT_FILENO, "Windows is ready.\n");
                 if (activation == WindowsActivation::CleanupPending)
-                    dprintf(STDERR_FILENO, "原 C 盘清理未完成。\n");
+                    dprintf(STDERR_FILENO, "Could not finish removing the previous C: drive.\n");
                 _exit(0);
             }
-            dprintf(STDERR_FILENO, "启用 Windows 镜像失败。\n");
+            dprintf(STDERR_FILENO, "Could not enable the Windows installation.\n");
         }
     }
     std::filesystem::remove_all(staged, ec);
@@ -302,7 +302,7 @@ extern "C" __attribute__((visibility("default"))) void PntOhosTest(NativeChildPr
 
     constexpr std::string_view allowed[] = {
         "TZ", "POCKETNT_OLD_LINUX", "POCKETNT_OLD_CPU", "POCKETNT_UNTRAPPED", "POCKETNT_DPI", "POCKETNT_SCREEN_SIZE",
-        "POCKETNT_KEYBOARD", "POCKETNT_KEYBOARD_EXTRA", "POCKETNT_CTRL_SHIFT_LAYOUT"};
+        "POCKETNT_KEYBOARD", "POCKETNT_KEYBOARD_EXTRA", "POCKETNT_CTRL_SHIFT_LAYOUT", "POCKETNT_VERSION"};
     bool trace = false;
     for (size_t start = settings.find_first_not_of('\t'); start != std::string::npos;) {
         const size_t end = settings.find('\t', start);
@@ -314,12 +314,18 @@ extern "C" __attribute__((visibility("default"))) void PntOhosTest(NativeChildPr
         if (key == "POCKETNT_TEST_TRACE") {
             trace = value == "1";
         } else if (key == "POCKETNT_INPUT") {
-            if (value != "input.txt" && value != "net.in" && value != "pad.in" && value != "live_dpi.in") _exit(2);
+            if (value != "input.txt" && value != "net.in" && value != "pad.in" && value != "live_dpi.in" &&
+                value != "bar.in" && value != "keypoll.in" && value != "startscale.in") _exit(2);
             const auto input = root + "/t/" + value;
             const int fd = open(input.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
             if (fd < 0) _exit(2);
             close(fd);
             setenv(key.c_str(), input.c_str(), 1);
+        } else if (key == "POCKETNT_CRASHES") {
+            if (value != "crashes.txt") _exit(2);
+            const auto crashes = root + "/t/crashes.txt";
+            if (unlink(crashes.c_str()) != 0 && errno != ENOENT) _exit(2);
+            setenv(key.c_str(), crashes.c_str(), 1);
         } else {
             bool recognized = false;
             for (const auto allowed_key : allowed) recognized |= key == allowed_key;

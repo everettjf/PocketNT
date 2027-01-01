@@ -1209,12 +1209,23 @@ void WINAPI set_predicate(Handle h, Handle o, BOOL value) {
 
 // ---- what there is ----
 
+MultisampleCaps multisample_caps(const Header& header, UINT format) {
+    if (format >= sizeof header.formats) return {};
+    if (header.sample_caps_version == kPerFormatSamples) return header.samples[format];
+    if (!(header.formats[format] & (Target | Depth))) return {};
+    const auto counts = static_cast<u8>(header.max_samples);
+    const bool plane = format == 21 || format == 22 || format == 46 || format == 47;
+    return {static_cast<u8>(plane ? 0 : counts), counts};
+}
+
 void WINAPI format_support(Handle h, UINT f, UINT* caps) {
-    u32 x = f < sizeof dev(h).client->header().formats ? dev(h).client->header().formats[f] : 0, r = 0;
-    u32 ms = dev(h).client->header().max_samples;
+    const auto& header = dev(h).client->header();
+    const auto samples = multisample_caps(header, f);
+    u32 x = f < sizeof header.formats ? header.formats[f] : 0, r = 0;
     if (x & Sampled) r |= 1 | (x & Filtered ? 0x4000 : 0);
-    if (x & (Target | Depth)) r |= (x & Target ? 2 : 0) | (ms ? 8 | 0x10 : 0);
-    if (f == 21 || f == 22 || f == 46 || f == 47) r &= ~8u;  // half of a depth buffer: only to read
+    if (x & Target) r |= 2;
+    if (samples.target) r |= 8;
+    if (samples.load) r |= 0x10;
     if (x & Blendable) r |= 4;
     if (x & Vertex) r |= 0x100;
     if (x & Storage) r |= 0x200 | (dev(h).client->header().loads ? 0x20000 : 0);
@@ -1222,11 +1233,8 @@ void WINAPI format_support(Handle h, UINT f, UINT* caps) {
     *caps = r ? r : 0x80000000;
 }
 void WINAPI sample_quality(Handle h, UINT f, UINT count, UINT* levels) {
-    UINT caps;
-    format_support(h, f, &caps);
-    bool ok = count == 1 || (count <= 8 && (dev(h).client->header().max_samples & count) && !(count & (count - 1)) && (caps & 8) && !(caps >> 31));
-    *levels = ok;
-
+    const auto samples = multisample_caps(dev(h).client->header(), f);
+    *levels = count == 1 || (count <= 8 && (samples.target & count) && !(count & (count - 1)));
 }
 void WINAPI sample_quality2(Handle h, UINT f, UINT count, UINT flags, UINT* levels) {
     if (flags) *levels = 0;  // of tiled resources, which there are none of

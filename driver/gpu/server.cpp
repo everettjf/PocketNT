@@ -39,6 +39,7 @@ struct AHardwareBuffer;
 #endif
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cerrno>
@@ -262,6 +263,52 @@ VkPhysicalDevice choose_device(VkInstance instance) {
     return best;
 #endif
 }
+
+#ifdef __OHOS__
+void init_multisample_caps() {
+    constexpr u8 kSamples = 2 | 4 | 8;
+    std::array<u8, kDxgiFormats> families;
+    families.fill(kSamples);
+    auto samples = [](VkFormat format, bool depth, bool sampled) -> u8 {
+        VkImageFormatProperties props{};
+        VkImageUsageFlags usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                  (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        if (sampled) usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+        const auto flags = depth ? 0 : VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        if (vkGetPhysicalDeviceImageFormatProperties(g_physical, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+                                                     usage, flags, &props) != VK_SUCCESS) return 0;
+        return props.sampleCounts & kSamples;
+    };
+    for (u32 i = 1; i < std::size(g_header->formats); ++i) {
+        const auto f = format_of(i);
+        if (f.block > 1 || !(f.color || f.depth)) continue;
+        const u8 features = g_header->formats[i];
+        const bool depth = (features & Depth) != 0;
+        const bool color = (features & Target) && i != 40 && i != 55;
+        auto& family = families[multisample_family(i)];
+        if (!depth && !color) {
+            family = 0;
+            continue;
+        }
+        auto& caps = g_header->samples[i];
+        const auto format = depth ? f.depth : f.color;
+        const u8 counts = samples(format, depth, false);
+        const bool plane = i == 21 || i == 22 || i == 46 || i == 47;
+        const bool depth_only = i == 20 || i == 40 || i == 45 || i == 55;
+        caps.target = plane ? 0 : counts;
+        caps.load = depth_only ? 0 : samples(format, depth, true);
+        if (depth && f.view == 3) caps.load &= g_props.limits.sampledImageStencilSampleCounts;
+        family &= counts;
+    }
+    for (u32 i = 1; i < std::size(g_header->formats); ++i) {
+        auto& caps = g_header->samples[i];
+        const u8 counts = families[multisample_family(i)];
+        caps.target &= counts;
+        caps.load = (caps.load & counts) == counts ? counts : 0;
+    }
+    g_header->sample_caps_version = kPerFormatSamples;
+}
+#endif
 
 void init_device() {
 #ifdef __ANDROID__
@@ -528,6 +575,9 @@ void init_device() {
     }
     auto s = g_props.limits.framebufferColorSampleCounts & g_props.limits.framebufferDepthSampleCounts;
     g_header->max_samples = s & 0xE;
+#ifdef __OHOS__
+    init_multisample_caps();
+#endif
     g_header->level_11_1 = g_can.logicOp && g_can.fragmentStoresAndAtomics;
     g_header->wireframe = g_can.fillModeNonSolid;
     g_header->loads = g_can.shaderStorageImageReadWithoutFormat && !lacks("anyimage");

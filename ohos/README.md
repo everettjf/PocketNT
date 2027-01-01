@@ -49,5 +49,6 @@ app (ArkTS + libpnt_ohos.so)
 HarmonyOS lets only the app's own process start native child processes, so the kernel cannot fork its helpers
 itself: the session asks the app over a socket pair, and the app starts the child and passes it the descriptors
 through IPC (`host/graphics/graphics_launcher.cpp`). The display, input and sound go over the session host's socket
-(`kernel/src/win32k/host.cpp`): the frame buffer as shared memory with a damage history, audio as a stream
-descriptor, and lines of text for input and control.
+(`kernel/src/win32k/host.cpp`): the frame buffer as shared memory, audio as a stream descriptor, and lines of text
+for input and control. The display receives the same dirty rectangles as Android and acknowledges each update
+after reading it. It keeps a short local history for recycled HarmonyOS surface buffers.

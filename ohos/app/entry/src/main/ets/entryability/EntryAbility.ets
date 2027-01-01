@@ -47,7 +47,7 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageCreate(stage: window.WindowStage): void {
     void stage.loadContent('pages/Index').catch(() => {
-      hilog.error(0, 'PntOhos', '无法加载主界面');
+      hilog.error(0, 'PntOhos', 'Could not load the main page');
     });
   }
 }

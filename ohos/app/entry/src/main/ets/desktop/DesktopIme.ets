@@ -17,6 +17,11 @@ export class DesktopIme {
     void this.update(ui);
   }
 
+  async show(): Promise<boolean> {
+    if (!this.attached) return false;
+    return this.controller.showTextInput().then(() => true, () => false);
+  }
+
   private async detach(): Promise<void> {
     this.attached = '';
     this.controller.off('insertText');

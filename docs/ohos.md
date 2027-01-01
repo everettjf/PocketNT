@@ -13,7 +13,7 @@ catalogue as Android.
 
 Choose the language of Windows, read and accept Microsoft's license terms, then choose **Download and install**.
 **Choose file** takes a supported ESD or an ARM64 Windows ISO containing Windows 11 Pro. The app checks the size and
-hash of an ESD against the same catalogue Android uses. When installation finishes, PocketNT opens the desktop.
+hash of an ESD against the same catalogue Android uses. When installation finishes, choose **Start Windows**.
 
 **Install Windows again** replaces the C: drive after a successful installation. Copy files you want to keep first.
 Upgrading PocketNT keeps the existing Windows installation.
@@ -21,6 +21,7 @@ Upgrading PocketNT keeps the existing Windows installation.
 ## The desktop
 
 - Touch the screen directly or select touchpad mode from the desktop menu. Physical keyboards and mice also work.
+- Open the PocketNT menu from the Windows taskbar. The left-edge handle opens the same menu if the taskbar button is out of reach.
 - The HarmonyOS input method follows the active Windows text field. The clipboard shares text with Windows.
 - Windows uses the app's Download folder as D: when HarmonyOS grants access to it.
 - PocketNT probes the GPU before opening Windows and can fall back to software graphics.
@@ -53,5 +54,5 @@ DEVICE=<hdc target> ohos/test_device.sh          # or provide test names, for ex
 
 Prepare the fixture once per device. The app runs each test in its own native child process and saves the output
 under `build/ohos/test/run.*` on the build machine. Set `GUEST_TEST_GPU=1` to run graphics tests with the HarmonyOS
-renderer, for example `ohos/test_device.sh gpu vk_smoke vk_triangle vk_objects vk_draw`. Renderer diagnostics are saved
+renderer, for example `ohos/test_device.sh graphics vk_smoke vk_objects vk_draw`. Renderer diagnostics are saved
 alongside the test output. Set `GUEST_TEST_TRACE=1` to include verbose kernel logs. The test fixture has no desktop sound service.

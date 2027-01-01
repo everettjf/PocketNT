@@ -4,7 +4,7 @@
 #   GUEST_TESTS=1 ohos/sign_app.sh <versionCode> hap
 #   DEVICE=<hdc target> ohos/test_device.sh --prepare <Windows ARM64 ESD, WIM or ISO>
 #   DEVICE=<hdc target> ohos/test_device.sh [test ...]   (REPEAT and --update as in scripts/test_device.sh)
-#   DEVICE=<hdc target> GUEST_TEST_GPU=1 ohos/test_device.sh gpu vk_smoke vk_triangle vk_objects vk_draw
+#   DEVICE=<hdc target> GUEST_TEST_GPU=1 ohos/test_device.sh graphics vk_smoke vk_objects vk_draw
 #   DEVICE=<hdc target> GUEST_TEST_TRACE=1 ohos/test_device.sh <test>   saves a native log beside the output
 set -euo pipefail
 cd "$(dirname "$0")/.."

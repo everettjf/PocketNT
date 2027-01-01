@@ -451,18 +451,18 @@ library of its own, and nothing can be run from the shell. So the kernel is comp
 processes come from the kernel's fork service as on Android.
 
 - **Display.** The app's own library (`ohos/host/app`) connects to the session host's socket like the Android app, gets the frame buffer as shared
-  memory, and copies what changed, by the damage history in the frame's header, into `NativeBuffer`s that it hands to the full-screen window on
-  `DisplaySync`; with GLES it draws the frame as a texture instead. The desktop is one window: there are no views, and the shell's taskbar is in
-  the picture.
+  memory, and collects dirty rectangles from the session protocol. It acknowledges each frame after reading it, and uses the rectangles to update
+  a GLES texture or the `NativeBuffer` for the full-screen window on `DisplaySync`. The Windows title bars, frame and taskbar are drawn by the
+  shared Win32k compositor.
 - **Input, clipboard, sound.** Pointer, keys, the soft keyboard, the HarmonyOS input method and gamepads go over the same socket as lines of text.
   The stream a program plays is sent as a descriptor, and the app plays it with OHAudio; there is no `pntsound`.
 - **Graphics.** The renderers of `driver/gpu` and `driver/vulkan` are built as shared libraries, and the
   kernel asks the app to start each in a native child of its own; the app passes the sockets and the shared memory through IPC
-  (`ohos/host/graphics`). Vulkan presentation buffers are shared with win32k through `NativeBuffer`s.
+  (`ohos/host/graphics`). The Direct3D renderer can use `NativeBuffer`s for the memory it shares with the guest.
 - **Files.** `C:` is in the app's sandbox. `D:` is the tablet's Download folder, `E:` a folder the user shared with the app. Where the sandbox
   refuses `symlink()` or `link()`, reparse points and hard links are kept in extended attributes (`ohos/host/filesystem`).
 - **System calls.** The Android side of HarmonyOS tablets answers Windows' `svc` itself, before any seccomp filter, and the HarmonyOS host
   cannot rely on the filter either: the kernel enters its system calls through undefined instructions and `SIGILL` there, and dispatches the
-  services a program calls most directly from the stubs of `ntdll` and `win32u` (`POCKETNT_NT_DIRECT` and the like, `kernel/src/trap.cpp`).
+  services a program calls most directly from the stubs of `ntdll` and `win32u` (`POCKETNT_NT_DIRECT` and `ohos/host/session/trap.cpp`).
 - **Tests.** `ohos/test_device.sh` runs the guest tests through a test HAP and a separate Windows root. It calls the shared test runner with
   a temporary `adb` alias for `ohos/local/hdc_guest.sh`, which transfers files and starts test requests over hdc.

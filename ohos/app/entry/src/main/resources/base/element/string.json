@@ -18,7 +18,7 @@
     },
     {
       "name": "accept_windows_terms",
-      "value": "I accept Microsoft's Windows license terms"
+      "value": "I have a Windows 11 license and accept Microsoft’s license terms."
     },
     {
       "name": "read_windows_terms",
@@ -63,6 +63,306 @@
     {
       "name": "stop_windows",
       "value": "Shut down Windows"
+    },
+    {
+      "name": "welcome",
+      "value": "Welcome to PocketNT"
+    },
+    {
+      "name": "welcome_note",
+      "value": "Run Windows on Arm programs on this device. Which language should Windows have?"
+    },
+    {
+      "name": "language_note",
+      "value": "To change it later, Windows has to be installed again."
+    },
+    {
+      "name": "reinstall_note",
+      "value": "Choose the language for the new installation."
+    },
+    {
+      "name": "before_start",
+      "value": "Before you start"
+    },
+    {
+      "name": "license_note",
+      "value": "PocketNT needs Windows 11 from Microsoft. You need a Windows 11 license."
+    },
+    {
+      "name": "get_windows",
+      "value": "Get Windows 11"
+    },
+    {
+      "name": "image_description",
+      "value": "Windows 11 Pro %1$s for Arm, %2$s"
+    },
+    {
+      "name": "download_from_microsoft",
+      "value": "Download from Microsoft"
+    },
+    {
+      "name": "image_here",
+      "value": "Already on this device"
+    },
+    {
+      "name": "have_image",
+      "value": "I have an installation image"
+    },
+    {
+      "name": "have_image_note",
+      "value": "Choose an ARM64 ESD or ISO."
+    },
+    {
+      "name": "installing_windows",
+      "value": "Installing Windows"
+    },
+    {
+      "name": "installing_note",
+      "value": "Keep PocketNT open while it prepares Windows."
+    },
+    {
+      "name": "unpacking_windows",
+      "value": "Unpacking Windows"
+    },
+    {
+      "name": "windows_ready",
+      "value": "Windows is ready"
+    },
+    {
+      "name": "windows_ready_about",
+      "value": "Start Windows to open the desktop."
+    },
+    {
+      "name": "ready_touch",
+      "value": "Tap to click and use two fingers to scroll."
+    },
+    {
+      "name": "ready_menu",
+      "value": "The PocketNT button on the Windows taskbar opens the app menu."
+    },
+    {
+      "name": "next",
+      "value": "Next"
+    },
+    {
+      "name": "back",
+      "value": "Back"
+    },
+    {
+      "name": "more",
+      "value": "More"
+    },
+    {
+      "name": "close_menu",
+      "value": "Close menu"
+    },
+    {
+      "name": "desktop_keyboard",
+      "value": "Keyboard"
+    },
+    {
+      "name": "windows_key",
+      "value": "Windows key"
+    },
+    {
+      "name": "focus_text",
+      "value": "Select a Windows text field first."
+    },
+    {
+      "name": "stop_title",
+      "value": "Shut down Windows?"
+    },
+    {
+      "name": "stop_message",
+      "value": "Save your files before shutting down Windows."
+    },
+    {
+      "name": "stop_recovery",
+      "value": "Return to Windows to respond to any save prompts. If the desktop is unresponsive, you can force it to close."
+    },
+    {
+      "name": "stop_requested",
+      "value": "Windows is shutting down"
+    },
+    {
+      "name": "home_unavailable",
+      "value": "The application folder is unavailable."
+    },
+    {
+      "name": "install_failed",
+      "value": "Windows could not be installed."
+    },
+    {
+      "name": "start_failed",
+      "value": "Windows could not start. Try again."
+    },
+    {
+      "name": "shell_failed",
+      "value": "The Windows desktop could not open. Try again."
+    },
+    {
+      "name": "shell_timeout",
+      "value": "The Windows desktop did not become ready. Try again."
+    },
+    {
+      "name": "choose_supported_image",
+      "value": "Choose a supported Windows 11 ARM64 installation image."
+    },
+    {
+      "name": "image_read_failed",
+      "value": "The installation image could not be read."
+    },
+    {
+      "name": "download_space",
+      "value": "Free some storage and try downloading again."
+    },
+    {
+      "name": "download_error",
+      "value": "The download could not continue. Try again."
+    },
+    {
+      "name": "download_read_failed",
+      "value": "The downloaded image could not be read. Download it again."
+    },
+    {
+      "name": "delete_image_title",
+      "value": "Delete the installation image?"
+    },
+    {
+      "name": "cancel_download_title",
+      "value": "Cancel the download?"
+    },
+    {
+      "name": "delete_image_note",
+      "value": "You can download the Windows installation image again."
+    },
+    {
+      "name": "cancel_download_note",
+      "value": "The downloaded part will be deleted."
+    },
+    {
+      "name": "delete",
+      "value": "Delete"
+    },
+    {
+      "name": "bad_edition",
+      "value": "The image does not contain Windows 11 Pro for ARM64."
+    },
+    {
+      "name": "reinstall_title",
+      "value": "Install Windows again?"
+    },
+    {
+      "name": "reinstall_confirm",
+      "value": "This replaces the Windows C: drive, including its installed programs and settings. Copy files you want to keep first."
+    },
+    {
+      "name": "prepare_install",
+      "value": "Preparing to install Windows"
+    },
+    {
+      "name": "image_open_failed",
+      "value": "The installation image could not be opened."
+    },
+    {
+      "name": "graphics_setting_failed",
+      "value": "The graphics setting could not be saved."
+    },
+    {
+      "name": "graphics_start_failed",
+      "value": "Graphics acceleration could not start."
+    },
+    {
+      "name": "desktop_prepare_failed",
+      "value": "The Windows desktop could not be prepared. Try again."
+    },
+    {
+      "name": "paste_too_large",
+      "value": "The clipboard text is too large."
+    },
+    {
+      "name": "paste_failed",
+      "value": "The text could not be pasted. Try again."
+    },
+    {
+      "name": "clipboard_unavailable",
+      "value": "The HarmonyOS clipboard could not be read."
+    },
+    {
+      "name": "force_stop",
+      "value": "Force shutdown"
+    },
+    {
+      "name": "force_stop_more",
+      "value": "Force shutdown…"
+    },
+    {
+      "name": "force_stop_title",
+      "value": "Force Windows to shut down?"
+    },
+    {
+      "name": "force_stop_note",
+      "value": "Unsaved changes may be lost."
+    },
+    {
+      "name": "stop_failed",
+      "value": "The shutdown request could not be sent."
+    },
+    {
+      "name": "download_wait",
+      "value": "Waiting for a network connection"
+    },
+    {
+      "name": "downloading",
+      "value": "Downloading from Microsoft"
+    },
+    {
+      "name": "download_paused",
+      "value": "The download is paused"
+    },
+    {
+      "name": "download_interrupted",
+      "value": "The download was interrupted. Try again."
+    },
+    {
+      "name": "image_verified",
+      "value": "The installation image was verified"
+    },
+    {
+      "name": "image_invalid",
+      "value": "Verification failed. Download the image again."
+    },
+    {
+      "name": "download_prepare",
+      "value": "Preparing the download"
+    },
+    {
+      "name": "download_size",
+      "value": "About %1$s GB, Wi-Fi recommended"
+    },
+    {
+      "name": "delete_image",
+      "value": "Delete image"
+    },
+    {
+      "name": "pause",
+      "value": "Pause"
+    },
+    {
+      "name": "resume_download",
+      "value": "Resume download"
+    },
+    {
+      "name": "start_download",
+      "value": "Start download"
+    },
+    {
+      "name": "retry_download",
+      "value": "Retry download"
+    },
+    {
+      "name": "cancel_download",
+      "value": "Cancel download"
     }
   ]
 }

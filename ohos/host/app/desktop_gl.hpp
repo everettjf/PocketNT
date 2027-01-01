@@ -1,6 +1,6 @@
 #pragma once
 
-#include "desktop_damage.hpp"
+#include "frame_damage.hpp"
 
 struct NativeWindow;
 

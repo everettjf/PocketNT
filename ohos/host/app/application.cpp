@@ -76,7 +76,7 @@ std::string start_child(const char* entry, std::string params, int fd, std::atom
     if (!callback_registered) {
         const auto result = OH_Ability_RegisterNativeChildProcessExitCallback(child_exited);
         if (result != NCP_NO_ERROR)
-            return "注册子进程退出回调失败，错误码 " + std::to_string(result);
+            return "Could not register the child exit callback: " + std::to_string(result);
         callback_registered = true;
     }
     char input_key[] = "input";
@@ -86,7 +86,7 @@ std::string start_child(const char* entry, std::string params, int fd, std::atom
     int32_t pid = -1;
     const auto rc = OH_Ability_StartNativeChildProcess(entry, args, options, &pid);
     if (rc != NCP_NO_ERROR || pid <= 0)
-        return "启动原生子进程失败，错误码 " + std::to_string(rc);
+        return "Could not start the native child: " + std::to_string(rc);
     slot.store(pid);
     return {};
 }
@@ -97,7 +97,7 @@ std::string start_child_with_graphics(const char* entry, std::string params, boo
     if (!graphics) return start_child(entry, std::move(params), -1, slot);
     int channel[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channel) != 0)
-        return "无法建立图形加速通道";
+        return "Could not open the renderer channel";
     const auto error = start_child(entry, std::move(params), channel[1], slot);
     close(channel[1]);
     if (error.empty()) std::thread(serve_graphics_launcher, channel[0], compatible).detach();
@@ -112,12 +112,12 @@ napi_value install(napi_env env, napi_callback_info info)
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     int32_t fd = -1;
     if (argc < 3 || napi_get_value_int32(env, argv[0], &fd) != napi_ok || fd < 0)
-        return string_value(env, "镜像文件未打开");
+        return string_value(env, "The image file is not open");
     const auto home = text_value(env, argv[1]);
     auto edition = text_value(env, argv[2]);
     if (home.empty() || edition.find_first_not_of("0123456789") != std::string::npos)
-        return string_value(env, "请输入 Windows 镜像中的 ARM64 版本索引");
-    if (running(install_pid) || running(session_pid) || running(test_pid)) return string_value(env, "已有任务正在运行");
+        return string_value(env, "An ARM64 Windows image index is required");
+    if (running(install_pid) || running(session_pid) || running(test_pid)) return string_value(env, "A task is already running");
     if (edition.empty()) edition = "auto";
     bool add_x86 = false;
     bool reinstall = false;
@@ -135,10 +135,10 @@ napi_value inspect_image(napi_env env, napi_callback_info info)
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     int32_t fd = -1;
     if (argc != 2 || napi_get_value_int32(env, args[0], &fd) != napi_ok || fd < 0)
-        return string_value(env, "无法打开安装镜像");
+        return string_value(env, "Could not open the installation image");
     const auto home = text_value(env, args[1]);
     if (home.empty() || running(install_pid) || running(session_pid) || running(test_pid))
-        return string_value(env, "暂时无法读取安装镜像");
+        return string_value(env, "Could not read the installation image");
     return string_value(env, start_child("libpnt_ohos_child.so:PntOhosInspectImage", home, fd, install_pid));
 }
 
@@ -151,7 +151,7 @@ napi_value run_test(napi_env env, napi_callback_info info)
     size_t argc = 5;
     napi_value args[5]{};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-    if (argc != 5) return string_value(env, "参数不完整");
+    if (argc != 5) return string_value(env, "Missing arguments");
     const auto home = text_value(env, args[0]);
     const auto id = text_value(env, args[1], false, 64);
     const auto action = text_value(env, args[2], false, 8);
@@ -202,9 +202,9 @@ napi_value start(napi_env env, napi_callback_info info)
     const auto shared = argc > 3 ? text_value(env, argv[3]) : "";
     int32_t dpi = 96;
     if (argc > 4) napi_get_value_int32(env, argv[4], &dpi);
-    if (home.empty()) return string_value(env, "应用目录不可用");
+    if (home.empty()) return string_value(env, "The application folder is unavailable");
     if (running(session_pid)) return string_value(env, "");
-    if (running(install_pid) || running(test_pid)) return string_value(env, "已有任务正在运行");
+    if (running(install_pid) || running(test_pid)) return string_value(env, "A task is already running");
     const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto socket = "pnt_ohos." + std::to_string(getpid()) + "." + std::to_string(tick);
     // Resolved in GuestComponents.ets before the session starts.
@@ -248,6 +248,20 @@ napi_value poll(napi_env env, napi_callback_info)
     finish_clipboard(env, state);
     napi_value result = nullptr;
     napi_create_int32(env, state, &result);
+    return result;
+}
+
+napi_value taskbar_menu_button(napi_env env, napi_callback_info)
+{
+    napi_value result;
+    napi_create_int32(env, display::taskbar_menu_button(), &result);
+    return result;
+}
+
+napi_value take_menu_request(napi_env env, napi_callback_info)
+{
+    napi_value result;
+    napi_get_boolean(env, display::take_menu_request(), &result);
     return result;
 }
 
@@ -620,6 +634,8 @@ napi_value setup_exports(napi_env env, napi_value exports)
         {"stop", nullptr, stop, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"poll", nullptr, poll, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"desktopReady", nullptr, desktop_ready, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"taskbarMenuButton", nullptr, taskbar_menu_button, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"takeMenuRequest", nullptr, take_menu_request, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setPowerState", nullptr, set_power_state, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"presentFrame", nullptr, present_frame, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"onFrameAvailable", nullptr, on_frame_available, nullptr, nullptr, nullptr, napi_default, nullptr},

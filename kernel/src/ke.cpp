@@ -1144,6 +1144,9 @@ void answer(Message& q, Message& a) {
                 done += chunk;
             }
             if (touched_exec && done) __builtin___clear_cache(gp<char>(addr), gp<char>(addr + done));
+#ifdef __OHOS__
+            if (done) note_child_write(addr, done);
+#endif
             a.a[0] = done;
             a.status = done == len ? st::SUCCESS : st::PARTIAL_COPY;
             break;

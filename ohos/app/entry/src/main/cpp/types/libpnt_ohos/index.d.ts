@@ -10,6 +10,8 @@ export const start: (home: string, timezone: string, downloads: string, shared: 
 export const stop: () => void;
 export const poll: () => number;
 export const desktopReady: () => boolean;
+export const taskbarMenuButton: () => number;
+export const takeMenuRequest: () => boolean;
 export const presentFrame: () => boolean;
 export const onFrameAvailable: (callback?: () => void) => void;
 export const setDesktopVisible: (visible: boolean) => void;

@@ -1,7 +1,7 @@
 #include "display.hpp"
 #include "desktop_gl.hpp"
 #include "playback.hpp"
-#include "desktop_damage.hpp"
+#include "frame_damage.hpp"
 
 #include <fcntl.h>
 #include <native_buffer/native_buffer.h>
@@ -105,6 +105,8 @@ uv_poll_t* socket_watch = nullptr;
 void (*frame_available)() = nullptr;
 std::string lines;
 std::string ime_focus;
+int taskbar_button = 0;
+bool menu_requested = false;
 uint32_t clipboard_serial = 0;
 uint32_t windows_clipboard_revision = 0;
 std::string clipboard_expected;
@@ -114,7 +116,11 @@ void* mapping = MAP_FAILED;
 size_t mapped_size = 0;
 size_t pixel_offset = 0;
 const FrameHeader* header = nullptr;
-const DamageHistory* damage_history = nullptr;
+DamageHistory damage_history{};
+uint64_t received_frame = 0;
+uint64_t consumed_frame = 0;
+uint64_t acknowledged_frame = 0;
+uint64_t frame_at_mapping = 0;
 std::array<BufferVersion, 8> buffer_versions{};
 size_t next_buffer_version = 0;
 uint64_t seen = UINT64_MAX;
@@ -158,7 +164,8 @@ void clear_frame()
     if (mapping != MAP_FAILED) munmap(mapping, mapped_size);
     mapping = MAP_FAILED;
     header = nullptr;
-    damage_history = nullptr;
+    damage_history = {};
+    received_frame = consumed_frame = acknowledged_frame = frame_at_mapping = 0;
     reset_buffer_versions();
     frame = {};
     displayed = {};
@@ -184,6 +191,8 @@ void close_socket()
     lines.clear();
     ime_focus.clear();
     shell_ready = false;
+    taskbar_button = 0;
+    menu_requested = false;
     clipboard_expected.clear();
     clipboard_reply.clear();
     windows_clipboard_revision = 0;
@@ -204,10 +213,16 @@ bool send_command(const std::string& line)
 
 bool send_size()
 {
-    if (sent == requested) return true;
-    if (!send_line("z " + std::to_string(requested.width) + " " + std::to_string(requested.height))) return false;
-    sent = requested;
+    const Size wanted = visible ? requested : Size{};
+    if (sent == wanted) return true;
+    if (!send_line("z " + std::to_string(wanted.width) + " " + std::to_string(wanted.height))) return false;
+    sent = wanted;
     return true;
+}
+
+void acknowledge_frames()
+{
+    while (acknowledged_frame < consumed_frame && send_line("g")) ++acknowledged_frame;
 }
 
 bool map_frame(const std::string& line)
@@ -242,11 +257,8 @@ bool map_frame(const std::string& line)
     mapped_size = length;
     pixel_offset = static_cast<size_t>(offset);
     header = next;
-    damage_history = nullptr;
-    if (pixel_offset >= sizeof(FrameHeader) + sizeof(DamageHistory)) {
-        const auto* damage = reinterpret_cast<const DamageHistory*>(next + 1);
-        if (damage->magic == pnt_desktop::kDamageMagic) damage_history = damage;
-    }
+    damage_history = {};
+    frame_at_mapping = received_frame;
     frame = {w, h};
     seen = UINT64_MAX;
     reset_buffer_versions();
@@ -264,10 +276,7 @@ bool frame_ready()
 bool has_new_frame()
 {
     if (!visible || !window || !header) return false;
-    // A newly received descriptor may already have valid dimensions but
-    // sequence zero still precedes its first completed desktop frame.
-    const auto sequence = __atomic_load_n(&header->sequence, __ATOMIC_ACQUIRE);
-    return sequence && sequence != seen && frame_ready();
+    return received_frame > frame_at_mapping && received_frame != seen && frame_ready();
 }
 
 void notify_frame();
@@ -303,12 +312,30 @@ bool receive()
             const auto line = lines.substr(0, newline);
             lines.erase(0, newline + 1);
             if (line.starts_with("f ") && !map_frame(line)) return false;
+            if (line.starts_with("d ")) {
+                int x = 0, y = 0, width = 0, height = 0;
+                DamageRect bounds{};
+                if (std::sscanf(line.c_str(), "d %d %d %d %d", &x, &y, &width, &height) == 4 &&
+                    x >= 0 && y >= 0 && x < frame.width && y < frame.height &&
+                    width > 0 && height > 0 && width <= frame.width - x && height <= frame.height - y)
+                    bounds = {x, y, x + width, y + height};
+                ++received_frame;
+                damage_history[received_frame % pnt_desktop::kHistoryFrames] = {received_frame, bounds};
+            }
             if (line == "A") {
                 if (received_fds.empty()) return false;
                 playback::attach(received_fds.front());
                 received_fds.pop_front();
             }
             if (line == "h 1") shell_ready = true;
+            if (line == "s menu ") menu_requested = true;
+            if (line.starts_with("s taskbar ")) {
+                int position = 0;
+                const auto end = line.data() + line.size();
+                const auto parsed = std::from_chars(line.data() + sizeof("s taskbar ") - 1, end, position);
+                if (parsed.ec == std::errc{} && parsed.ptr == end && position >= 0 && position <= 1000)
+                    taskbar_button = position;
+            }
             if (line.starts_with("I ")) ime_focus = line.substr(2);
             if (line.starts_with("C ")) {
                 const auto end = line.data() + line.size();
@@ -331,6 +358,10 @@ bool read_session()
     if (!receive()) {
         close_socket();
         return false;
+    }
+    if (!visible || !window) {
+        consumed_frame = received_frame;
+        acknowledge_frames();
     }
     notify_frame();
     return true;
@@ -362,7 +393,9 @@ bool connect_session()
     socket_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (socket_fd < 0) return false;
     const auto len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + socket_name.size());
-    if (connect(socket_fd, reinterpret_cast<const sockaddr*>(&addr), len) == 0 && send_size() && send_line("A")) {
+    // The host uses the first size message to identify this connection as a desktop.
+    if (connect(socket_fd, reinterpret_cast<const sockaddr*>(&addr), len) == 0 &&
+        (visible ? send_size() : send_line("z 0 0")) && send_line("A")) {
         watch_socket();
         return true;
     }
@@ -411,17 +444,16 @@ int map_pixels(OH_NativeBuffer* native, const BufferHandle& handle, uint32_t id,
     return rc;
 }
 
-bool same_frame(uint64_t epoch)
-{
-    if (!damage_history) return true;
-    // Keep the pixel reads before the final epoch check.
-    __atomic_thread_fence(__ATOMIC_ACQUIRE);
-    return __atomic_load_n(&damage_history->epoch, __ATOMIC_ACQUIRE) == epoch;
-}
-
 uint64_t frame_epoch()
 {
-    return damage_history ? __atomic_load_n(&damage_history->epoch, __ATOMIC_ACQUIRE) : 0;
+    return __atomic_load_n(&header->sequence, __ATOMIC_ACQUIRE);
+}
+
+bool same_frame(uint64_t epoch)
+{
+    // Also detect a producer that published again before it received the first acknowledgment.
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return frame_epoch() == epoch;
 }
 
 uint64_t copy_pixels(void* pixels, const BufferHandle& handle, DamageRect area)
@@ -487,21 +519,19 @@ bool prepare_buffer()
     uint64_t full_bytes = 0;
     uint64_t sequence = 0;
     bool consistent = false;
-    const char* copy_reason = copy_full_frame ? "forced" : "no_history";
+    const char* copy_reason = copy_full_frame ? "forced" : "refresh";
     unsigned regions_copied = 1;
     if (rc == 0 && pixels) {
         const DamageRect full{0, 0, handle->width, handle->height};
-        const bool incremental = !copy_full_frame && damage_history &&
+        const bool incremental = !copy_full_frame &&
             handle->width == frame.width && handle->height == frame.height;
         const uint64_t epoch = frame_epoch();
-        sequence = __atomic_load_n(&header->sequence, __ATOMIC_ACQUIRE);
-        if (epoch & 1) {
-            if (copy_trace >= 0) ++copy_statistics.write_waits;
-        } else if (frame_ready()) {
+        sequence = received_frame;
+        if (epoch && frame_ready()) {
             pnt_desktop::DamageRegions regions{};
             if (incremental) {
                 version = &buffer_version(id);
-                regions = pnt_desktop::updates_since(*damage_history, version->sequence,
+                regions = pnt_desktop::updates_since(damage_history, version->sequence,
                                                       sequence, frame.width, frame.height);
                 copy_reason = version->sequence ? "history_gap" : "no_version";
                 version->sequence = 0;
@@ -592,7 +622,6 @@ void open_window()
 gles::Result prepare_gles()
 {
     const auto began = trace_timing ? monotonic_us() : 0;
-    if (!damage_history) return gles::Result::Failed;
     if (buffer_size != frame) {
         // An XComponent may keep its ID while its pixel dimensions change.
         if (!gles::detach() ||
@@ -602,15 +631,11 @@ gles::Result prepare_gles()
         seen = UINT64_MAX;
     }
     const auto epoch = frame_epoch();
-    if (epoch & 1) {
-        if (copy_trace >= 0) ++copy_statistics.write_waits;
-        return gles::Result::Changed;
-    }
-    const auto sequence = __atomic_load_n(&header->sequence, __ATOMIC_ACQUIRE);
-    if (!sequence || !frame_ready()) return gles::Result::Changed;
+    const auto sequence = received_frame;
+    if (!epoch || !frame_ready()) return gles::Result::Changed;
     pnt_desktop::DamageRegions updates{};
     if (!copy_full_frame)
-        updates = pnt_desktop::updates_since(*damage_history, seen, sequence, frame.width, frame.height);
+        updates = pnt_desktop::updates_since(damage_history, seen, sequence, frame.width, frame.height);
     const auto* src = static_cast<const uint8_t*>(mapping) + pixel_offset;
     const auto stable = [](uint64_t e) { return same_frame(e) && frame_ready(); };
     gles::Upload upload;
@@ -706,6 +731,8 @@ void submit_frame()
         copy_statistics.full_bytes += prepared.full_bytes;
     }
     prepared = {};
+    consumed_frame = seen;
+    acknowledge_frames();
 }
 }
 
@@ -773,6 +800,8 @@ void set_visible(bool value)
     visible = value;
     if (visible) notify_frame();
     else {
+        consumed_frame = received_frame;
+        acknowledge_frames();
         discard_prepared_frame();
         reset_buffer_versions();
         gles::release();
@@ -796,6 +825,7 @@ int poll_session()
 {
     if (socket_name.empty()) return 0;
     if (socket_fd < 0 && !connect_session()) return 1;
+    acknowledge_frames();
     if (!send_size()) return header ? 2 : 1;
     if (!socket_watch && !read_session()) return 1;
     return displayed.width ? 2 : 1;
@@ -836,6 +866,8 @@ void pointer(int x, int y, int buttons)
 }
 
 const std::string& text_focus() { return ime_focus; }
+int taskbar_menu_button() { return taskbar_button; }
+bool take_menu_request() { return std::exchange(menu_requested, false); }
 
 uint32_t clipboard_revision() { return windows_clipboard_revision; }
 
