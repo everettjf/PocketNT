@@ -227,7 +227,7 @@ struct CreateResourceArgs {  // D3D11DDIARG_CREATERESOURCE
     UINT stride;
 };
 enum { kBuffer = 1, kTexture1D, kTexture2D, kTexture3D, kCube, kBufferEx };
-enum { kDynamic = 2, kStaging = 3 };
+enum { kDefault = 0, kDynamic = 2, kStaging = 3 };
 
 struct Box { INT left, top, front, right, bottom, back; };
 
@@ -332,13 +332,23 @@ void create_resource_in(Use& u, const CreateResourceArgs* a, Handle to) {
     if (r.buffer) {
         r.bytes = r.width;
         r.id = u.c.new_id(Buffers);
-        r.memory = u.c.take((r.bytes + 15) & ~15u, r.staging ? Readback : Upload);
-        if (!r.memory) return u.d.error(E_OUTOFMEMORY);
-        if (a->data) memcpy(u.c.at(r.memory), a->data[0].memory, r.bytes);
-        else memset(u.c.at(r.memory), 0, r.bytes);
+        // Default UAV buffers have no CPU mapping. Their initial data, if
+        // any, only has to stay in the upload arena until the copy finishes.
+        const bool local = (u.c.header().buffer_caps & kLocalUavBuffers) &&
+                           (r.bind & 0x80) && a->usage == kDefault && !a->map;
+        if (!local || a->data) {
+            r.memory = u.c.take((r.bytes + 15) & ~15u, r.staging ? Readback : Upload);
+            if (!r.memory) return u.d.error(E_OUTOFMEMORY);
+            if (a->data) memcpy(u.c.at(r.memory), a->data[0].memory, r.bytes);
+            else memset(u.c.at(r.memory), 0, r.bytes);
+        }
         auto& k = u.add<BufferCmd>(Op::CreateBuffer);
-        k.id = r.id, k.size_bytes = r.bytes, k.at = r.memory.place(), k.bind = r.bind, k.stride = r.stride;
+        k.id = r.id, k.size_bytes = r.bytes, k.at = r.memory.place(), k.bind = r.bind | (local ? kLocalBuffer : 0), k.stride = r.stride;
         u.c.push();
+        if (local) {
+            u.c.give(r.memory);
+            r.memory = {};
+        }
         return;
     }
     if (r.dimension == kCube) r.layers = max_u(r.layers, 6);
@@ -448,6 +458,7 @@ struct Mapped { void* data; UINT row, slice; };
 void WINAPI map(Handle h, Handle o, UINT sub, UINT type, UINT flags, Mapped* m) {
     Use u(h);
     auto& r = *static_cast<Resource*>(o.p);
+    if (r.buffer && !r.memory) return u.d.error(E_INVALIDARG);
     if (type == 4 || (!r.staging && type != 5)) {  // WRITE_DISCARD: another piece of memory
         if (!r.staging) {
             Slice s = u.c.take(r.buffer ? (r.bytes + 15) & ~15u : r.linear_size() + 16, Upload);

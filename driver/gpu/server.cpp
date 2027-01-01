@@ -577,6 +577,8 @@ void init_device() {
     g_header->max_samples = s & 0xE;
 #ifdef __OHOS__
     init_multisample_caps();
+    // Maleoon's imported allocations can lose storage-buffer atomic writes.
+    g_header->buffer_caps = g_props.vendorID == 0x19E5 ? kLocalUavBuffers : 0;
 #endif
     g_header->level_11_1 = g_can.logicOp && g_can.fragmentStoresAndAtomics;
     g_header->wireframe = g_can.fillModeNonSolid;
@@ -1140,14 +1142,34 @@ struct Image {
     u32 height(u32 mip) const { return std::max(1u, is.height >> mip); }
     u32 depth(u32 mip) const { return std::max(1u, is.depth >> mip); }
 };
+struct LocalBuffer {
+    VkBuffer buffer{};
+    Piece memory;
+    LocalBuffer() = default;
+    LocalBuffer(const LocalBuffer&) = delete;
+    LocalBuffer& operator=(const LocalBuffer&) = delete;
+    ~LocalBuffer() {
+        if (buffer) vkDestroyBuffer(g_dev, buffer, nullptr);
+        give_memory(memory);
+    }
+    void allocate(u64 size, VkBufferUsageFlags usage) {
+        const VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, size, usage};
+        VK(vkCreateBuffer(g_dev, &ci, nullptr, &buffer));
+        VkMemoryRequirements need{};
+        vkGetBufferMemoryRequirements(g_dev, buffer, &need);
+        memory = take_memory(need);
+        VK(vkBindBufferMemory(g_dev, buffer, g_blocks[memory.block].memory, memory.offset));
+    }
+};
 struct Buffer {
     Place at;
     u32 size = 0, bind = 0, stride = 0;
+    LocalBuffer local;
+    VkBuffer vk() const { return local.buffer ? local.buffer : g_arenas[at.arena].buffer; }
 };
 struct View {
     ViewCmd is{};
-    VkBuffer local_counter{};
-    Piece counter_memory;
+    LocalBuffer counter;
     dxbc::Texels in;
     VkImageView view = {};
     std::vector<VkBufferView> texels;
@@ -1453,7 +1475,7 @@ void track(Place p, u64 size, bool written = false) {
 
 Buffer* use_buffer(u32 id, bool written = false) {
     Buffer* b = g_buffers.get(id);
-    if (b) track(b->at, b->size, written);
+    if (b && b->at.arena) track(b->at, b->size, written);
     return b;
 }
 
@@ -2631,16 +2653,10 @@ void create_view(const ViewCmd& c) {
         // update its atomics. Allocate the hidden counter in Vulkan memory.
         constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
             VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, 4, usage};
-        VK(vkCreateBuffer(g_dev, &ci, nullptr, &v->local_counter));
-        VkMemoryRequirements need{};
-        vkGetBufferMemoryRequirements(g_dev, v->local_counter, &need);
-        v->counter_memory = take_memory(need);
-        const auto& piece = v->counter_memory;
-        VK(vkBindBufferMemory(g_dev, v->local_counter, g_blocks[piece.block].memory, piece.offset));
-        g_local_counters[counter_key(c.counter)] = v->local_counter;
+        v->counter.allocate(4, usage);
+        g_local_counters[counter_key(c.counter)] = v->counter.buffer;
         outside();
-        vkCmdFillBuffer(g_cmd, v->local_counter, 0, 4, 0);
+        vkCmdFillBuffer(g_cmd, v->counter.buffer, 0, 4, 0);
         g_dirty = true;
     }
 #endif
@@ -2668,10 +2684,10 @@ void create_view(const ViewCmd& c) {
 
 void reset_counter(const View& v, u32 count) {
     const Place at = v.is.counter;
-    if (!v.local_counter) track(at, 4, true);
+    if (!v.counter.buffer) track(at, 4, true);
     outside();
-    const VkBuffer buffer = v.local_counter ? v.local_counter : g_arenas[at.arena].buffer;
-    vkCmdUpdateBuffer(g_cmd, buffer, v.local_counter ? 0 : at.offset, 4, &count);
+    const VkBuffer buffer = v.counter.buffer ? v.counter.buffer : g_arenas[at.arena].buffer;
+    vkCmdUpdateBuffer(g_cmd, buffer, v.counter.buffer ? 0 : at.offset, 4, &count);
     g_dirty = true;
 }
 
@@ -2687,7 +2703,7 @@ const std::vector<VkBufferView>& texel_views(View& v) {
     u64 at = b->at.offset + u64(v.is.first - v.in.prefix) * bytes, left = u64(std::max(1u, v.is.count)) + v.in.prefix;
     for (VkBufferView& x : v.texels) {
         const u64 n = std::min(left, most);
-        VkBufferViewCreateInfo i{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, nullptr, 0, g_arenas[b->at.arena].buffer, v.format, at, n * bytes};
+        VkBufferViewCreateInfo i{VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, nullptr, 0, b->vk(), v.format, at, n * bytes};
         if (VkResult r = vkCreateBufferView(g_dev, &i, nullptr, &x)) {
             log("[gpu] a buffer view of format %u cannot be made (%d)", v.is.format, r);
             x = {};
@@ -2768,7 +2784,7 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
     bool same = !s.dirty && s.set_for == v;
     for (auto& c : v->constants) {
         Buffer* b = use_buffer(s.constants[c.slot]);
-        buffers[n] = b ? g_arenas[b->at.arena].buffer : VkBuffer{};
+        buffers[n] = b ? b->vk() : VkBuffer{};
         offsets[n] = b ? b->at.offset + s.constants_at[c.slot] : 0;
         if (same && buffers[n] != s.set_buffers[n]) same = false;
         ++n;
@@ -2808,10 +2824,12 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
             u32 nw = 0, nbi = 0, nii = 0, ntv = 0, cb = 0;
             for (auto& x : v->info.slots) {
                 VkWriteDescriptorSet d{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.set, x.binding, 0, 1, descriptor_type(x.kind)};
-                auto buffer = [&](Place at, u64 offset, u64 size) {
-                    track({at.arena, u32(at.offset + offset)}, size, x.kind != dxbc::Kind::RawBuffer);
-                    bi[nbi] = at.arena ? VkDescriptorBufferInfo{g_arenas[at.arena].buffer, at.offset + offset, size}
-                                       : VkDescriptorBufferInfo{g_nothing[x.kind != dxbc::Kind::RawBuffer].buffer, 0, VK_WHOLE_SIZE};
+                auto buffer = [&](Place at, u64 offset, u64 size, VkBuffer local = {}) {
+                    if (at.arena) track({at.arena, u32(at.offset + offset)}, size, x.kind != dxbc::Kind::RawBuffer);
+                    if (local || at.arena)
+                        bi[nbi] = {local ? local : g_arenas[at.arena].buffer, at.offset + offset, size};
+                    else
+                        bi[nbi] = {g_nothing[x.kind != dxbc::Kind::RawBuffer].buffer, 0, VK_WHOLE_SIZE};
                     d.pBufferInfo = &bi[nbi++];
                 };
                 View* view = nullptr;
@@ -2861,15 +2879,13 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
                 case dxbc::Kind::RwBuffer: {
                     Buffer* b = view && view->is.dimension == dxbc::Buffer ? g_buffers.get(view->is.resource) : nullptr;
                     u32 unit = !b ? 0 : (view->is.flags & 1) ? 4 : b->stride ? b->stride : 4;
-                    if (b) buffer(b->at, u64(view->is.first) * unit, std::max<u64>(4, u64(view->is.count) * unit));
+                    if (b) buffer(b->at, u64(view->is.first) * unit, std::max<u64>(4, u64(view->is.count) * unit), b->local.buffer);
                     else buffer({}, 0, 0);
                     break;
                 }
                 case dxbc::Kind::Counter:
-                    if (view && view->local_counter) {
-                        bi[nbi] = {view->local_counter, 0, 4};
-                        d.pBufferInfo = &bi[nbi++];
-                    } else buffer(view ? view->is.counter : Place{}, 0, 4);
+                    if (view && view->counter.buffer) buffer({}, 0, 4, view->counter.buffer);
+                    else buffer(view ? view->is.counter : Place{}, 0, 4);
                     break;
                 }
                 w[nw++] = d;
@@ -3156,7 +3172,7 @@ void set_vertices() {
                 b[n] = g_stepped[n].buffer, o[n] = g_stepped[n].offset, stride[n] = v.stride, ++n;
                 continue;
             }
-            b[n] = q ? g_arenas[q->at.arena].buffer : g_zeros;
+            b[n] = q ? q->vk() : g_zeros;
             o[n] = q ? q->at.offset + v.offset : 0;
             stride[n++] = q ? v.stride : 0;
         }
@@ -3167,7 +3183,7 @@ void set_vertices() {
         vkCmdBindVertexBuffers2(g_cmd, 0, n, b, o, nullptr, stride);
     }
     if (Buffer* q = use_buffer(x.index))
-        vkCmdBindIndexBuffer(g_cmd, g_arenas[q->at.arena].buffer, q->at.offset + x.index_offset, x.index_format == 42 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
+        vkCmdBindIndexBuffer(g_cmd, q->vk(), q->at.offset + x.index_offset, x.index_format == 42 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
     g_rec.vertices = false;
 }
 
@@ -3265,7 +3281,7 @@ bool before_draw() {
             if (Buffer* q = use_buffer(x.streams.buffer[i], true)) {
                 track(x.streams.counter[i], 4, true);
                 if (n != i) break;
-                b[n] = g_arenas[q->at.arena].buffer;
+                b[n] = q->vk();
                 o[n] = q->at.offset;
                 z[n] = q->size;
                 c[n] = g_arenas[x.streams.counter[i].arena].buffer;
@@ -3359,7 +3375,7 @@ bool step_instances(u32 first, u32 count) {
         ScratchSlice s = scratch(u64(first + count) * v.stride);
         if (r.size() < count || r.back().size < v.stride) memset(s.map, 0, size_t(first + count) * v.stride);  // beyond the buffer are zeros, not what was here before
         for (auto& c : r) c.dstOffset += s.offset;
-        vkCmdCopyBuffer(g_cmd, g_arenas[q->at.arena].buffer, s.buffer, u32(r.size()), r.data());
+        vkCmdCopyBuffer(g_cmd, q->vk(), s.buffer, u32(r.size()), r.data());
         g_stepped[at] = {s.buffer, s.offset};
     }
     if (any) g_dirty = g_rec.vertices = true;
@@ -3423,7 +3439,7 @@ void bind_fetch(const Merged& m, const DrawCmd& k, u32 primitives, VkPipelineBin
         const u32 align = u32(std::max<VkDeviceSize>(4, g_props.limits.minStorageBufferOffsetAlignment)), from = (q->at.offset + offset) / align * align;
         begin = q->at.offset + offset - from;
         end = (q->at.offset + q->size - from + 3) & ~3u;
-        b[i] = {g_arenas[q->at.arena].buffer, from, end};
+        b[i] = {q->vk(), from, end};
     };
     if (indexed) {
         u32 begin, end;
@@ -3468,7 +3484,15 @@ struct Streaming {
             const u32* v = corner[c] + 1;
             for (auto& s : so.so) {
                 if (s.reg == 0xFF) continue;
-                if (s.stream == stream && buffer[s.slot & 3]) memcpy(g_arenas[buffer[s.slot & 3]->at.arena].map + buffer[s.slot & 3]->at.offset + at[s.slot & 3] + s.offset, v, s.count * 4);
+                const u32 slot = s.slot & 3;
+                if (s.stream == stream && buffer[slot]) {
+                    const Buffer& b = *buffer[slot];
+                    const u64 offset = u64(b.at.offset) + at[slot] + s.offset;
+                    if (b.local.buffer) {
+                        vkCmdUpdateBuffer(g_cmd, b.local.buffer, offset, s.count * 4, v);
+                        g_dirty = true;
+                    } else memcpy(g_arenas[b.at.arena].map + offset, v, s.count * 4);
+                }
                 v += s.count;
             }
             for (u32 i = 0; i < 4; ++i)
@@ -4115,16 +4139,16 @@ void clear_uav(const ClearCmd& c) {
         if (f.bytes < 4) {
             u32 m = f.bytes == 1 ? c.u[0] & 0xFF : c.u[0] & 0xFFFF;
             for (u32 i = f.bytes * 8; i < 32; i *= 2) m |= m << i;
-            vkCmdFillBuffer(g_cmd, g_arenas[b->at.arena].buffer, b->at.offset + v->is.first * u64(unit), (u64(v->is.count) * unit + 3) & ~3ull, m);
+            vkCmdFillBuffer(g_cmd, b->vk(), b->at.offset + v->is.first * u64(unit), (u64(v->is.count) * unit + 3) & ~3ull, m);
             return;
         }
         std::vector<u8> chunk(65536 / f.bytes * f.bytes);
         for (size_t i = 0; i < chunk.size(); i += f.bytes) memcpy(chunk.data() + i, texel, f.bytes);
         for (u64 at = 0, all = u64(v->is.count) * unit; at < all; at += chunk.size())
-            vkCmdUpdateBuffer(g_cmd, g_arenas[b->at.arena].buffer, b->at.offset + v->is.first * u64(unit) + at, std::min<u64>(chunk.size(), all - at), chunk.data());
+            vkCmdUpdateBuffer(g_cmd, b->vk(), b->at.offset + v->is.first * u64(unit) + at, std::min<u64>(chunk.size(), all - at), chunk.data());
         return;
     }
-    vkCmdFillBuffer(g_cmd, g_arenas[b->at.arena].buffer, b->at.offset + v->is.first * u64(unit), u64(v->is.count) * unit, c.u[0]);
+    vkCmdFillBuffer(g_cmd, b->vk(), b->at.offset + v->is.first * u64(unit), u64(v->is.count) * unit, c.u[0]);
 }
 
 VkSampler make_sampler(const SamplerCmd& c) {
@@ -4214,13 +4238,34 @@ void run(const Command* c) {
     case Op::CreateBuffer: {
         auto& k = as<BufferCmd>(c);
         auto b = std::make_shared<Buffer>();
-        *b = {k.at, k.size_bytes, k.bind, k.stride};
+        b->size = k.size_bytes;
+        b->bind = k.bind & ~kLocalBuffer;
+        b->stride = k.stride;
+        if (k.bind & kLocalBuffer) {
+            VkBufferUsageFlags usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
+                VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+            if (b->bind & 1) usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+            if (b->bind & 2) usage |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+            if (b->bind & 8) usage |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+            if ((b->bind & 0x10) && p_begin_xfb) usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
+            const u64 size = (u64(b->size) + 3) & ~3ull;
+            b->local.allocate(size, usage);
+            outside();
+            if (k.at.arena) {
+                track(k.at, b->size);
+                sync_range(k.at, b->size, true);
+                const VkBufferCopy copy{k.at.offset, 0, b->size};
+                vkCmdCopyBuffer(g_cmd, g_arenas[k.at.arena].buffer, b->vk(), 1, &copy);
+            } else vkCmdFillBuffer(g_cmd, b->vk(), 0, size, 0);
+            g_dirty = true;
+        } else b->at = k.at;
         g_buffers[k.id] = b;
         break;
     }
     case Op::MoveBuffer: {
         auto& k = as<BufferCmd>(c);
-        if (Buffer* b = g_buffers.get(k.id)) {
+        if (Buffer* b = g_buffers.get(k.id); b && !b->local.buffer) {
             b->at = k.at;
             if (k.size_bytes) b->size = k.size_bytes;
             if (b->bind & 3) g_rec.vertices = true;  // vertices or indices; constants are looked up for every draw
@@ -4236,14 +4281,10 @@ void run(const Command* c) {
         flush_clears();
         if (auto v = g_views[id]) {
             g_views[id] = nullptr;
-            if (v->local_counter) g_local_counters.erase(counter_key(v->is.counter));
+            if (v->counter.buffer) g_local_counters.erase(counter_key(v->is.counter));
             purge_framebuffers(v->view);
             for (auto& [d, o] : v->other) purge_framebuffers(o);
             later([v] {
-                if (v->local_counter) {
-                    vkDestroyBuffer(g_dev, v->local_counter, nullptr);
-                    give_memory(v->counter_memory);
-                }
                 if (v->view) vkDestroyImageView(g_dev, v->view, nullptr);
                 for (VkBufferView x : v->texels) vkDestroyBufferView(g_dev, x, nullptr);
                 for (auto& [d, o] : v->other) vkDestroyImageView(g_dev, o, nullptr);
@@ -4357,7 +4398,7 @@ void run(const Command* c) {
         sync_range(src, k.bytes, true);
         sync_range(dst, k.bytes, true);
         VkBufferCopy r{src.offset, dst.offset, k.bytes};
-        vkCmdCopyBuffer(g_cmd, g_arenas[src.arena].buffer, g_arenas[dst.arena].buffer, 1, &r);
+        vkCmdCopyBuffer(g_cmd, from ? from->vk() : g_arenas[src.arena].buffer, to->vk(), 1, &r);
         if (g_arenas[dst.arena].cached) g_now->read_at.push_back(dst), g_now->read_size.push_back(k.bytes);
         g_dirty = true;
         break;
@@ -4567,13 +4608,24 @@ void run(const Command* c) {
         Buffer* b = use_buffer(k.buffer);
         if (g_dirty) end_rendering();
         if (!b) break;
-        VkBuffer q = g_arenas[b->at.arena].buffer;
+        VkBuffer q = b->vk();
         if (makes_geometry()) {
-            flush_and_wait();
-            Place at{b->at.arena, u32(b->at.offset + k.offset)};
             u32 v[5] = {};
-            sync_range(at, k.indexed ? 20 : 16, false);
-            memcpy(v, g_arenas[at.arena].map + at.offset, k.indexed ? 20 : 16);
+            const u32 bytes = k.indexed ? 20 : 16;
+            if (b->local.buffer) {
+                outside();
+                const ScratchSlice s = scratch(bytes);
+                const VkBufferCopy copy{k.offset, s.offset, bytes};
+                vkCmdCopyBuffer(g_cmd, q, s.buffer, 1, &copy);
+                g_dirty = true;
+                flush_and_wait();
+                memcpy(v, s.map, bytes);
+            } else {
+                flush_and_wait();
+                Place at{b->at.arena, b->at.offset + k.offset};
+                sync_range(at, bytes, false);
+                memcpy(v, g_arenas[at.arena].map + at.offset, bytes);
+            }
             DrawCmd d{};
             d.count = v[0], d.instances = v[1], d.start = v[2];
             if (k.indexed) d.base = int32_t(v[3]), d.first_instance = v[4];
@@ -4614,7 +4666,7 @@ void run(const Command* c) {
     case Op::DispatchIndirect: {
         auto& k = as<IndirectCmd>(c);
         Buffer* b = use_buffer(k.buffer);
-        if (b && before_dispatch()) vkCmdDispatchIndirect(g_cmd, g_arenas[b->at.arena].buffer, b->at.offset + k.offset), g_dirty = true;
+        if (b && before_dispatch()) vkCmdDispatchIndirect(g_cmd, b->vk(), b->at.offset + k.offset), g_dirty = true;
         break;
     }
     case Op::CopyCount: {
@@ -4628,7 +4680,7 @@ void run(const Command* c) {
         track({b->at.arena, b->at.offset + k.offset}, 4, true);
         VkBufferCopy r{local ? 0 : k.counter.offset, b->at.offset + k.offset, 4};
         const VkBuffer from = local ? counter->second : g_arenas[k.counter.arena].buffer;
-        vkCmdCopyBuffer(g_cmd, from, g_arenas[b->at.arena].buffer, 1, &r);
+        vkCmdCopyBuffer(g_cmd, from, b->vk(), 1, &r);
         g_dirty = true;
         break;
     }
@@ -4702,7 +4754,7 @@ void step(const Command& c) {
         say("%u viewports: %g %g %g %g %g %g; %u scissors: %d %d %d %d\n", x.viewports.count, v[0], v[1], v[2], v[3], v[4], v[5], x.scissors.count, r[0], r[1], r[2], r[3]);
         for (u32 i = 0; i < 16; ++i) {
             const Buffer* b = g_buffers.get(x.stage[0].constants[i]);
-            if (!b) continue;
+            if (!b || !b->at.arena) continue;
             say("constants %u: %u bytes from %u", i, b->size, x.stage[0].constants_at[i]);
             const float* p = reinterpret_cast<const float*>(static_cast<const u8*>(g_arenas[b->at.arena].map) + b->at.offset + x.stage[0].constants_at[i]);
             for (u32 k = 0; k < 64 && x.stage[0].constants_at[i] + k * 4 < b->size; ++k) say(k % 4 ? " %g" : "\n    %g", p[k]);

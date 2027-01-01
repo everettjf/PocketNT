@@ -38,6 +38,8 @@ constexpr u32 kDirectTail = 0x80000000;
 constexpr u32 direct_tail(u32 bytes) { return (bytes + 63) & ~63u; }
 
 constexpr u32 kPerFormatSamples = 1;
+constexpr u32 kLocalUavBuffers = 1;  // Header::buffer_caps
+constexpr u32 kLocalBuffer = 1u << 31;  // BufferCmd::bind; at is optional initial data
 constexpr u32 kDxgiFormats = 192;
 struct MultisampleCaps { u8 target, load; };
 
@@ -66,7 +68,9 @@ struct Header {
     u32 older;  // the kernel, before it starts this: the driver draws right only without the newer ways (DeviceInfo)
     u32 sample_caps_version;
     MultisampleCaps samples[kDxgiFormats];  // optional per-format masks, using the same bits as max_samples
+    u32 buffer_caps;
 };
+static_assert(sizeof(Header) <= kHeader);
 enum Features : u8 { Sampled = 1, Target = 2, Blendable = 4, Depth = 8, Vertex = 16, Storage = 32, NoBuffers = 64, Filtered = 128 };
 
 // D3DKMTEscape on the GPU adapter: driver-private data for the kernel.
