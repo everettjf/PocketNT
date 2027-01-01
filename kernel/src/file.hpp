@@ -2,6 +2,7 @@
 #pragma once
 #include <unistd.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -20,6 +21,7 @@ constexpr u32 FILE_OPEN_REPARSE_POINT = 0x200000;
 
 enum class Device : u8 { Disk, Null, Pipe, Console, Random, Ksec, Afd, Nsi, Mount, CmApi, CmNotify, DevQuery, Pcw, ConDrv, Sound, Android, Mmcss, Redirector, Filters, Pad, Packets };
 
+enum class Account : u8;
 struct Call;
 struct PipeInstance;
 struct Endpoint;
@@ -38,12 +40,14 @@ struct File : Object {
     bool link = false;     // a junction or symbolic link itself, not what it leads to
     bool whole = false;    // a drive, not its root directory (nt/volume.cpp)
     bool disk = false;     // ... or rather the disk that it is on
-    bool changed = false;  // something was written through it
+    std::atomic<bool> changed{false};  // a write since the last USN close record
     u32 access = 0;
     u32 options = 0;
     bool delete_on_close = false;
+    Account pipe_owner{};               // captured when the pipe was created
     bool pipe_dir = false;               // \Device\NamedPipe\ itself
     std::shared_ptr<PipeInstance> pipe;  // the server end of a named pipe instance
+    std::shared_ptr<Object> pipe_client_context;  // client's dynamic context queue
     bool messages = false;               // a pipe that keeps messages apart
     bool read_messages = false;          // ... and shows it to who reads from this end
     bool no_wait = false;                // PIPE_NOWAIT: calls at this end of the pipe return at once
@@ -64,6 +68,7 @@ struct File : Object {
     bool shared() const override { return wait_on != nullptr || Object::shared(); }
 
     std::mutex mu;
+    int append_fd = -1;  // Lazily opened under mu, or fd itself if opened to append only.
     // The current offset is the host descriptor's, which duplicates share, in other processes too.
     u64 pos() const { off_t p = ::lseek(fd, 0, SEEK_CUR); return p < 0 ? 0 : static_cast<u64>(p); }
     void set_pos(u64 p) { ::lseek(fd, static_cast<off_t>(p), SEEK_SET); }
@@ -76,7 +81,6 @@ struct File : Object {
     bool listed = false;
     std::vector<std::string> entries;
     size_t next_entry = 0;
-    std::u16string mask;
 
     bool synchronous() const { return options & (FILE_SYNCHRONOUS_IO_ALERT | FILE_SYNCHRONOUS_IO_NONALERT); }
 };
@@ -91,6 +95,8 @@ bool file_stat(const std::string& path, FileStat& out);
 void set_file_security(const std::string& path, u64 descriptor, u32 what);
 // Directory change requests (nt/notify.cpp); true if there was one to end.
 bool notify_cancel(File& f, u64 iosb, Thread* th, bool closing);
+bool notify_cancel_sync(Thread& thread, u64 iosb);
+bool pipe_cancel_sync(Thread& thread, u64 iosb);
 // Ends a request that finished within its call: IOSB, event, APC or completion packet.
 void complete_io(Call& c, u64 event, u64 iosb, NTSTATUS s, u64 info);
 std::shared_ptr<File> make_fd_file(int fd, bool owns, Device dev);

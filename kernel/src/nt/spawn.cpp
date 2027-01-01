@@ -1,4 +1,5 @@
 // NtCreateUserProcess: a new Windows process is a new host process (see spawn.hpp).
+#include "../explorer_startup.hpp"
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -39,7 +40,6 @@ constexpr u32 kFlags = 0x8, kConsoleHandle = 0x10, kStdIn = 0x20, kStdOut = 0x28
               kEnvironmentSize = 0x3F0;
 
 constexpr u32 PROCESS_CREATE_FLAGS_INHERIT_HANDLES = 0x4;
-constexpr u32 THREAD_CREATE_FLAGS_CREATE_SUSPENDED = 0x1;
 constexpr u32 kObjInherit = 0x2;  // OBJ_INHERIT
 
 // PS_ATTRIBUTE numbers (the low 16 bits of the attribute value).
@@ -106,7 +106,7 @@ std::shared_ptr<Thread> remote_thread(const std::shared_ptr<Process>& p, u64 tid
 }
 
 std::shared_ptr<Thread> open_thread(u64 pid, u64 tid) {
-    if (auto t = find_thread(tid)) return t;
+    if (auto t = find_thread(tid)) return (!pid || pid == process().pid) ? t : nullptr;
     u64 of = ke::process_of_thread(tid);
     if (!of || (pid && of != pid)) return nullptr;
     auto p = ke::open_process(of);
@@ -125,10 +125,16 @@ std::shared_ptr<Process> remote_process(u64 handle) {
 // descriptors; the ones in `owned` are closed here.
 static NTSTATUS start_child(const BootSpec& spec, std::vector<int> fds, const std::vector<int>& owned, const std::u16string& image_nt,
                             const Section& sec, std::shared_ptr<Process>& proc, std::shared_ptr<Thread>& th) {
+    const char* program = startup_program(image_nt, spec.cmdline);
+    StartupSpan launch("launch-child", program != nullptr, program ? program : "");
     int sv[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) return st::INSUFFICIENT_RESOURCES;
     fds[kChildCtlFd] = sv[1];
+    StartupSpan fork("host-fork", program != nullptr, program ? program : "");
     int pid = spawn_child(fds);
+    fork.child(pid);
+    fork.finish();
+    launch.child(pid);
     ::close(sv[1]);
     for (int d : owned) ::close(d);
     if (pid <= 0) {
@@ -201,6 +207,7 @@ NTSTATUS start_console_host(const std::shared_ptr<File>& server) {
     spec.child = true;
     spec.parent_pid = process().pid;
     spec.token = token_state(process_token().get());
+    spec.creator_token = spec.token;
     spec.image = image.substr(4);
     spec.cmdline = image + u" 0x4";  // the handle of the server object
     spec.cwd = u"C:\\Windows";
@@ -347,6 +354,7 @@ NTSYS(NtCreateUserProcess) {
     // beside it, which are for x86.
     if (upcase(image_nt) == u"\\??\\C:\\WINDOWS\\SYSWOW64\\PNTSHELL.EXE") image_nt = u"\\??\\C:\\Windows\\System32\\pntshell.exe";
 
+    StartupSpan prepare("parent-prepare", startup_explorer(image_nt));
     // The image must be one we can run.
     NTSTATUS s;
     auto sec = open_image_section(image_nt, s);
@@ -395,6 +403,8 @@ NTSYS(NtCreateUserProcess) {
         spec.no_debug_inherit = false;
     }
     spec.token = token_state(token ? token.get() : process_token().get());
+    const auto creator = effective_token();
+    spec.creator_token = token_state(process_token().get());
     if (pflags & 0x40) spec.protection = protection;  // PROCESS_CREATE_FLAGS_PROTECTED_PROCESS
     spec.image = image_nt.rfind(u"\\??\\", 0) == 0 ? image_nt.substr(4) : image_nt;
     spec.cmdline = ustr(pp, kCmdLine, normalized);
@@ -514,9 +524,15 @@ NTSYS(NtCreateUserProcess) {
 
     std::shared_ptr<Process> proc;
     std::shared_ptr<Thread> th;
+#ifdef __OHOS__
+    spec.priority = priority;
+#endif
+    prepare.finish();
     s = start_child(spec, fds, owned, image_nt, *sec, proc, th);
     if (!nt_success(s)) return s;
+#ifndef __OHOS__
     if (priority) set_priority_class(proc->host_pid, priority);
+#endif
     if (proc->cell) {
         ke::Guard g;
         ke::Job* mine = process().cell->job;
@@ -556,6 +572,9 @@ NTSYS(NtCreateUserProcess) {
 }
 
 bool resume_remote(Process& p) {
+    const char* program = startup_program(p.image_path, p.command_line);
+    StartupSpan resume("parent-resume", program != nullptr, program ? program : "");
+    if (program) resume.child(p.host_pid);
     std::lock_guard lk(wait_mutex());
     if (p.remote_started || p.ctl < 0) return false;
     p.remote_started = true;

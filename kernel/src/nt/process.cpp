@@ -875,7 +875,6 @@ NTSYS(NtTerminateThread) {
 
 // ---- thread creation and APCs ---------------------------------------------------------------
 
-constexpr u32 THREAD_CREATE_FLAGS_CREATE_SUSPENDED = 0x1;
 
 NTSYS(NtCreateThreadEx) {
     if (auto rp = remote_process(c.arg(3))) {

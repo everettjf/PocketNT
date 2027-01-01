@@ -1,0 +1,68 @@
+{
+  "string": [
+    {
+      "name": "install",
+      "value": "Install Windows"
+    },
+    {
+      "name": "starting_windows",
+      "value": "Starting Windows"
+    },
+    {
+      "name": "checking_image",
+      "value": "Checking the installation image"
+    },
+    {
+      "name": "windows_language",
+      "value": "Windows language"
+    },
+    {
+      "name": "accept_windows_terms",
+      "value": "I accept Microsoft's Windows license terms"
+    },
+    {
+      "name": "read_windows_terms",
+      "value": "Read the license terms"
+    },
+    {
+      "name": "download_install",
+      "value": "Download and install"
+    },
+    {
+      "name": "choose_file",
+      "value": "Choose file"
+    },
+    {
+      "name": "cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "start_windows",
+      "value": "Start Windows"
+    },
+    {
+      "name": "software_retry",
+      "value": "Retry with software graphics"
+    },
+    {
+      "name": "install_again",
+      "value": "Install Windows again"
+    },
+    {
+      "name": "desktop_menu",
+      "value": "Desktop menu"
+    },
+    {
+      "name": "touchpad",
+      "value": "Use as a touchpad"
+    },
+    {
+      "name": "touchscreen",
+      "value": "Use as a touchscreen"
+    },
+    {
+      "name": "stop_windows",
+      "value": "Shut down Windows"
+    }
+  ]
+}

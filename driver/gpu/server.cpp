@@ -34,6 +34,9 @@
 #include <vulkan/vulkan.h>
 struct AHardwareBuffer;
 #endif
+#ifdef __OHOS__
+#include "ohos_memory.hpp"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -63,10 +66,13 @@ struct AHardwareBuffer;
 #include "bptc.hpp"
 #include "dxbc.hpp"
 #include "formats.hpp"
+#include "probe.hpp"
 
 using namespace gpu;
 
 namespace {
+
+int g_socket = kSocketFd;
 
 void log(const char* f, ...) __attribute__((format(printf, 1, 2)));
 void log(const char* f, ...) {
@@ -93,7 +99,7 @@ u8* g_ring;
 std::string g_folder;  // with the files
 const char* g_file;    // the one for the next arena
 dispatch_semaphore_t g_woken = dispatch_semaphore_create(0);
-void wake(volatile u32*) { (void)!write(kSocketFd, "", 1); }
+void wake(volatile u32*) { (void)!write(g_socket, "", 1); }
 void sleep_while_one(volatile u32*) { dispatch_semaphore_wait(g_woken, DISPATCH_TIME_FOREVER); }
 int open_shared(const char* name) { return open((g_folder + "/" + name).c_str(), O_RDWR | O_CLOEXEC); }
 #else
@@ -136,6 +142,9 @@ bool g_strips_turn = false;   // every other triangle of a strip has another cor
 VkPhysicalDeviceProperties g_props;
 u32 g_view_bits;  // a view of a typed buffer holds 2 to the power of this texels
 PFN_vkGetMemoryFdKHR p_fd;
+#ifdef __OHOS__
+PFN_vkGetNativeBufferPropertiesOHOS p_native_buffer;
+#endif
 PFN_vkCmdBindTransformFeedbackBuffersEXT p_bind_xfb;
 PFN_vkCmdBeginTransformFeedbackEXT p_begin_xfb;
 PFN_vkCmdEndTransformFeedbackEXT p_end_xfb;
@@ -355,6 +364,9 @@ void init_device() {
     if (want("VK_KHR_external_memory_fd")) g_dma_buf = want("VK_EXT_external_memory_dma_buf");
     const bool takes_host = want("VK_EXT_external_memory_host");
     if (want("VK_ANDROID_external_memory_android_hardware_buffer")) want("VK_EXT_queue_family_foreign");
+#ifdef __OHOS__
+    const bool takes_native_buffer = want(VK_OHOS_EXTERNAL_MEMORY_EXTENSION_NAME);
+#endif
     if (g_verbose) log("[gpu] %s, %u vertex bindings", g_props.deviceName, g_props.limits.maxVertexInputBindings);
     VkPhysicalDeviceVulkan13Features v13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     VkPhysicalDeviceVulkan12Features v12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &v13};
@@ -462,7 +474,12 @@ void init_device() {
     proc(p_android, "vkGetAndroidHardwareBufferPropertiesANDROID");
 #endif
     if (takes_host) proc(p_host, "vkGetMemoryHostPointerPropertiesEXT");
+#ifdef __OHOS__
+    if (takes_native_buffer) proc(p_native_buffer, "vkGetNativeBufferPropertiesOHOS");
+    if (!p_native_buffer && !p_fd && !p_host) die("no supported external memory extension");
+#else
     if (!p_fd && !p_android && !p_host) die("no vkGetMemoryFdKHR");
+#endif
     proc(p_fd_types, "vkGetMemoryFdPropertiesKHR");
 
     auto missing = [](std::initializer_list<VkFormat> formats, VkFormatFeatureFlags need) {
@@ -588,11 +605,33 @@ enum Way : u32 {
     Imported,  // the other way round: Linux' memory, given to the driver
     Android,   // the same with Android's memory
     Host,      // the same with ordinary memory of this process: what every driver for a computer has, and hardly one for a phone
+#ifdef __OHOS__
+    NativeBuffer,  // a HarmonyOS BLOB, shared with the Windows process through its DMA descriptor
+#endif
     kWays
 };
-constexpr const char* kWayNames[] = {"exported", "plain", "dmabuf", "imported", "android", "host"};
+constexpr const char* kWayNames[] = {
+    "exported", "plain", "dmabuf", "imported", "android", "host",
+#ifdef __OHOS__
+    "native-buffer",
+#endif
+};
 
 int share_memory(const ArenaRequest& q, Way way, Arena& a, const char*& why) {
+#ifdef __OHOS__
+    if (way == NativeBuffer) {
+        const VkBufferUsageFlags usage = 0x1FF | (p_begin_xfb ?
+            VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT : 0);
+        pnt_ohos::SharedBuffer shared;
+        int fd = pnt_ohos::share_buffer(g_dev, p_native_buffer, q.size, usage, q.kind == Readback, shared, why);
+        if (fd < 0 && q.kind == Readback) {
+            if (g_probe || g_verbose) log("[gpu] cached native readback unavailable: %s", why);
+            fd = pnt_ohos::share_buffer(g_dev, p_native_buffer, q.size, usage, false, shared, why);
+        }
+        a = {shared.memory, shared.buffer, static_cast<u8*>(shared.map), q.size, false, shared.cached};
+        return fd;
+    }
+#endif
     const auto handle = way == Host ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT : way == Android ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID : way >= DmaBuf ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT : VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
     a = {};
     a.size = q.size;
@@ -749,9 +788,15 @@ int make_arena(const ArenaRequest& q) {
         if (fd < 0) log("[gpu] no memory of %llu bytes: %s", static_cast<unsigned long long>(q.size), why);
     } else {
         const char* wanted = getenv("POCKETNT_GPU_MEMORY");
-        static constexpr Way kXclipseOrder[kWays] = {Plain, Exported, DmaBuf, Imported, Android, Host};
+        static constexpr Way kXclipseOrder[kWays] = {Plain, Exported, DmaBuf, Imported, Android, Host
+#ifdef __OHOS__
+            , NativeBuffer
+#endif
+        };
 #ifdef __ANDROID__
         static constexpr Way kDefaultOrder[kWays] = {Exported, Plain, DmaBuf, Imported, Android, Host};
+#elif defined(__OHOS__)
+        static constexpr Way kDefaultOrder[kWays] = {Host, Exported, Plain, DmaBuf, Imported, NativeBuffer, Android};
 #else
         static constexpr Way kDefaultOrder[kWays] = {Host, Exported, Plain, DmaBuf, Imported, Android};
 #endif
@@ -814,7 +859,7 @@ std::vector<std::string> g_files;
 
 bool next(Remote& r) {
     for (size_t got = 0; got < sizeof r;) {
-        const ssize_t n = read(kSocketFd, reinterpret_cast<char*>(&r) + got, sizeof r - got);
+        const ssize_t n = read(g_socket, reinterpret_cast<char*>(&r) + got, sizeof r - got);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         got += size_t(n);
@@ -923,7 +968,7 @@ void socket_thread() {
     for (;;) {
         ArenaRequest q;
         ssize_t n;
-        do n = recv(kSocketFd, &q, sizeof q, 0);
+        do n = recv(g_socket, &q, sizeof q, 0);
         while (n < 0 && errno == EINTR);
         if (n != sizeof q) end();
 #ifdef __ANDROID__
@@ -931,10 +976,10 @@ void socket_thread() {
             const u32 w = u32(q.size >> 32), h = u32(q.size & 0xFFFFFFFFu);
             AHardwareBuffer* ahbs[kDirectSlots] = {};
             const u32 swap_id = make_direct_swapchain(q.pad ? q.pad : g_direct_next_id++, w, h, ahbs);
-            if (send(kSocketFd, &swap_id, sizeof swap_id, MSG_NOSIGNAL) != sizeof swap_id) end();
+            if (send(g_socket, &swap_id, sizeof swap_id, MSG_NOSIGNAL) != sizeof swap_id) end();
             if (swap_id) {
                 for (u32 i = 0; i < kDirectSlots; ++i) {
-                    if (AHardwareBuffer_sendHandleToUnixSocket(ahbs[i], kSocketFd) != 0) end();
+                    if (AHardwareBuffer_sendHandleToUnixSocket(ahbs[i], g_socket) != 0) end();
                 }
             }
             continue;
@@ -956,7 +1001,7 @@ void socket_thread() {
             c->cmsg_len = CMSG_LEN(sizeof(int));
             memcpy(CMSG_DATA(c), &fd, sizeof fd);
         }
-        if (sendmsg(kSocketFd, &m, MSG_NOSIGNAL) < 0) end();
+        if (sendmsg(g_socket, &m, MSG_NOSIGNAL) < 0) end();
         if (fd >= 0) close(fd);
     }
 }
@@ -2383,7 +2428,8 @@ void render_to(const std::shared_ptr<View>* color, u32 n, const std::shared_ptr<
         FbKey fbk{compat_pass, fb_w, fb_h, layers, m, {}};
         for (u32 i = 0; i < m; ++i) fbk.views[i] = views[i];
         if (g_framebuffers.size() > 256) {
-            for (auto& [fk, fv] : g_framebuffers) later([fv] { vkDestroyFramebuffer(g_dev, fv, nullptr); });
+            for (const auto& entry : g_framebuffers)
+                later([fb = entry.second] { vkDestroyFramebuffer(g_dev, fb, nullptr); });
             g_framebuffers.clear();
         }
         auto [it, fresh] = g_framebuffers.try_emplace(fbk);
@@ -4806,13 +4852,13 @@ static void copy_name(char* to, size_t cap, const char* from) {
     snprintf(to, cap, "%s", from ? from : "");
 }
 
-[[noreturn]] void probe();
+int probe();
 
 // What Windows programs ask about the phone's GPU. Only the instance and the physical device
 // are used: this runs before any device is made, and never creates resources on the GPU.
 static DeviceInfo query_device_info() {
     DeviceInfo out;
-#if !defined(__ANDROID__) && !defined(__APPLE__)
+#if !defined(__ANDROID__) && !defined(__APPLE__) && !defined(__OHOS__)
     // On a phone the app has tried the driver before it gave this program to Windows; on a computer with Linux this is where it is
     // tried, in a process of its own, since a driver may crash. Without one that is good enough Windows draws with WARP.
     signal(SIGCHLD, SIG_DFL);  // the kernel's spawner ignores it, and this inherits that: nobody would learn how the child ended
@@ -4823,7 +4869,7 @@ static DeviceInfo query_device_info() {
         dup2(ends[1], 1);
         dup2(ends[1], 2);
         g_probe = true;
-        probe();
+        _exit(probe());
     }
     close(ends[1]);
     std::string said;  // at most its end
@@ -4983,7 +5029,7 @@ static DeviceInfo query_device_info() {
 
 // Fills a picture with a colour and reads it back through memory that another process could share: this takes the
 // device, a queue, rendering, and the export of memory, all of which every program needs. Then draws as programs do.
-[[noreturn]] void probe() {
+int probe() {
     constexpr u32 kSide = 64, kColor = 0xFF8040C0;  // A, B, G, R
     static Header own;  // nobody else looks at it
     g_header = &own;
@@ -5116,19 +5162,37 @@ static DeviceInfo query_device_info() {
     if ((lacks("newer") && !g_old) || !draws_right()) {
         if (g_old) die("nothing is drawn right");
         // Once more without the newer ways to draw. The app has Windows' programs do the same when it reads this.
+#ifdef __OHOS__
+        return kProbeTryOlder;
+#else
         setenv("POCKETNT_GPU_OLD", "1", 1);
         execl(g_self, "pntgpu", "--probe", nullptr);
         die("cannot try again", errno);
+#endif
     }
     if (getenv("POCKETNT_GPU_OLD")) printf("[gpu] draws the older way\n");
     printf("ok\n");
     fflush(stdout);
-    _exit(0);
+    return 0;
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int pocketnt_gpu_info(int fd) {
+    DeviceInfo info = query_device_info();
+    const u8* p = reinterpret_cast<const u8*>(&info);
+    size_t left = sizeof info;
+    while (left) {
+        ssize_t n = write(fd, p, left);
+        if (n <= 0) break;
+        p += n;
+        left -= static_cast<size_t>(n);
+    }
+    return left ? 1 : 0;
+}
+
+int pocketnt_gpu_run(int argc, char** argv, int socket_fd, int ring_fd) {
+    g_socket = socket_fd;
     g_verbose = getenv("POCKETNT_GPU_LOG") != nullptr;
     g_steps = getenv("POCKETNT_GPU_STEPS");
 #ifdef __APPLE__
@@ -5139,16 +5203,16 @@ int main(int argc, char** argv) {
 #endif
     if (argc > 1 && !strcmp(argv[1], "--probe")) {
         g_probe = true;
-        probe();
+        return probe();
     }
-    int ring = kRingFd, answer = argc > 1 && !strcmp(argv[1], "--info") ? 1 : -1;
+    int ring = ring_fd, answer = argc > 1 && !strcmp(argv[1], "--info") ? 1 : -1;
 #ifdef __APPLE__
     if (argc == 3 && !strcmp(argv[1], "--serve")) {
         g_folder = argv[2];
         Remote first;
         if (!next(first)) return 1;
         if (first.what == Remote::Info) {
-            answer = kSocketFd;
+            answer = socket_fd;
         } else {
             g_files.push_back(first.file);
             if ((ring = open_shared(first.file)) < 0) return log("[gpu] %s: %s", first.file, strerror(errno)), 1;
@@ -5156,15 +5220,7 @@ int main(int argc, char** argv) {
     }
 #endif
     if (answer >= 0) {
-        DeviceInfo info = query_device_info();
-        const u8* p = reinterpret_cast<const u8*>(&info);
-        size_t left = sizeof info;
-        while (left) {
-            ssize_t n = write(answer, p, left);
-            if (n <= 0) break;
-            p += n;
-            left -= static_cast<size_t>(n);
-        }
+        pocketnt_gpu_info(answer);
         _exit(0);
     }
     signal(SIGPIPE, SIG_IGN);
@@ -5180,4 +5236,8 @@ int main(int argc, char** argv) {
     g_header->ready = 1;
     wake(&g_header->ready);
     ring_loop();
+}
+
+int main(int argc, char** argv) {
+    return pocketnt_gpu_run(argc, argv, kSocketFd, kRingFd);
 }

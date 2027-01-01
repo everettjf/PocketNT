@@ -772,7 +772,9 @@ private:
             for (auto& s : r.system)
                 if (is_distance(s.name) && !(s.name == N_CLIP ? g_no_clip : g_no_cull)) distances[s.name == N_CULL] += count(s.mask);
         if (!per_vertex_ && (distances[0] || distances[1])) declare_per_vertex(distances[0], distances[1]);
-        for (auto& [i, r] : out_) {
+        for (auto& entry : out_) {
+            const auto i = entry.first;
+            auto& r = entry.second;
             u32 value = 0;
             auto whole = [&] {
                 if (value) return value;

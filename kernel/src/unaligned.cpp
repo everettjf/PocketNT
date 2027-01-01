@@ -290,9 +290,9 @@ void unaligned_again(u64 pc) {
     put_word(pc, jump(pc, at));
 }
 
-void change_code(u64 at, u32 w) {
+void change_code(u64 at, u32 expected, u32 w) {
     std::lock_guard lk(g_lock);
-    put_word(at, w);
+    if (word_at(at) == expected) put_word(at, w);
 }
 
 bool has_detour(u64 pc) {

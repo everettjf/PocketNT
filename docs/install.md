@@ -1,7 +1,7 @@
 # Install
 
 This page is about phones and tablets, where PocketNT needs nothing else: no computer, no adb, no root. For computers there are betas,
-with pages of their own: [Linux](linux.md) and [the Mac](macos.md).
+with pages of their own: [Linux](linux.md) and [the Mac](macos.md); [HarmonyOS](ohos.md) has its own app.
 
 ## What you need
 

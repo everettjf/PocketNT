@@ -868,7 +868,7 @@ void serve(Channel& ch) {
     }
 }
 
-void give_descriptor(const MapRequest& r) {
+void give_descriptor(int socket, const MapRequest& r) {
     uint32_t id = 0;
     int fd = -1;
     {
@@ -891,20 +891,15 @@ void give_descriptor(const MapRequest& r) {
     } else {
         id = 0;
     }
-    sendmsg(kSocketFd, &m, MSG_NOSIGNAL);
+    sendmsg(socket, &m, MSG_NOSIGNAL);
     if (fd >= 0) close(fd);
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
-    if (argc > 1 && !strcmp(argv[1], "--probe")) {
-        if (!host_start()) return puts("no"), 1;
-        host_describe();
-        return puts("ok"), 0;
-    }
+int pocketnt_vulkan_run(int socket_fd, int memory_fd) {
     if (const char* v = getenv("POCKETNT_VK_DIAG")) g_say = *v == '1';
-    void* p = mmap(nullptr, kSharedBytes, PROT_READ | PROT_WRITE, MAP_SHARED, kMemoryFd, 0);
+    void* p = mmap(nullptr, kSharedBytes, PROT_READ | PROT_WRITE, MAP_SHARED, memory_fd, 0);
     if (p == MAP_FAILED) return 1;
     auto* header = static_cast<Header*>(p);
     auto* channels = reinterpret_cast<Channel*>(static_cast<uint8_t*>(p) + kHeaderBytes);
@@ -924,10 +919,19 @@ int main(int argc, char** argv) {
     if (!good) return 1;
     for (;;) {
         MapRequest r;
-        const ssize_t n = recv(kSocketFd, &r, sizeof r, 0);
+        const ssize_t n = recv(socket_fd, &r, sizeof r, 0);
         if (n < 0 && errno == EINTR) continue;
         if (n != sizeof r) break;  // the program has ended
-        give_descriptor(r);
+        give_descriptor(socket_fd, r);
     }
     _exit(0);
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && !strcmp(argv[1], "--probe")) {
+        if (!host_start()) return puts("no"), 1;
+        host_describe();
+        return puts("ok"), 0;
+    }
+    return pocketnt_vulkan_run(kSocketFd, kMemoryFd);
 }

@@ -1,0 +1,68 @@
+{
+  "string": [
+    {
+      "name": "install",
+      "value": "安装 Windows"
+    },
+    {
+      "name": "starting_windows",
+      "value": "正在启动 Windows"
+    },
+    {
+      "name": "checking_image",
+      "value": "正在检查安装镜像"
+    },
+    {
+      "name": "windows_language",
+      "value": "Windows 语言"
+    },
+    {
+      "name": "accept_windows_terms",
+      "value": "我接受 Microsoft 的 Windows 许可条款"
+    },
+    {
+      "name": "read_windows_terms",
+      "value": "阅读许可条款"
+    },
+    {
+      "name": "download_install",
+      "value": "下载并安装"
+    },
+    {
+      "name": "choose_file",
+      "value": "选择文件"
+    },
+    {
+      "name": "cancel",
+      "value": "取消"
+    },
+    {
+      "name": "start_windows",
+      "value": "启动 Windows"
+    },
+    {
+      "name": "software_retry",
+      "value": "使用软件渲染重试"
+    },
+    {
+      "name": "install_again",
+      "value": "重新安装 Windows"
+    },
+    {
+      "name": "desktop_menu",
+      "value": "桌面菜单"
+    },
+    {
+      "name": "touchpad",
+      "value": "使用触控板"
+    },
+    {
+      "name": "touchscreen",
+      "value": "使用触屏"
+    },
+    {
+      "name": "stop_windows",
+      "value": "关闭 Windows"
+    }
+  ]
+}

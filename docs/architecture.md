@@ -441,3 +441,28 @@ picture of the desktop, and the memory that Direct3D shares with `pntgpu`, are f
 copied: `pntgpu` runs on the Mac, outside of the machine, and draws with MoltenVK. Metal has neither geometry shaders nor stream output. The
 vertex and the geometry shader become one vertex shader there that fetches its vertices itself, and a compute shader writes down
 what is streamed out. When the Mac wakes up, the Linux is told what time it is.
+
+## On HarmonyOS
+
+`ohos/` is the host for HarmonyOS (OpenHarmony, ARM64), as `app/` is for Android and `linux/` and `macos/` for computers; [ohos.md](ohos.md)
+says what it is like to use. The app (`ohos/app`, written in ArkTS) may start other programs only as *native child processes* that load a shared
+library of its own, and nothing can be run from the shell. So the kernel is compiled into `libpnt_ohos_child.so` together with its entry points
+(`ohos/host/session`): one of them runs the kernel with `--session`, the others the setup program on an image the app hands over. The Windows
+processes come from the kernel's fork service as on Android.
+
+- **Display.** The app's own library (`ohos/host/app`) connects to the session host's socket like the Android app, gets the frame buffer as shared
+  memory, and copies what changed, by the damage history in the frame's header, into `NativeBuffer`s that it hands to the full-screen window on
+  `DisplaySync`; with GLES it draws the frame as a texture instead. The desktop is one window: there are no views, and the shell's taskbar is in
+  the picture.
+- **Input, clipboard, sound.** Pointer, keys, the soft keyboard, the HarmonyOS input method and gamepads go over the same socket as lines of text.
+  The stream a program plays is sent as a descriptor, and the app plays it with OHAudio; there is no `pntsound`.
+- **Graphics.** The renderers of `driver/gpu` and `driver/vulkan` are built as shared libraries, and the
+  kernel asks the app to start each in a native child of its own; the app passes the sockets and the shared memory through IPC
+  (`ohos/host/graphics`). Vulkan presentation buffers are shared with win32k through `NativeBuffer`s.
+- **Files.** `C:` is in the app's sandbox. `D:` is the tablet's Download folder, `E:` a folder the user shared with the app. Where the sandbox
+  refuses `symlink()` or `link()`, reparse points and hard links are kept in extended attributes (`ohos/host/filesystem`).
+- **System calls.** The Android side of HarmonyOS tablets answers Windows' `svc` itself, before any seccomp filter, and the HarmonyOS host
+  cannot rely on the filter either: the kernel enters its system calls through undefined instructions and `SIGILL` there, and dispatches the
+  services a program calls most directly from the stubs of `ntdll` and `win32u` (`POCKETNT_NT_DIRECT` and the like, `kernel/src/trap.cpp`).
+- **Tests.** `ohos/test_device.sh` runs the guest tests through a test HAP and a separate Windows root. It calls the shared test runner with
+  a temporary `adb` alias for `ohos/local/hdc_guest.sh`, which transfers files and starts test requests over hdc.

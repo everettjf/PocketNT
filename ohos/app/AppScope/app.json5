@@ -1,0 +1,16 @@
+{
+  "app": {
+    "bundleName": "com.pocketnt.app",
+    "vendor": "PocketNT",
+    "versionCode": 65,
+    "versionName": "0.6.2",
+    "icon": "$media:icon",
+    "label": "$string:app_name",
+    "appEnvironments": [
+      {
+        "name": "NEED_OPENGL",
+        "value": "1"
+      }
+    ]
+  }
+}

@@ -6,6 +6,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -396,12 +397,16 @@ bool in_hosts(const std::string& name, u32 type, std::vector<std::string>& addre
 }  // namespace
 
 bool on_linux() {
+#ifdef __OHOS__
+    return false;
+#else
 #ifdef __ANDROID__
     // maybe replace it with false later?
     static const bool yes = android_get_device_api_level() <= 0;
     return yes;
 #else
     return true;
+#endif
 #endif
 }
 
