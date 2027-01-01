@@ -75,3 +75,21 @@ DEVICE=<hdc target> ohos/test_d3d12.sh
 The optional HAP contains the renderer and its notices. The driver DLLs are used beside the Windows test executables
 for their respective architectures. The suite checks device creation, drawing, compute, pixel readback and both
 stretched and unscaled DXGI presentation. The ordinary app build continues to use the system's Direct3D 12.
+
+### Experimental OpenGL through Zink
+
+`ohos/build_zink.sh` builds Mesa's Vulkan-backed OpenGL with the HarmonyOS Native SDK, Meson, Ninja, pkg-config,
+and Mesa's Python build dependencies. Set `MESA_SOURCE` and `LIBDRM_SOURCE` to local Git repositories with the
+commits pinned in the script to reuse existing sources. Otherwise the script fetches those commits.
+
+```bash
+ohos/build_zink.sh
+ZINK_LIBS=build/ohos/zink GUEST_TESTS=1 ohos/sign_app.sh VERSION hap
+hdc install -r build/ohos/hap/PocketNT-guest-test-signed.hap
+DEVICE=<hdc target> ohos/test_zink.sh
+```
+
+The optional renderer runs in a native child process. Select it for a Windows program by placing the corresponding
+`build/guest/zink/{aarch64,x86_64,x86}/opengl32.dll` beside that program's executable. Removing the local copy restores
+PocketNT's default OpenGL ICD for that program. The test script runs the fixed-function, drawing, and modern OpenGL
+guest tests on all three architectures. Results and renderer logs are saved under `build/ohos/test/zink.*`.

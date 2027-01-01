@@ -459,6 +459,8 @@ processes come from the kernel's fork service as on Android.
 - **Graphics.** The renderers of `driver/gpu` and `driver/vulkan` are built as shared libraries, and the
   kernel asks the app to start each in a native child of its own; the app passes the sockets and the shared memory through IPC
   (`ohos/host/graphics`). The Direct3D renderer can use `NativeBuffer`s for the memory it shares with the guest.
+  The optional Zink renderer uses the same launcher. Its application-local WGL client sends commands to Mesa over a socket and
+  uses a per-process shared mapping for data. Swapping buffers reads back into that mapping for the Win32k compositor.
 - **Files.** `C:` is in the app's sandbox. `D:` is the tablet's Download folder, `E:` a folder the user shared with the app. Where the sandbox
   refuses `symlink()` or `link()`, reparse points and hard links are kept in extended attributes (`ohos/host/filesystem`).
 - **System calls.** The Android side of HarmonyOS tablets answers Windows' `svc` itself, before any seccomp filter, and the HarmonyOS host

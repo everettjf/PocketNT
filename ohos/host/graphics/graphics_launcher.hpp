@@ -2,7 +2,7 @@
 
 enum GraphicsRequest {
     RunProbe = 1, CloseProbe, RunRenderer, RunCompatibleRenderer, RunRendererInfo, RunVulkan, RunOlderProbe,
-    RunRendererWithoutTranscode,
+    RunRendererWithoutTranscode, RunZink,
 };
 enum GraphicsSupport { SoftwareOnly = 0, Direct3D, Direct3DOlder, TryOlderRenderer };
 

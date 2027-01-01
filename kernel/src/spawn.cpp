@@ -695,6 +695,8 @@ static int launch_graphics(const std::vector<int>& fds, RendererCommand command)
     ::close(pair[0]);
     return pid;
 }
+
+int spawn_zink(const std::vector<int>& fds) { return launch_graphics(fds, RendererCommand::Zink); }
 #endif
 
 int spawn_gpu(const std::vector<int>& fds) {

@@ -100,6 +100,9 @@ int spawn_gpu_info(const std::vector<int>& fds);
 bool vulkan_available();
 bool vulkan_offered();  // whether programs are told of it: not with POCKETNT_VULKAN=0
 int spawn_vulkan(const std::vector<int>& fds);
+#ifdef __OHOS__
+int spawn_zink(const std::vector<int>& fds);
+#endif
 
 // Starts the Android media decoder with its control socket, transfer memfd and log.
 bool video_available();

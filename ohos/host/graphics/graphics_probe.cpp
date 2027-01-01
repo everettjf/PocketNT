@@ -172,9 +172,16 @@ void run_renderer(const std::array<int, 3>& fds, GraphicsRequest request)
     // The block compression scenes compare bytes with WARP and must both use the source format.
     if (request == RunRendererWithoutTranscode) setenv("POCKETNT_GPU_LACKS", "transcode", 1);
 #endif
-    const bool icd = request == RunVulkan;
-    void* library = dlopen(icd ? "libpnt_ohos_vulkan.so" : "libpnt_ohos_renderer.so", RTLD_NOW | RTLD_LOCAL);
-    const char* entry = icd ? "PntOhosVulkanRun" : "PntOhosRendererRun";
+    const char* module = "libpnt_ohos_renderer.so";
+    const char* entry = "PntOhosRendererRun";
+    if (request == RunVulkan) {
+        module = "libpnt_ohos_vulkan.so";
+        entry = "PntOhosVulkanRun";
+    } else if (request == RunZink) {
+        module = "libpnt_ohos_zink.so";
+        entry = "PntOhosZinkRun";
+    }
+    void* library = dlopen(module, RTLD_NOW | RTLD_LOCAL);
     auto run = library ? reinterpret_cast<int(*)(int, int)>(dlsym(library, entry)) : nullptr;
     if (run) _exit(run(fds[0], fds[1]));
     const char* error = dlerror();
@@ -184,7 +191,7 @@ void run_renderer(const std::array<int, 3>& fds, GraphicsRequest request)
 int handle_probe(uint32_t code, const OHIPCParcel* input, OHIPCParcel* output, void*)
 {
     if (OH_IPCSkeleton_GetCallingUid() != getuid()) return 1909001;
-    if (code == RunRenderer || code == RunCompatibleRenderer || code == RunRendererInfo || code == RunVulkan)
+    if (code == RunRenderer || code == RunCompatibleRenderer || code == RunRendererInfo || code == RunVulkan || code == RunZink)
         return handle_renderer(input, output, static_cast<GraphicsRequest>(code));
 #ifdef WITH_GUEST_TESTS
     if (code == RunRendererWithoutTranscode) return handle_renderer(input, output, RunRendererWithoutTranscode);

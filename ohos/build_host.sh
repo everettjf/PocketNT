@@ -7,6 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . ohos/configure.sh
-cmake --build "$out" --target pnt_ohos pnt_ohos_renderer pnt_ohos_vulkan --parallel "${JOBS:-$(nproc)}" >"$out/build-host.txt" 2>&1 ||
+targets=(pnt_ohos pnt_ohos_renderer pnt_ohos_vulkan)
+if [[ -n ${ZINK_LIBS:-} ]]; then targets+=(pnt_ohos_zink); fi
+cmake --build "$out" --target "${targets[@]}" --parallel "${JOBS:-$(nproc)}" >"$out/build-host.txt" 2>&1 ||
     { grep -A5 "error" "$out/build-host.txt" | head -40; exit 1; }
 ls -l "$out"/libpnt_ohos.so "$out"/libpnt_ohos_renderer.so "$out"/libpnt_ohos_vulkan.so

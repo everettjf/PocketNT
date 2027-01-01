@@ -106,6 +106,7 @@ void serve_graphics_launcher(int socket, GraphicsRequest direct3d)
         case RendererCommand::Direct3D: launch_renderer({fds, direct3d}); break;
         case RendererCommand::DeviceInfo: launch_renderer({fds, RunRendererInfo}); break;
         case RendererCommand::Vulkan: launch_renderer({fds, RunVulkan}); break;
+        case RendererCommand::Zink: launch_renderer({fds, RunZink}); break;
         default: for (int fd : fds) close(fd);
         }
     }

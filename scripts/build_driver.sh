@@ -51,6 +51,15 @@ zig c++ -target $cpu-windows-gnu -std=c++20 -O2 -s -fms-extensions -shared \
     -o ${dir}pntgl$to.dll driver/glicd/*.cpp driver/glicd/pntgl.def -ld3d11 -ldxgi -ld3dcompiler_47 -lgdi32 -luser32
 rm -f ${dir}pntgl$to.lib ${dir}pntgl$to.pdb
 echo "[driver] ${dir}pntgl$to.dll"
+# The optional Zink client is placed beside one program's executable.
+if [[ -n ${ZINK_LIBS:-} ]]; then
+    local zink=build/guest/zink/$cpu
+    mkdir -p "$zink"
+    zig c++ -target "$cpu-windows-gnu" -std=c++20 -O2 -s -fno-exceptions -fno-rtti -shared \
+        -o "$zink/opengl32.dll" driver/wgl/wgl.cpp driver/wgl/wgl.def -lgdi32 -luser32
+    rm -f "$zink/"{wgl,opengl32}.{lib,pdb}
+    echo "[driver] $zink/opengl32.dll"
+fi
 # pntsxs.dll, which keeps the assemblies installers share between programs.
 zig c++ -target $cpu-windows-gnu -std=c++20 -O2 -s -fno-exceptions -fno-rtti -shared \
     -Wall -Wno-unused-parameter -Wno-missing-field-initializers \

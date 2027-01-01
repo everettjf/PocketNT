@@ -20,6 +20,19 @@ with zipfile.ZipFile(sys.argv[1]) as hap:
     for library in ("libpnt_ohos.so", "libpnt_ohos_child.so", "libpnt_ohos_renderer.so", "libpnt_ohos_vulkan.so"):
         path = f"libs/arm64-v8a/{library}"
         verify_arm64(hap.read(path), 3, path)
+    zink = ("libpnt_ohos_zink.so", "libEGL_pnt_zink.so", "libgallium-25.0.1.so", "libc++_shared.so")
+    if os.environ.get("ZINK_LIBS"):
+        for library in zink:
+            path = f"libs/arm64-v8a/{library}"
+            verify_arm64(hap.read(path), 3, path)
+        renderer = hap.read(f"libs/arm64-v8a/{zink[0]}")
+        exports = subprocess.check_output([readelf, "--dyn-syms", "--wide", "-"], input=renderer).decode()
+        if not any(line.endswith(" PntOhosZinkRun") and "GLOBAL" in line and "UND" not in line for line in exports.splitlines()):
+            raise SystemExit("Zink renderer is missing its native child entry")
+        for notice in ("Mesa.rst", "libdrm.txt", "LLVM.txt"):
+            hap.getinfo(f"resources/rawfile/zink-licenses/{notice}")
+    elif any(f"libs/arm64-v8a/{library}" in hap.namelist() for library in zink[:3]):
+        raise SystemExit("Default HAP contains an optional Zink library")
     guest_tests = os.environ.get("GUEST_TESTS") == "1"
     if (b"runTest\0" in hap.read("libs/arm64-v8a/libpnt_ohos.so")) != guest_tests:
         raise SystemExit("Unexpected guest test binding")

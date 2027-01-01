@@ -90,3 +90,10 @@ set_source_files_properties(${POCKETNT_SOURCE}/driver/vulkan/host.cpp PROPERTIES
 set_target_properties(pnt_ohos_vulkan PROPERTIES CXX_VISIBILITY_PRESET hidden)
 target_link_options(pnt_ohos_vulkan PRIVATE -Wl,--exclude-libs,ALL)
 target_link_libraries(pnt_ohos_vulkan PRIVATE vulkan native_buffer native_window)
+
+# The optional EGL bridge is loaded only by a guest's Zink renderer child.
+add_library(pnt_ohos_zink SHARED EXCLUDE_FROM_ALL
+    ${POCKETNT_SOURCE}/driver/wgl/host/opengl_renderer.cpp)
+target_include_directories(pnt_ohos_zink PRIVATE "${POCKETNT_SOURCE}/driver/wgl")
+set_target_properties(pnt_ohos_zink PROPERTIES CXX_VISIBILITY_PRESET hidden)
+target_link_options(pnt_ohos_zink PRIVATE -Wl,--exclude-libs,ALL)
