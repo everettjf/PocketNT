@@ -80,11 +80,12 @@ static void shaders(Dev& v, const char* extra, const char* vs, const char* ps, c
     v.c->PSSetShader(ps ? makePixel(v, extra, ps, b) : 0, 0, 0);
     v.c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
-static void sampler(Dev& v, D3D11_FILTER f, D3D11_TEXTURE_ADDRESS_MODE a, D3D11_COMPARISON_FUNC cmp = D3D11_COMPARISON_NEVER) {
-    D3D11_SAMPLER_DESC s = {f, a, a, a, 0, 4, cmp, {1, 0.5f, 0, 1}, 0, 1000};
+static void sampler(Dev& v, D3D11_FILTER f, D3D11_TEXTURE_ADDRESS_MODE a, D3D11_COMPARISON_FUNC cmp = D3D11_COMPARISON_NEVER,
+                    UINT slot = 0, float border = 1) {
+    D3D11_SAMPLER_DESC s = {f, a, a, a, 0, 4, cmp, {border, 0.5f, 0, 1}, 0, 1000};
     ID3D11SamplerState* o = 0;
     CK(v.d->CreateSamplerState(&s, &o));
-    v.c->PSSetSamplers(0, 1, &o), v.c->CSSetSamplers(0, 1, &o);
+    v.c->PSSetSamplers(slot, 1, &o), v.c->CSSetSamplers(slot, 1, &o);
 }
 struct Vertex { float p[3], t[2], c[4]; };
 static void feed(Dev& v, const Vertex* q, UINT n) {
@@ -235,7 +236,10 @@ static void depth_read(Dev& v, Out&) {
     d.Texture2D.MipLevels = 1;
     srv(v, t, &d);
     sampler(v, D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_COMPARISON_LESS);
-    shaders(v, "Texture2D<float> t : register(t0); SamplerComparisonState s : register(s0); float4 x(V i) : SV_Target { return float4(t.Load(int3(i.p.xy, 0)), t.SampleCmpLevelZero(s, i.t, 0.45), 0, 1); }", "full", "x");
+    sampler(v, D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, D3D11_TEXTURE_ADDRESS_BORDER, D3D11_COMPARISON_LESS, 1, .35f);
+    shaders(v, "Texture2D<float> t : register(t0); SamplerComparisonState s : register(s0), border : register(s1);\n"
+               "float4 x(V i) : SV_Target { return float4(t.Load(int3(i.p.xy, 0)), t.SampleCmpLevelZero(s, i.t, 0.45), "
+               "t.SampleCmpLevelZero(border, i.t * 1.5 - .25, 0.2), 1); }", "full", "x");
     constants(v);
     v.c->Draw(3, 0);
 }

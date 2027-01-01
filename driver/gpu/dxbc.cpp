@@ -120,7 +120,7 @@ private:
         u32 parts = 1;  // of a typed buffer
         u32 counter = 0;
     };
-    std::map<u32, u32> cbs_, samplers_;
+    std::map<u32, u32> cbs_, samplers_, white_border_;
     std::map<u32, Resource> srvs_, uavs_, groups_;
     std::map<u32, u32> uav_use_;  // 1 read, 2 atomic, 4 its counter
     u32 icb_ = 0, icb_rows_ = 0;  // one more row than that: zeros, for what is outside
@@ -1743,6 +1743,80 @@ private:
         return m_.op(OpPhi, t, values);
     }
 
+    u32 white_border_image(Resource& r, u32 slot_index) {
+        const u32 sampler = m_.type(OpTypeSampler, {});
+        auto it = white_border_.find(slot_index);
+        if (it == white_border_.end()) {
+            if (samplers_.size() + white_border_.size() >= key_.sampler_limit) return 0;
+            const u32 var = m_.global(UniformConstant, sampler);
+            slot(Kind::Sampler, Unknown, slot_index, kBorder, var);
+            it = white_border_.emplace(slot_index, var).first;
+        }
+        return m_.op(OpSampledImage, m_.type(OpTypeSampledImage, {r.image}), {image(r), m_.op(OpLoad, sampler, {it->second})});
+    }
+
+    u32 depth_test(u32 compare, u32 reference, u32 depth) {
+        const auto t = m_.bool_();
+        switch (compare) {
+        case 2: return m_.op(OpFOrdLessThan, t, {reference, depth});
+        case 3: return m_.op(OpFOrdEqual, t, {reference, depth});
+        case 4: return m_.op(OpFOrdGreaterThanEqual, t, {depth, reference});
+        case 5: return m_.op(OpFOrdGreaterThan, t, {reference, depth});
+        case 6: return m_.op(OpFUnordNotEqual, t, {reference, depth});
+        case 7: return m_.op(OpFOrdGreaterThanEqual, t, {reference, depth});
+        default: fail("invalid border comparison");
+        }
+    }
+
+    u32 sample_depth(Op op, Resource& r, const Operand& smp, std::vector<u32>& args) {
+        const int n = op == OpImageDrefGather ? 4 : 1;
+        const u32 t = m_.f32(n), base = m_.op(op, t, args);
+        const u32 i = smp.idx[0].imm;
+        const auto border = key_.borders.find(i);
+        if (border == key_.borders.end() || !border->second.compare || r.dim == Cube || r.dim == CubeArray) return base;
+        const u32 white = white_border_image(r, i);
+        if (!white) return base;
+        const u32 compare = border->second.compare, reference = args[2];
+        const u32 pass = depth_test(compare, reference, float_bits(border->second.bits[0]));
+        if (compare != 3 && compare != 6) {
+            // For a monotone comparison either the zero or one border gives
+            // the same result before percentage-closer filtering.
+            args[0] = white;
+            const u32 other = m_.op(op, t, args);
+            const bool increasing = compare == 2 || compare == 4;
+            const u32 mask = n == 1 ? pass : m_.op(OpCompositeConstruct, m_.bool_(n), {pass, pass, pass, pass});
+            return m_.op(OpSelect, t, {mask, increasing ? other : base, increasing ? base : other});
+        }
+        // Equality and inequality need the border's weight. At reference
+        // one (equal) or zero (not equal), white passes and black fails.
+        args[2] = m_.cf(compare == 3 ? 1.f : 0.f);
+        const u32 black = m_.op(op, t, args);
+        args[0] = white;
+        const u32 weight = m_.op(OpFSub, t, {m_.op(op, t, args), black});
+        const u32 black_pass = depth_test(compare, reference, m_.cf(0));
+        const u32 delta = m_.op(OpFSub, m_.f32(), {m_.op(OpSelect, m_.f32(), {pass, m_.cf(1), m_.cf(0)}),
+                                                  m_.op(OpSelect, m_.f32(), {black_pass, m_.cf(1), m_.cf(0)})});
+        return m_.op(OpFAdd, t, {base, m_.op(n == 1 ? OpFMul : OpVectorTimesScalar, t, {weight, delta})});
+    }
+
+    u32 sample_color(Op op, Resource& r, const Operand& smp, std::vector<u32>& args) {
+        const u32 t = type(r.t, 4), base = m_.op(op, t, args);
+        if (key_.borders.empty() || r.t != F || r.dim == Cube || r.dim == CubeArray) return base;
+        const u32 i = smp.idx[0].imm;
+        const auto border = key_.borders.find(i);
+        if (border == key_.borders.end() || border->second.compare) return base;
+        const u32 white = white_border_image(r, i);
+        if (!white) return base;
+        args[0] = white;
+        // White minus transparent black gives the border weight with the
+        // original offsets, gradients and address modes.
+        const u32 weight = m_.op(OpFSub, t, {m_.op(op, t, args), base});
+        const auto& rgba = border->second.bits;
+        const u32 color = op == OpImageGather ? m_.splat(float_bits(rgba[smp.swizzle[0]]), t, 4) :
+            m_.constant(t, {float_bits(rgba[0]), float_bits(rgba[1]), float_bits(rgba[2]), float_bits(rgba[3])});
+        return m_.op(OpFAdd, t, {base, m_.op(OpFMul, t, {weight, color})});
+    }
+
     bool texture(u32 op, u32 token, const int* off) {
         bool offsets = off[0] || off[1] || off[2];
         auto offset_constant = [&](Dim d) {
@@ -1756,7 +1830,7 @@ private:
             Operand to = operand(), at = operand(), res = operand(), smp = operand();
             Resource& r = resource(res);
             u32 si = m_.op(OpSampledImage, m_.type(OpTypeSampledImage, {r.image}), {image(r), m_.op(OpLoad, m_.type(OpTypeSampler, {}), {samplers_[smp.idx[0].imm]})});
-            u32 xy = src(at, low(coords(r.dim)), F), t4 = type(r.t, 4);
+            u32 xy = src(at, low(coords(r.dim)), F);
             std::vector<u32> a{si, xy}, more;
             u32 bits = 0;
             bool lod = false;
@@ -1774,11 +1848,11 @@ private:
             if (offsets && r.dim != Cube && r.dim != CubeArray) bits |= 8, more.push_back(offset_constant(r.dim));
             if (bits) a.push_back(bits), a.insert(a.end(), more.begin(), more.end());
             if (op == SAMPLE_C || op == SAMPLE_C_LZ) {
-                u32 v = m_.op(lod ? OpImageSampleDrefExplicitLod : OpImageSampleDrefImplicitLod, m_.f32(), a);
+                u32 v = sample_depth(lod ? OpImageSampleDrefExplicitLod : OpImageSampleDrefImplicitLod, r, smp, a);
                 int n = count(to.mask);
                 store(to, n == 1 ? v : m_.op(OpCompositeConstruct, m_.f32(n), std::vector<u32>(n, v)), F);
             } else {
-                store4(to, res, m_.op(lod ? OpImageSampleExplicitLod : OpImageSampleImplicitLod, t4, a), r.t);
+                store4(to, res, sample_color(lod ? OpImageSampleExplicitLod : OpImageSampleImplicitLod, r, smp, a), r.t);
             }
             return true;
         }
@@ -1800,7 +1874,7 @@ private:
                 a.push_back(8);
                 a.push_back(offset_constant(r.dim));
             }
-            store4(to, res, m_.op(compare ? OpImageDrefGather : OpImageGather, type(r.t, 4), a), r.t);
+            store4(to, res, compare ? sample_depth(OpImageDrefGather, r, smp, a) : sample_color(OpImageGather, r, smp, a), r.t);
             return true;
         }
         case LD: case LD_MS: {

@@ -1,5 +1,6 @@
 // Direct3D 10 and 11 shader bytecode (shader models 4 and 5) to SPIR-V.
 #pragma once
+#include <array>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -24,7 +25,7 @@ struct Texels {
 constexpr u32 kMostParts = 32;
 
 // Where a slot is in its stage's descriptor set.
-constexpr u32 kConstants = 0, kSamplers = 16, kResources = 32, kUavs = 160, kCounters = 224;
+constexpr u32 kConstants = 0, kSamplers = 16, kResources = 32, kUavs = 160, kCounters = 224, kBorder = 288;
 
 struct Slot {
     Kind kind;
@@ -40,6 +41,13 @@ struct StreamOut {
 };
 
 // What a translation depends on besides the bytecode.
+struct BorderColor {
+    std::array<u32, 4> bits{};
+    u32 compare = 0;  // comparison function, or zero for color filtering
+    bool operator==(const BorderColor&) const = default;
+};
+using BorderColors = std::map<u32, BorderColor>;
+
 struct Key {
     u8 in[32] = {};             // vertex shader: the type of each input register: 0 float, 1 unsigned, 2 signed
     u8 out[8] = {};             // pixel shader: the same for each render target
@@ -53,11 +61,13 @@ struct Key {
     u8 clip[32] = {};           // pixel shader: the clip distances in each register, for GPUs that do not clip with them
     u32 pass = 0;               // hull shader: the registers that come in, for one that only passes its control points on
     std::map<u32, Texels> texels;  // by SRV slot, where it is not the usual
+    BorderColors borders;  // by sampler slot, where Vulkan needs an extra sample
+    u32 sampler_limit = 0;
     std::vector<StreamOut> so;
     u32 so_stride[4] = {};
     u32 so_id = 0;              // which declaration that is
     bool operator==(const Key& o) const {
-        if (texels != o.texels) return false;
+        if (texels != o.texels || borders != o.borders) return false;
         if (source_rgb != o.source_rgb || source_alpha != o.source_alpha || source_unorm != o.source_unorm) return false;
         if (link_all != o.link_all || dual_source != o.dual_source || second_first != o.second_first || linked_id != o.linked_id || patch != o.patch || pass != o.pass || so_id != o.so_id) return false;
         for (int i = 0; i < 32; ++i) if (in[i] != o.in[i] || clip[i] != o.clip[i]) return false;

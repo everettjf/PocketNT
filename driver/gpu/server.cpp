@@ -1233,7 +1233,8 @@ Table<State<BlendCmd>> g_blends;
 Table<State<DepthCmd>> g_depths;
 Table<State<RasterCmd>> g_rasters;
 struct SamplerState {
-    VkSampler sampler = {};
+    VkSampler sampler = {}, white = {};
+    dxbc::BorderColor border;
 };
 Table<SamplerState> g_samplers;
 
@@ -1651,6 +1652,9 @@ void only_read(dxbc::Key& key, const Variant& v) {
     std::erase_if(key.texels, [&](auto& p) {
         return std::none_of(v.info.slots.begin(), v.info.slots.end(), [&](auto& x) { return x.kind == dxbc::Kind::TypedBuffer && x.slot == p.first; });
     });
+    std::erase_if(key.borders, [&](auto& p) {
+        return std::none_of(v.info.slots.begin(), v.info.slots.end(), [&](auto& x) { return x.kind == dxbc::Kind::Sampler && x.slot == p.first; });
+    });
 }
 
 spirv::Modules g_modules;
@@ -1706,6 +1710,7 @@ Variant* variant(Shader& s, dxbc::Key& key) {
     }
     only_read(key, *v);
     v->key.texels = key.texels;
+    v->key.borders = key.borders;
     v->module = module_of(spirv);
     v->code = hash(spirv.data(), spirv.size() * 4);
     v->words = u32(spirv.size());
@@ -2328,6 +2333,7 @@ Pipeline& compute_pipeline(Variant* v) {
 
 struct Stage {
     std::map<u32, dxbc::Texels> texels;
+    dxbc::BorderColors borders;
     u32 shader = 0;
     u32 constants[16] = {}, textures[128] = {}, samplers[16] = {};
     u32 constants_at[16] = {};         // where in its buffer each begins
@@ -2339,6 +2345,14 @@ struct Stage {
     u32 offsets[16] = {};
     bool bound = false;
 };
+
+void sampler_key(dxbc::Key& key, const Stage& stage) {
+    key.texels = stage.texels;
+    key.borders = stage.borders;
+    const auto& limits = g_props.limits;
+    key.sampler_limit = std::min(limits.maxPerStageDescriptorSamplers, limits.maxDescriptorSetSamplers / 5);
+}
+
 struct Context {
     Stage stage[kStages];
     TargetsCmd targets{};
@@ -2833,10 +2847,10 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
                     d.pBufferInfo = &bi[nbi++];
                 };
                 View* view = nullptr;
-                if (x.binding >= dxbc::kUavs) {
+                if (x.binding >= dxbc::kUavs && x.binding < dxbc::kBorder) {
                     u32 i = x.slot;
                     if (i >= uav_start && i < uav_start + uav_count) view = g_views.get(uavs[i - uav_start]);
-                } else if (x.binding >= dxbc::kResources) {
+                } else if (x.binding >= dxbc::kResources && x.binding < dxbc::kUavs) {
                     view = g_views.get(s.textures[x.slot]);
                 }
                 switch (x.kind) {
@@ -2847,7 +2861,8 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
                     break;
                 case dxbc::Kind::Sampler: {
                     auto* q = g_samplers.get(s.samplers[x.slot]);
-                    ii[nii] = {q ? q->sampler : g_plain_sampler, {}, {}};
+                    const VkSampler sampler = q ? (x.binding >= dxbc::kBorder ? q->white : q->sampler) : VK_NULL_HANDLE;
+                    ii[nii] = {sampler ? sampler : g_plain_sampler, {}, {}};
                     d.pImageInfo = &ii[nii++];
                     break;
                 }
@@ -3097,7 +3112,8 @@ bool prepare_pipeline() {
             return false;
         }
         dxbc::Key both[2];
-        both[0].texels = x.stage[1].texels, both[1].texels = x.stage[2].texels;
+        sampler_key(both[0], x.stage[1]);
+        sampler_key(both[1], x.stage[2]);
         g_merged = merged(sh[1], sh[2], both, x.layout, x.topology, g_index_bits, 0);
         if (!g_merged) return false;
         if (!g_no_geometry && g_merged->geometry.info.layers) g_merged = nullptr;  // Mali: only its geometry shaders can say which layer
@@ -3115,7 +3131,7 @@ bool prepare_pipeline() {
         if (!sh[i]) continue;
         if (i == 3 && g_vs[1]) key[3].pass = g_vs[1]->info.outputs;
         if (i == 0 && !g_can.shaderClipDistance) memcpy(key[0].clip, g_vs[sh[2] ? 2 : tess ? 4 : 1]->info.clip, sizeof key[0].clip);
-        key[i].texels = x.stage[i].texels;
+        sampler_key(key[i], x.stage[i]);
         k.stage[i] = g_vs[i] = variant(*sh[i], key[i]);
         if (!k.stage[i]) return false;
     }
@@ -3562,8 +3578,8 @@ void stream_out(const DrawCmd& k) {
     if (!vertex || !so || !primitives || !k.instances) return;
     if (std::none_of(x.streams.buffer, x.streams.buffer + 4, [](u32 b) { return g_buffers.get(b); })) return;
     dxbc::Key keys[2];
-    keys[0].texels = x.stage[1].texels;
-    if (geometry) keys[1].texels = x.stage[2].texels;
+    sampler_key(keys[0], x.stage[1]);
+    if (geometry) sampler_key(keys[1], x.stage[2]);
     Merged* m = merged(vertex, geometry, keys, x.layout, x.topology, g_index_bits, x.stage[2].shader);
     if (!m) return;
 
@@ -3659,7 +3675,7 @@ bool before_dispatch() {
     Shader* sh = g_shaders.get(s.shader);
     if (!sh) return false;
     dxbc::Key key;
-    key.texels = s.texels;
+    sampler_key(key, s);
     Variant* v = variant(*sh, key);
     if (!v) return false;
     auto& p = compute_pipeline(v);
@@ -4189,7 +4205,7 @@ void clear_uav(const ClearCmd& c) {
     vkCmdFillBuffer(g_cmd, b->vk(), b->at.offset + v->is.first * u64(unit), u64(v->is.count) * unit, c.u[0]);
 }
 
-VkSampler make_sampler(const SamplerCmd& c) {
+VkSampler make_sampler(const SamplerCmd& c, SamplerState* state = nullptr) {
     VkSamplerCreateInfo i{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     // D3D11_FILTER: mip 0x1, magnification 0x4, minification 0x10, anisotropic 0x40, comparison 0x80
     bool aniso = c.filter & 0x40;
@@ -4211,10 +4227,21 @@ VkSampler make_sampler(const SamplerCmd& c) {
     i.borderColor = c.border[0] > 0.5f ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE : c.border[3] > 0.5f ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK : VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
     VkSamplerCustomBorderColorCreateInfoEXT own{VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT};
     bool rgb = c.border[0] == c.border[1] && c.border[1] == c.border[2], plain = rgb && ((c.border[0] == 0 && (c.border[3] == 0 || c.border[3] == 1)) || (c.border[0] == 1 && c.border[3] == 1));
-    if (!plain && g_custom_border && (c.address[0] == 4 || c.address[1] == 4 || c.address[2] == 4)) {
-        memcpy(own.customBorderColor.float32, c.border, 16);
-        i.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
-        i.pNext = &own;
+    if (!plain && (c.address[0] == 4 || c.address[1] == 4 || c.address[2] == 4)) {
+        if (g_custom_border) {
+            memcpy(own.customBorderColor.float32, c.border, 16);
+            i.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+            i.pNext = &own;
+        } else if (state && !(c.filter & 0x100) &&
+                   (!i.compareEnable || (c.func >= 2 && c.func <= 7 && c.border[0] != 0 && c.border[0] != 1))) {
+            // The difference between white and transparent black measures
+            // what the address mode and filter took from the border.
+            state->border.compare = i.compareEnable ? c.func : 0;
+            memcpy(state->border.bits.data(), c.border, sizeof c.border);
+            i.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+            VK(vkCreateSampler(g_dev, &i, nullptr, &state->white));
+            i.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+        }
     }
     VkSampler s;
     VK(vkCreateSampler(g_dev, &i, nullptr, &s));
@@ -4368,13 +4395,16 @@ void run(const Command* c) {
     case Op::DestroyRaster: g_rasters[as<ObjectCmd>(c).id] = nullptr; break;
     case Op::CreateSampler: {
         auto s = std::make_shared<SamplerState>();
-        s->sampler = make_sampler(as<SamplerCmd>(c));
+        s->sampler = make_sampler(as<SamplerCmd>(c), s.get());
         g_samplers[as<SamplerCmd>(c).id] = s;
         break;
     }
     case Op::DestroySampler: {
         u32 id = as<ObjectCmd>(c).id;
-        if (auto s = g_samplers[id]) later([s] { vkDestroySampler(g_dev, s->sampler, nullptr); });
+        if (auto s = g_samplers[id]) later([s] {
+            if (s->white) vkDestroySampler(g_dev, s->white, nullptr);
+            vkDestroySampler(g_dev, s->sampler, nullptr);
+        });
         g_samplers[id] = nullptr;
         break;
     }
@@ -4525,8 +4555,21 @@ void run(const Command* c) {
     }
     case Op::Samplers: {
         auto& k = as<BindCmd>(c);
-        memcpy(x.stage[k.stage].samplers + k.start, &k + 1, k.count * 4);
-        x.stage[k.stage].dirty = true;
+        auto& stage = x.stage[k.stage];
+        memcpy(stage.samplers + k.start, &k + 1, k.count * 4);
+        if (!g_custom_border) {
+            for (u32 i = k.start; i < k.start + k.count; ++i) {
+                const auto* s = g_samplers.get(stage.samplers[i]);
+                if (s && s->white) {
+                    auto [where, added] = stage.borders.try_emplace(i, s->border);
+                    if (added || where->second != s->border) {
+                        where->second = s->border;
+                        g_rec.pipeline_dirty = true;
+                    }
+                } else if (stage.borders.erase(i)) g_rec.pipeline_dirty = true;
+            }
+        }
+        stage.dirty = true;
         break;
     }
     case Op::Targets: {
