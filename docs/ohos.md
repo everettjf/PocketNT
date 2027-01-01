@@ -57,3 +57,21 @@ Prepare the fixture once per device. The app runs each test in its own native ch
 under `build/ohos/test/run.*` on the build machine. Set `GUEST_TEST_GPU=1` to run graphics tests with the HarmonyOS
 renderer, for example `ohos/test_device.sh graphics gpu vk_smoke vk_objects vk_draw`. Renderer diagnostics are saved
 alongside the test output. Set `GUEST_TEST_TRACE=1` to include verbose kernel logs. The test fixture has no desktop sound service.
+
+### Experimental hardware Direct3D 12
+
+Build the optional vkd3d-proton renderer with Zig 0.17.0, Meson, Ninja, widl, the HarmonyOS Native SDK and a DirectX
+Shader Compiler. `VKD3D_SRC` can name a local checkout with the revisions in
+[`sources.json`](../driver/d3d12/vkd3d/sources.json). Without it the builder fetches the pinned Git objects.
+Set `DXC` to use a local compiler.
+
+```bash
+scripts/build_d3d12.sh
+D3D12_LIBS=build/ohos/d3d12 GUEST_TESTS=1 ohos/sign_app.sh VERSION hap
+hdc install -r build/ohos/hap/PocketNT-guest-test-signed.hap
+DEVICE=<hdc target> ohos/test_d3d12.sh
+```
+
+The optional HAP contains the renderer and its notices. The driver DLLs are used beside the Windows test executables
+for their respective architectures. The suite checks device creation, drawing, compute, pixel readback and both
+stretched and unscaled DXGI presentation. The ordinary app build continues to use the system's Direct3D 12.

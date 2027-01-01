@@ -114,7 +114,8 @@ class Request : public Put<true> {
 public:
     Back back;
 
-    explicit Request(Call call) : Request(call, take()) {}
+    explicit Request(Call call) : Request(uint32_t(call), take()) {}
+    explicit Request(uint32_t call) : Request(call, take()) {}
     ~Request() { ReleaseSRWLockExclusive(&g_lanes[lane_].lock); }
 
     bool go() {
@@ -146,7 +147,7 @@ public:
 private:
     uint32_t lane_;
 
-    Request(Call call, uint32_t lane) : Put<true>(g_lanes[lane].out), lane_(lane) {
+    Request(uint32_t call, uint32_t lane) : Put<true>(g_lanes[lane].out), lane_(lane) {
         to.clear();
         number(uint64_t(call));
     }
@@ -1134,6 +1135,93 @@ PFN_vkVoidFunction VKAPI_CALL pnt_vkGetDeviceProcAddr(VkDevice, const char* name
 }  // namespace
 
 extern "C" {
+int pntDirect3D12Call(uint32_t op, const void* input, uint32_t size, void* output, uint32_t* room) {
+    using namespace pntvk;
+    if (!room || size > kDirect3D12Limit || *room > kDirect3D12Limit || (size && !input) || (*room && !output)) return 0;
+    if (!connect() || !(g_header->features & kDirect3D12)) return 0;
+    Request call(kDirect3D12Call);
+    call.number(op);
+    call.number(size);
+    if (size) std::memcpy(call.to.add(size), input, size);
+    if (!call.go()) return 0;
+    const auto bytes = call.back.number();
+    if (bytes > *room) return 0;
+    const auto* p = call.back.take(bytes);
+    if (call.back.failed) return 0;
+    if (bytes) std::memcpy(output, p, bytes);
+    *room = uint32_t(bytes);
+    return 1;
+}
+
+void* pntDirect3D12Upload() {
+    using namespace pntvk;
+    MapReply reply{};
+    uint32_t room = sizeof reply;
+    if (!pntDirect3D12Call(uint32_t(Direct3D12Call::Upload), nullptr, 0, &reply, &room) || room != sizeof reply)
+        return nullptr;
+    pntvk::Escape e;
+    e.op = pntvk::Escape::Map;
+    e.a = reply.id;
+    e.p = reply.size;
+    return escape(e) < 0 ? nullptr : reinterpret_cast<void*>(uintptr_t(e.p));
+}
+
+int32_t pntDirect3D12Present(uint64_t window, const pntvk::Direct3D12Frame* frame, uint32_t style) {
+    using namespace pntvk;
+    if (!frame) return int32_t(0x80070057);
+    static std::mutex lock;
+    std::lock_guard lk(lock);
+    Direct3D12Present result{};
+    uint32_t room = sizeof result;
+    if (!pntDirect3D12Call(uint32_t(Direct3D12Call::Present), frame, sizeof *frame, &result, &room) || room != sizeof result)
+        return int32_t(0x887a0005);
+    if (result.result < 0) return result.result;
+
+    // The renderer owns one staging buffer. Replace the mapped view only
+    // after it has returned a completed copy in the new view.
+    static uint32_t mapped_id = 0;
+    static uint64_t mapped_pixels = 0;
+    static bool mapped_native = false;
+    if (mapped_id != result.id) {
+        pntvk::Escape map;
+        map.op = result.native ? pntvk::Escape::MapPresent : pntvk::Escape::Map;
+        map.a = result.id;
+        map.p = result.size;
+        if (escape(map) < 0) return int32_t(0x8007000e);
+        if (mapped_id) {
+            if (mapped_native) {
+                pntvk::Escape drop;
+                drop.op = pntvk::Escape::UnmapPresent;
+                drop.a = mapped_id;
+                escape(drop);
+            } else {
+                UnmapViewOfFile(reinterpret_cast<void*>(uintptr_t(mapped_pixels)));
+            }
+        }
+        mapped_id = result.id;
+        mapped_pixels = result.native ? result.id : map.p;
+        mapped_native = result.native != 0;
+    }
+    PresentWindow picture{window, mapped_pixels, frame->width, frame->height, frame->width * 4, frame->format == 37};
+    pntvk::Escape show;
+    show.op = pntvk::Escape::PresentDirect3D12;
+    show.a = result.native;
+    show.b = style;
+    show.p = reinterpret_cast<uintptr_t>(&picture);
+    if (escape(show) < 0) return int32_t(0x887a0001);
+    return show.b ? 0x087a0001 : result.result;
+}
+
+int32_t pntDirect3D12Extent(uint64_t window, uint32_t* width, uint32_t* height) {
+    pntvk::Escape extent;
+    extent.op = pntvk::Escape::SurfaceExtent;
+    extent.p = window;
+    if (escape(extent) < 0) return int32_t(0x887a0001);
+    *width = extent.a;
+    *height = extent.b;
+    return extent.a && extent.b ? 0 : 0x087a0001;
+}
+
 VkResult VKAPI_CALL vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t* version) {
     if (*version > 5) *version = 5;
     return VK_SUCCESS;

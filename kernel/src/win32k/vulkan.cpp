@@ -141,27 +141,44 @@ NTSTATUS map(Escape& e, bool native = false) {
     return st::SUCCESS;
 }
 
-NTSTATUS present(const PresentWindow& pw) {
+NTSTATUS present(const PresentWindow& pw, u32 style = 0, u32* occluded = nullptr) {
     if (!pw.hwnd || !pw.pixels || !pw.width || !pw.height || pw.pitch < pw.width * 4u) return st::INVALID_PARAMETER;
     UserGuard lock;
     Window* w = window(pw.hwnd);
-    if (!w) return st::INVALID_PARAMETER;
-    const Rect to{0, 0, w->client().width(), w->client().height()};
-    const Rect from{0, 0, static_cast<i32>(pw.width), static_cast<i32>(pw.height)};
-    if (to.empty()) return st::SUCCESS;
+    if (!w || (occluded && (w->destroying || w->dead))) return st::INVALID_PARAMETER;
+    Rect to{0, 0, w->client().width(), w->client().height()};
+    Rect from{0, 0, static_cast<i32>(pw.width), static_cast<i32>(pw.height)};
+    if (occluded) *occluded = to.empty() || (w->style() & WS_MINIMIZE);
+    if (to.empty() || (occluded && *occluded)) return st::SUCCESS;
     auto b = std::make_shared<Bitmap>();
     b->width = from.right;
     b->height = from.bottom;
     b->dib_bits = pw.pixels;
     b->dib_stride = static_cast<i32>(pw.pitch);
     const u64 h = window_dc(w, false);
-    if (auto d = dc_get(h)) put_frame(*d, to, *b, from, pw.rgba != 0);
+    if (auto d = dc_get(h)) {
+        if (style & kUnscaled) {
+            const i32 width = std::min(to.width(), from.width()), height = std::min(to.height(), from.height());
+            const bool rtl = d->mirrored();
+            const i32 source = rtl ? from.width() - width : 0;
+            const i32 destination = rtl ? to.width() - width : 0;
+            const u32 background = 0xFF000000 | (style & 0xFFFFFF);
+            if (width < to.width()) {
+                const Rect side = rtl ? Rect{0, 0, destination, height} : Rect{width, 0, to.width(), height};
+                fill(*d, offset(side, d->org_x, d->org_y), background);
+            }
+            if (height < to.height()) fill(*d, offset({0, height, to.width(), to.height()}, d->org_x, d->org_y), background);
+            from = {source, 0, source + width, height};
+            to = {destination, 0, destination + width, height};
+        }
+        put_frame(*d, to, *b, from, pw.rgba != 0);
+    }
     release_dc(h);
     return st::SUCCESS;
 }
 
 #ifdef __OHOS__
-NTSTATUS present_native(PresentWindow pw) {
+NTSTATUS present_native(PresentWindow pw, u32 style = 0, u32* occluded = nullptr) {
     if (pw.pixels > UINT32_MAX || u64(pw.width) * 4 > pw.pitch || !pw.height) return st::INVALID_PARAMETER;
     std::shared_ptr<PresentBuffer> frame;
     {
@@ -174,7 +191,7 @@ NTSTATUS present_native(PresentWindow pw) {
     if (!bytes || bytes > frame->size) return st::INVALID_PARAMETER;
     frame->sync(bytes);
     pw.pixels = reinterpret_cast<u64>(frame->pixels);
-    return present(pw);
+    return present(pw, style, occluded);
 }
 #endif
 
@@ -189,6 +206,20 @@ NTSTATUS vulkan_escape(Escape& e) {
 #ifdef __OHOS__
     case Escape::MapPresent: return map(e, true);
     case Escape::PresentNative: return e.p ? present_native(*gp<PresentWindow>(e.p)) : st::INVALID_PARAMETER;
+    case Escape::PresentDirect3D12:
+        if (!e.p) return st::INVALID_PARAMETER;
+        return e.a ? present_native(*gp<PresentWindow>(e.p), e.b, &e.b) : present(*gp<PresentWindow>(e.p), e.b, &e.b);
+    case Escape::SurfaceExtent: {
+        UserGuard lock;
+        auto* w = window(e.p);
+        if (!w || w->dead || w->destroying) return st::INVALID_HANDLE;
+        e.a = e.b = 0;
+        if (!(w->style() & WS_MINIMIZE) && w->client().width() > 0 && w->client().height() > 0) {
+            e.a = w->client().width();
+            e.b = w->client().height();
+        }
+        return st::SUCCESS;
+    }
     case Escape::UnmapPresent: {
         std::lock_guard lk(g_lock);
         return g_present.erase(e.a) ? st::SUCCESS : st::INVALID_PARAMETER;

@@ -1,0 +1,11 @@
+{
+    global:
+        PocketNTD3D12ProcessV1;
+        PocketNTD3D12PresentV1;
+        PocketNTD3D12GetDeviceV1;
+        PocketNTD3D12GetUploadV1;
+        PocketNTD3D12PresentSharedV1;
+        PocketNTD3D12ShutdownV1;
+    local:
+        *;
+};

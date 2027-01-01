@@ -15,6 +15,9 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#ifdef __OHOS__
+#include <dlfcn.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -123,6 +126,137 @@ struct Descriptor {
 std::map<uint32_t, Descriptor> g_maps;  // by their numbers
 uint32_t g_next_map = 1;
 int g_copies = 0;
+
+#ifdef __OHOS__
+struct Direct3D12 {
+    using Process = int (*)(decltype(vk.GetInstanceProcAddr), const void*, uint32_t, void*, uint32_t*);
+    using OpenUpload = int (*)(uint64_t);
+    using Upload = OpenUpload (*)();
+    using Device = int32_t (*)(VkPhysicalDevice*, VkDevice*);
+    using Present = int32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, VkBuffer, uint32_t);
+    using Readback = int32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void*, uint32_t);
+    std::mutex mutex;
+    Process process = nullptr;
+    OpenUpload upload = nullptr;
+    Device device = nullptr;
+    Present present = nullptr;
+    Readback readback = nullptr;
+    uint32_t upload_id = 0;
+    NativePresentReply frame;
+    VkDevice frame_device = nullptr;
+    int frame_fd = -1;
+    void* fallback = nullptr;
+};
+Direct3D12 g_d3d12;
+
+bool open_direct3d12() {
+    void* module = dlopen("libpnt_d3d12_host.so", RTLD_LOCAL | RTLD_NOW);
+    if (!module) return false;
+    g_d3d12.process = reinterpret_cast<Direct3D12::Process>(dlsym(module, "PocketNTD3D12ProcessV1"));
+    g_d3d12.device = reinterpret_cast<Direct3D12::Device>(dlsym(module, "PocketNTD3D12GetDeviceV1"));
+    g_d3d12.present = reinterpret_cast<Direct3D12::Present>(dlsym(module, "PocketNTD3D12PresentSharedV1"));
+    g_d3d12.readback = reinterpret_cast<Direct3D12::Readback>(dlsym(module, "PocketNTD3D12PresentV1"));
+    const auto upload = reinterpret_cast<Direct3D12::Upload>(dlsym(module, "PocketNTD3D12GetUploadV1"));
+    if (upload) g_d3d12.upload = upload();
+    return g_d3d12.process != nullptr;
+}
+
+int make_shared(uint64_t size);
+
+bool present_direct3d12(const Direct3D12Frame& request, Put<false>& out) {
+    if (!g_d3d12.readback || !g_d3d12.device || !request.width || !request.height ||
+        request.width > 4096 || request.height > 4096 || (request.format != 37 && request.format != 44))
+        return false;
+    VkPhysicalDevice physical = nullptr;
+    VkDevice device = nullptr;
+    if (g_d3d12.device(&physical, &device) < 0 || !device) return false;
+    const uint32_t bytes = request.width * request.height * 4;
+    const uint64_t size = (uint64_t(bytes) + 4095) & ~4095ull;
+    auto& frame = g_d3d12.frame;
+    if (size > frame.size || g_d3d12.frame_device != device) {
+        NativePresentReply next{};
+        int fd = g_d3d12.present ? host_native_present(device, size, next.buffer, next.memory) : -1;
+        void* pixels = nullptr;
+        if (fd < 0) {
+            fd = make_shared(size);
+            if (fd < 0) return false;
+            pixels = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (pixels == MAP_FAILED) {
+                close(fd);
+                return false;
+            }
+        }
+        if (frame.id) {
+            {
+                std::lock_guard lk(g_memory_lock);
+                g_maps.erase(frame.id);
+            }
+            if (g_d3d12.fallback) {
+                munmap(g_d3d12.fallback, frame.size);
+            } else {
+                const auto old = g_d3d12.frame_device;
+                auto destroy = reinterpret_cast<decltype(vk.DestroyBuffer)>(vk.GetDeviceProcAddr(old, "vkDestroyBuffer"));
+                auto free_memory = reinterpret_cast<decltype(vk.FreeMemory)>(vk.GetDeviceProcAddr(old, "vkFreeMemory"));
+                destroy(old, VkBuffer(uintptr_t(frame.buffer)), nullptr);
+                free_memory(old, VkDeviceMemory(uintptr_t(frame.memory)), nullptr);
+            }
+            close(g_d3d12.frame_fd);
+        }
+        {
+            std::lock_guard lk(g_memory_lock);
+            next.id = g_next_map++;
+            next.size = size;
+            g_maps[next.id] = {fd, size, pixels ? 0u : kNativePresent};
+        }
+        g_d3d12.frame_fd = fd;
+        g_d3d12.frame_device = device;
+        g_d3d12.fallback = pixels;
+        frame = next;
+        fprintf(stderr, "[vulkan] Direct3D 12 %s presentation buffer %llu bytes\n", pixels ? "mapped" : "native",
+                static_cast<unsigned long long>(size));
+    }
+    const int32_t status = g_d3d12.fallback ?
+        g_d3d12.readback(request.queue, request.image, request.width, request.height, request.format, g_d3d12.fallback, bytes) :
+        g_d3d12.present(request.queue, request.image, request.width, request.height, request.format, VkBuffer(uintptr_t(frame.buffer)), bytes);
+    const Direct3D12Present result{status, frame.id, frame.size, g_d3d12.fallback ? 0u : 1u, 0};
+    out.bytes(&result, sizeof result);
+    return true;
+}
+
+bool direct3d12(Get& c, Put<false>& out) {
+    const auto op = c.number(), size = c.number();
+    if (!g_d3d12.process || size > kDirect3D12Limit) return false;
+    const auto* p = c.take(size);
+    if (c.failed || c.at != c.end) return false;
+    std::lock_guard lk(g_d3d12.mutex);
+    if (op == uint32_t(Direct3D12Call::Command)) {
+        alignas(16) uint8_t response[kDirect3D12Limit];
+        uint32_t length = sizeof response;
+        if (g_d3d12.process(vk.GetInstanceProcAddr, p, uint32_t(size), response, &length) != 0 || length > sizeof response)
+            return false;
+        out.bytes(response, length);
+        return true;
+    }
+    if (op == uint32_t(Direct3D12Call::Upload) && !size && g_d3d12.upload) {
+        if (!g_d3d12.upload_id) {
+            const int fd = g_d3d12.upload(kDirect3D12Upload);
+            if (fd < 0) return false;
+            std::lock_guard memory(g_memory_lock);
+            g_d3d12.upload_id = g_next_map++;
+            g_maps[g_d3d12.upload_id] = {fd, kDirect3D12Upload, 0};
+        }
+        const MapReply reply{kDirect3D12Upload, g_d3d12.upload_id, 0};
+        out.bytes(&reply, sizeof reply);
+        return true;
+    }
+    if (op == uint32_t(Direct3D12Call::Present) && size == sizeof(Direct3D12Frame)) {
+        Direct3D12Frame frame;
+        memcpy(&frame, p, sizeof frame);
+        return present_direct3d12(frame, out);
+    }
+    return false;
+}
+#endif
 
 #ifdef __OHOS__
 struct BufferAccess {
@@ -1016,7 +1150,13 @@ void serve(Channel& ch) {
                 c.clear();
                 c.start(asked.data(), asked.size());
                 const uint64_t call = c.number();
-                if (call >= uint64_t(Call::Count) || !run(Call(call), c, out)) {
+                bool ok;
+#ifdef __OHOS__
+                if (call == kDirect3D12Call) ok = direct3d12(c, out);
+                else
+#endif
+                ok = call < uint64_t(Call::Count) && run(Call(call), c, out);
+                if (!ok) {
                     if (call < uint64_t(Call::Count)) fprintf(stderr, "[vulkan] %s was not understood\n", kNames[call]);
                     answer.clear();
                     out.number(0);
@@ -1079,6 +1219,7 @@ int pocketnt_vulkan_run(int socket_fd, int memory_fd) {
     header->version = kProtocolVersion;
 #ifdef __OHOS__
     header->features = kNativePresent;
+    if (open_direct3d12()) header->features |= kDirect3D12;
 #endif
     const bool good = host_start();
     struct sigaction s {};
