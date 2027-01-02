@@ -21,6 +21,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -34,6 +35,7 @@
 #include <vector>
 
 #include "../boot.hpp"
+#include "../fs.hpp"
 #include "../log.hpp"
 #include "../object.hpp"
 #include "../syscall.hpp"
@@ -72,6 +74,9 @@ struct Endpoint {
     bool tell_refused = true;  // SIO_UDP_CONNRESET: also when nobody listens where it went
     NTSTATUS connect_status = 0;
     std::string context;  // mswsock's own
+    std::shared_ptr<File> unix_marker;  // pins the pathname's identity even after the guest unlinks it
+    sockaddr_storage unix_local{}, unix_peer{};
+    std::u16string unix_path;
     int listed = -1;      // its row in the session's table
     void list();          // tells the table where it listens or is connected now
     void unlist();
@@ -96,25 +101,43 @@ struct SocketTable {
     win32k::ShmLock lock;
     i32 owner[kSockets];  // the host's process, 0: free
     ListedSocket row[kSockets];
+    struct UnixName {
+        u64 device = 0, inode = 0;
+        sockaddr_storage address{};
+    } unix_names[kSockets];
 };
 SocketTable& socket_table() { return win32k::shared_state<SocketTable>(win32k::SLOT_SOCKETS); }
 bool lives(i32 host_pid) { return kill(host_pid, 0) == 0 || errno == EPERM; }
 }  // namespace
 
 void Endpoint::list() {
-    if (closed || fd < 0 || (family != AF_INET && family != AF_INET6)) return;
-    ListedSocket r;
-    r.pid = process().pid, r.tcp = stream(), r.listening = listening;
-    socklen_t len = sizeof r.local;
-    if (getsockname(fd, reinterpret_cast<sockaddr*>(&r.local), &len) != 0) return;
-    len = sizeof r.remote;
-    if (!connected || getpeername(fd, reinterpret_cast<sockaddr*>(&r.remote), &len) != 0) r.remote = {}, r.remote.sin6_family = r.local.sin6_family;
+    if (closed || fd < 0) return;
+    if (family != AF_INET && family != AF_INET6 && (family != AF_UNIX || !unix_marker)) return;
+    ListedSocket r{};
+    SocketTable::UnixName unix_name;
+    if (family == AF_UNIX) {
+        struct stat identity;
+        if (fstat(unix_marker->fd, &identity) != 0) return;
+        unix_name.device = identity.st_dev;
+        unix_name.inode = identity.st_ino;
+        unix_name.address = unix_local;
+    }
+    if (family != AF_UNIX) {
+        r.pid = process().pid, r.tcp = stream(), r.listening = listening;
+        socklen_t len = sizeof r.local;
+        if (getsockname(fd, reinterpret_cast<sockaddr*>(&r.local), &len) != 0) return;
+        len = sizeof r.remote;
+        if (!connected || getpeername(fd, reinterpret_cast<sockaddr*>(&r.remote), &len) != 0) r.remote = {}, r.remote.sin6_family = r.local.sin6_family;
+    }
     SocketTable& t = socket_table();
     std::lock_guard lk(t.lock);
     static u32 next;
     for (u32 i = 0; listed < 0 && i < kSockets; ++i, ++next)
         if (i32& o = t.owner[next % kSockets]; !o || !lives(o)) o = getpid(), listed = static_cast<int>(next % kSockets);
-    if (listed >= 0) t.row[listed] = r;
+    if (listed >= 0) {
+        t.row[listed] = r;
+        t.unix_names[listed] = unix_name;
+    }
 }
 
 void Endpoint::unlist() {
@@ -129,7 +152,7 @@ std::vector<ListedSocket> listed_sockets() {
     SocketTable& t = socket_table();
     std::lock_guard lk(t.lock);
     for (u32 i = 0; i < kSockets; ++i)
-        if (t.owner[i] && lives(t.owner[i])) out.push_back(t.row[i]);
+        if (t.owner[i] && !t.unix_names[i].inode && lives(t.owner[i])) out.push_back(t.row[i]);
     return out;
 }
 
@@ -200,13 +223,48 @@ constexpr u16 kWinInet6 = 23;
 
 bool address_in(u64 p, sockaddr_storage& a, socklen_t& len) {
     std::memset(&a, 0, sizeof a);
-    u16 fam = *gp<u16>(p);
+    const u16 fam = *gp<u16>(p);
     if (fam == 2 || fam == 0) len = sizeof(sockaddr_in);
     else if (fam == kWinInet6) len = sizeof(sockaddr_in6);
     else return false;
     std::memcpy(&a, gp<void>(p), len);
     a.ss_family = fam == kWinInet6 ? AF_INET6 : AF_INET;
     return true;
+}
+
+// Filesystem Unix sockets can be denied by Android's host policy. The guest pathname owns a marker inode, while the stream
+// uses an abstract address of that inode. Keeping the marker open preserves identity through unlink/rebind.
+NTSTATUS unix_address(const std::u16string& path, bool create, sockaddr_storage& address, socklen_t& length,
+                      std::shared_ptr<File>& marker) {
+    ResolvedPath resolved;
+    const NTSTATUS status = resolve_nt_path(path, resolved);
+    if (!nt_success(status)) return status;
+    const int fd = ::open(resolved.host.c_str(), O_RDWR | O_CLOEXEC | (create ? O_CREAT | O_EXCL : 0), 0600);
+    if (fd < 0) return errno == EEXIST ? net_status(EADDRINUSE) : errno_status(errno);
+    auto file = make_fd_file(fd, true, Device::Disk);
+    constexpr char signature[] = "PNTUNIX1";
+    char contents[sizeof(signature) - 1];
+    const bool valid = create ? ::write(fd, signature, sizeof(contents)) == sizeof(contents)
+                              : ::pread(fd, contents, sizeof(contents), 0) == sizeof(contents) &&
+                                std::memcmp(contents, signature, sizeof(contents)) == 0;
+    if (!valid) {
+        if (create) ::unlink(resolved.host.c_str());
+        return S_REFUSED;
+    }
+    struct stat identity;
+    if (fstat(fd, &identity) != 0) {
+        if (create) ::unlink(resolved.host.c_str());
+        return errno_status(errno);
+    }
+    std::memset(&address, 0, sizeof(address));
+    auto& local = reinterpret_cast<sockaddr_un&>(address);
+    local.sun_family = AF_UNIX;
+    const int size = std::snprintf(local.sun_path + 1, sizeof(local.sun_path) - 1, "pocketnt-unix.%llx.%llx",
+                                   static_cast<unsigned long long>(identity.st_dev), static_cast<unsigned long long>(identity.st_ino));
+    length = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + size);
+    file->host_path = resolved.host;
+    marker = std::move(file);
+    return st::SUCCESS;
 }
 
 // The IPv4 address in it, which may be inside an IPv6 one (::ffff:a.b.c.d), or null.
@@ -233,6 +291,29 @@ void from_name_server(sockaddr_storage& a, int sock_type) {
 }
 
 u32 address_out(const sockaddr_storage& a, u64 p, u32 room) {
+    if (a.ss_family == AF_UNIX) {
+        sockaddr_storage guest = a;
+        const auto& host = reinterpret_cast<const sockaddr_un&>(a);
+        if (!host.sun_path[0] && host.sun_path[1]) {
+            guest = {};
+            guest.ss_family = AF_UNIX;
+            unsigned long long device, inode;
+            if (std::sscanf(host.sun_path + 1, "pocketnt-unix.%llx.%llx", &device, &inode) == 2) {
+                SocketTable& table = socket_table();
+                std::lock_guard lock(table.lock);
+                for (u32 i = 0; i < kSockets; ++i) {
+                    const auto& name = table.unix_names[i];
+                    if (table.owner[i] && name.device == device && name.inode == inode && lives(table.owner[i])) {
+                        guest = name.address;
+                        break;
+                    }
+                }
+            }
+        }
+        const u32 size = std::min<u32>(sizeof(sockaddr_un), room);
+        if (p) std::memcpy(gp<void>(p), &guest, size);
+        return size;
+    }
     u32 n = a.ss_family == AF_INET6 ? sizeof(sockaddr_in6) : sizeof(sockaddr_in);
     sockaddr_storage b = a;
     b.ss_family = a.ss_family == AF_INET6 ? kWinInet6 : 2;
@@ -243,6 +324,7 @@ u32 address_out(const sockaddr_storage& a, u64 p, u32 room) {
 
 std::string address_text(const sockaddr_storage& a) {
     char buf[80];
+    if (a.ss_family == AF_UNIX) return reinterpret_cast<const sockaddr_un&>(a).sun_path;
     if (a.ss_family == AF_INET6) {
         char ip[INET6_ADDRSTRLEN] = {};
         auto& v6 = reinterpret_cast<const sockaddr_in6&>(a);
@@ -705,15 +787,24 @@ NTSTATUS transmit(const Io& io, Buffers b, u32 flags, u64 to, bool may_wait) {
 }
 
 NTSTATUS connect_to(const Io& io, const std::shared_ptr<Endpoint>& ep, u64 address, Buffers first) {
-    sockaddr_storage a;
+    sockaddr_storage a{};
     socklen_t len;
-    if (!address_in(address, a, len)) return 0xC0000207;
+    std::shared_ptr<File> marker;
+    if (ep->family == AF_UNIX) {
+        if (!AddressSpace::get().readable(address, sizeof(sockaddr_un)) || *gp<u16>(address) != AF_UNIX)
+            return st::INVALID_PARAMETER;
+        const NTSTATUS status = unix_address(ep->unix_path, false, a, len, marker);
+        if (!nt_success(status)) return status;
+    }
+    if (ep->family != AF_UNIX && !address_in(address, a, len)) return 0xC0000207;
+    sockaddr_storage peer{};
+    if (a.ss_family == AF_UNIX) std::memcpy(&peer, gp<void>(address), sizeof(sockaddr_un));
     PN_INFO("[net] connect to %s", address_text(a).c_str());
     to_name_server(a, ep->type);
     auto r = io.make();
     r->ep = ep;
     r->events = POLLOUT;
-    r->attempt = [ep, a, len, first, begun = false](NTSTATUS& s, u64& info, NTSTATUS end) mutable {
+    r->attempt = [ep, a, len, marker, peer, first, begun = false](NTSTATUS& s, u64& info, NTSTATUS end) mutable {
         int e = 0;
         if (end) {
             s = end;
@@ -744,6 +835,7 @@ NTSTATUS connect_to(const Io& io, const std::shared_ptr<Endpoint>& ep, u64 addre
             return true;
         }
         ep->connected = ep->bound = true;
+        if (ep->family == AF_UNIX) ep->unix_peer = peer;
         ep->list();
         if (first.total) {  // ConnectEx's data
             msghdr m{};
@@ -764,8 +856,16 @@ int accept_one(Endpoint& ep, sockaddr_storage& from) {
     return ::accept4(ep.fd, reinterpret_cast<sockaddr*>(&from), &len, SOCK_CLOEXEC | SOCK_NONBLOCK);
 }
 
-void give_connection(File& f, int fd) {  // the socket that was opened for it becomes the connection
+void give_connection(File& f, int fd, const Endpoint& listener) {  // the socket that was opened for it becomes the connection
     Endpoint& e = *f.sock;
+    if (listener.family == AF_UNIX) {
+        e.unix_local = listener.unix_local;
+        e.unix_marker = listener.unix_marker;
+        sockaddr_storage peer{};
+        socklen_t len = sizeof(peer);
+        if (getpeername(fd, reinterpret_cast<sockaddr*>(&peer), &len) == 0)
+            address_out(peer, reinterpret_cast<u64>(&e.unix_peer), sizeof(e.unix_peer));
+    }
     if (e.fd < 0) {
         e.fd = fd;
     } else {
@@ -945,6 +1045,14 @@ NTSTATUS transport_ioctl(const Io& io, Endpoint& ep, u64 in, u32 in_len, u64 out
         return done(io, st::SUCCESS, w);
     }
     switch (code) {
+        case 0x98000000: {  // AF_UNIX's native pathname, supplied by mswsock before bind/connect
+            if (ep.family != AF_UNIX || data_len <= 8 || (data_len - 8) % 2) return st::INVALID_PARAMETER;
+            if (*gp<u32>(data) || *gp<u32>(data + 4)) return st::NOT_SUPPORTED;
+            std::u16string path(gp<char16_t>(data + 8), (data_len - 8) / 2);
+            if (!path.empty() && path.back() == 0) path.pop_back();
+            ep.unix_path = std::move(path);
+            return done(io, st::SUCCESS);
+        }
         case 0x98000004: {  // SIO_KEEPALIVE_VALS {onoff, time, interval} in ms
             if (!data || data_len < 12) return st::INVALID_PARAMETER;
             int on = *gp<u32>(data) != 0;
@@ -1068,10 +1176,11 @@ NTSTATUS afd_open(const std::u16string& name, u64 ea, u32 ea_len, std::shared_pt
     if (packet) {
         u64 v = ea + 8 + 16;  // {EndpointFlags, GroupID, AddressFamily, SocketType, Protocol, NameLength, ...}
         int fam = *gp<int>(v + 8), type = *gp<int>(v + 12), proto = *gp<int>(v + 16);
-        ep->family = fam == kWinInet6 ? AF_INET6 : fam == 2 ? AF_INET : -1;
+        ep->family = fam == kWinInet6 ? AF_INET6 : fam == 2 ? AF_INET : fam == 1 ? AF_UNIX : -1;
         ep->type = type == 1 ? SOCK_STREAM : type == 2 ? SOCK_DGRAM : type == 3 ? SOCK_RAW : -1;
         ep->proto = proto;
-        if (ep->family < 0 || ep->type < 0) {
+        ep->unix_local.ss_family = ep->unix_peer.ss_family = AF_UNIX;
+        if (ep->family < 0 || ep->type < 0 || (ep->family == AF_UNIX && (type != 1 || proto != 0))) {
             PN_INFO("[net] socket family %d type %d not supported", fam, type);
             return st::NOT_SUPPORTED;
         }
@@ -1177,9 +1286,23 @@ NTSTATUS afd_ioctl(Call& c, const std::shared_ptr<File>& f, u64 event, u64 apc, 
     if (needs_socket && ep->fd < 0) return st::INVALID_PARAMETER;
     switch (op) {
         case 0: {  // AFD_BIND {ULONG ShareAccess; SOCKADDR}
-            sockaddr_storage a;
+            sockaddr_storage a{};
             socklen_t len;
-            if (in_len < 4 + 16 || !address_in(in + 4, a, len)) return 0xC0000207;
+            std::shared_ptr<File> marker;
+            if (in_len < 4 + 16) return 0xC0000207;
+            if (ep->family == AF_UNIX) {
+                if (in_len < 4 + sizeof(sockaddr_un) || *gp<u16>(in + 4) != AF_UNIX) return st::INVALID_PARAMETER;
+                if (ep->unix_path.empty()) {
+                    const sockaddr_un unnamed{.sun_family = AF_UNIX};
+                    if (::bind(ep->fd, reinterpret_cast<const sockaddr*>(&unnamed), sizeof(unnamed.sun_family)) != 0)
+                        return net_status(errno);
+                    ep->bound = true;
+                    return done(io, st::SUCCESS, out ? address_out(ep->unix_local, out, out_len) : 0);
+                }
+                const NTSTATUS status = unix_address(ep->unix_path, true, a, len, marker);
+                if (!nt_success(status)) return status;
+            }
+            if (ep->family != AF_UNIX && !address_in(in + 4, a, len)) return 0xC0000207;
             if (a.ss_family == AF_INET6 && in_len < 4 + sizeof(sockaddr_in6)) return 0xC0000207;
             if (*gp<u32>(in) == 1 && !ep->stream()) {
                 int on = 1;
@@ -1193,10 +1316,18 @@ NTSTATUS afd_ioctl(Call& c, const std::shared_ptr<File>& f, u64 event, u64 apc, 
                 setsockopt(ep->fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
             }
             if (::bind(ep->fd, reinterpret_cast<sockaddr*>(&a), len) != 0) {
-                PN_INFO("[net] bind to %s: %s", address_text(a).c_str(), strerror(errno));
-                return net_status(errno);
+                const int error = errno;
+                if (marker) ::unlink(marker->host_path.c_str());
+                PN_INFO("[net] bind to %s: %s", address_text(a).c_str(), strerror(error));
+                return net_status(error);
             }
             ep->bound = true;
+            if (ep->family == AF_UNIX) {
+                ep->unix_marker = std::move(marker);
+                std::memcpy(&ep->unix_local, gp<void>(in + 4), sizeof(sockaddr_un));
+                ep->list();
+                return done(io, st::SUCCESS, out ? address_out(ep->unix_local, out, out_len) : 0);
+            }
             if (!ep->stream()) ep->list();
             len = sizeof a;
             getsockname(ep->fd, reinterpret_cast<sockaddr*>(&a), &len);
@@ -1264,7 +1395,7 @@ NTSTATUS afd_ioctl(Call& c, const std::shared_ptr<File>& f, u64 event, u64 apc, 
             std::lock_guard lk(net().mu);
             auto it = ep->accepted.find(*gp<u32>(in + 4));
             if (it == ep->accepted.end()) return st::INVALID_PARAMETER;
-            give_connection(*t, it->second);
+            give_connection(*t, it->second, *ep);
             ep->accepted.erase(it);
             return done(io, st::SUCCESS);
         }
@@ -1286,7 +1417,7 @@ NTSTATUS afd_ioctl(Call& c, const std::shared_ptr<File>& f, u64 event, u64 apc, 
                     sockaddr_storage from{}, here{};
                     int fd = accept_one(*ep, from);
                     if (fd < 0) return false;
-                    give_connection(*t, fd);
+                    give_connection(*t, fd, *ep);
                     socklen_t len = sizeof here;
                     getsockname(t->fd, reinterpret_cast<sockaddr*>(&here), &len);
                     // GetAcceptExSockaddrs finds each address at the start of its part, and its length in the part's last two bytes.
@@ -1375,6 +1506,10 @@ NTSTATUS afd_ioctl(Call& c, const std::shared_ptr<File>& f, u64 event, u64 apc, 
             return done(io, st::SUCCESS);
         }
         case 11: case 15: {  // the socket's address, the other side's
+            if (ep->family == AF_UNIX) {
+                if (op == 15 && !ep->connected) return S_INVALID_CONNECTION;
+                return done(io, st::SUCCESS, address_out(op == 11 ? ep->unix_local : ep->unix_peer, out, out_len));
+            }
             sockaddr_storage a{};
             socklen_t len = sizeof a;
             int rc = op == 11 ? getsockname(ep->fd, reinterpret_cast<sockaddr*>(&a), &len)
