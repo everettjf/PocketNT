@@ -232,7 +232,7 @@ bool entry_named(const std::string& dir, const std::string& name, std::vector<st
 }
 
 static bool device_name(const std::u16string& name, std::u16string& dev) {
-    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSound", u"PntCamera", u"PntCapture", u"PntAndroid", u"FltMgr", u"WFPDev", u"NXTIPSECDevice", u"IPSECDOSPDevice", u"MPSDevice", u"WfpAle"};
+    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSound", u"PntCamera", u"PntCapture", u"PntAndroid", u"FltMgr", u"WMIDataDevice", u"WMIAdminDevice", u"WFPDev", u"NXTIPSECDevice", u"IPSECDOSPDevice", u"MPSDevice", u"WfpAle"};
     for (auto* d : devs) {
         if (ieq(name, d)) {
             dev = d;
