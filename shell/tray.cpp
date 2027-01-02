@@ -750,6 +750,7 @@ LRESULT message(const COPYDATASTRUCT &data) {
 
 bool tidy() {
     const bool phone = look_at_phone();
+    if (phone && g_list_shown) draw_list();  // the panel is open while a notification comes or goes
     size_t before = g_icons.size();
     std::erase_if(g_icons, [](const Icon &i) {
         if (IsWindow(i.window)) return false;

@@ -44,7 +44,7 @@ struct Info {
 // One of the phone's notifications, as the app sends it (off unless the user asks for it in the app's menu).
 constexpr uint32_t kNoteMax = 16;
 struct NoteInfo {
-    char key[48];
+    char key[160];
     uint64_t post_time;  // seconds since the epoch
     uint32_t flags;      // 1 ongoing, 2 silent, 4 has actions
     char package[64];

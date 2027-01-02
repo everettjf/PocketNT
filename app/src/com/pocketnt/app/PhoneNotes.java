@@ -1,5 +1,6 @@
 package com.pocketnt.app;
 
+import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -141,17 +142,16 @@ final class PhoneNotes {
         if (!toWindows(c)) return;
         Link link = Session.get(c).link();
         if (link == null) return;
-        StringBuilder all = new StringBuilder("!");
+        link.phoneNote("!");
         sent.clear();
         if (active != null)
             for (StatusBarNotification sbn : active) {
                 String line = lineOf(c, sbn);
                 if (line != null) {
                     sent.add(sbn.getKey());
-                    all.append('\n').append(line);
+                    link.phoneNote(line);
                 }
             }
-        link.phoneNote(all.toString());
     }
 
     static void posted(Context c, StatusBarNotification sbn) {
@@ -171,7 +171,7 @@ final class PhoneNotes {
 
     /** "+\t<key>\t<post_time>\t<flags>\t<package>\t<app>\t<title>\t<text>", or null when not one to show. */
     private static String lineOf(Context c, StatusBarNotification sbn) {
-        if (sbn == null || sbn.getPackageName().equals(c.getPackageName())) return null;
+        if (sbn == null || sbn.getPackageName().equals(c.getPackageName()) || sbn.getPackageName().startsWith("com.pocketnt.app.")) return null;
         Notification n = sbn.getNotification();
         if (n == null || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return null;
         Bundle x = n.extras;
@@ -190,7 +190,7 @@ final class PhoneNotes {
         if ((n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0 || "silent".equals(n.getGroup())) flags |= 2;
         if (n.actions != null && n.actions.length > 0) flags |= 4;
         String key = sbn.getKey();
-        if (key.length() > 47) key = key.substring(0, 47);
+        if (key.length() > 159) key = key.substring(0, 159);
         return "+\t" + esc(key) + "\t" + (sbn.getPostTime() / 1000) + "\t" + flags + "\t" + esc(sbn.getPackageName()) + "\t"
                 + esc(appName) + "\t" + esc(title) + "\t" + esc(text);
     }
@@ -208,7 +208,20 @@ final class PhoneNotes {
         StatusBarNotification[] active = PhoneNotesListener.active();
         if (active == null) return;
         for (StatusBarNotification sbn : active) {
-            if (sbn.getKey().equals(f[1])) {
+            if (sbn.getKey().equals(f[1]) || sbn.getKey().startsWith(f[1])) {
+                // Android 14+ blocks a notification's own PendingIntent started from another app
+                // (background activity launch, the creator has not opted in). The app's launcher intent is ours to start.
+                Intent launch = app.getPackageManager().getLaunchIntentForPackage(sbn.getPackageName());
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        Activity a = Session.get(app).visible();
+                        if (a != null) a.startActivity(launch);
+                        else app.startActivity(launch);
+                        return;
+                    } catch (RuntimeException ignored) {
+                    }
+                }
                 PendingIntent p = sbn.getNotification().contentIntent;
                 try {
                     if (p != null) p.send();

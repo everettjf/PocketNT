@@ -2008,8 +2008,9 @@ void take_line(const std::string& line, Client* from = nullptr) {
             return;
         }
         if (f.size() >= 2 && f[0] == "-") {
+            const std::string key = unesc(f[1]);
             for (u32 i = 0; i < notes.count; ++i)
-                if (std::strncmp(notes.note[i].key, f[1].c_str(), sizeof notes.note[i].key) == 0) {
+                if (std::strncmp(notes.note[i].key, key.c_str(), sizeof notes.note[i].key) == 0) {
                     notes.note[i] = notes.note[--notes.count];
                     break;
                 }

@@ -1,5 +1,6 @@
 package com.pocketnt.app;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
@@ -571,6 +572,11 @@ final class Session implements Link.Listener {
         external.onCursorClip(clip);
         MainActivity d = desktop;
         if (d != null) d.onCursorClip(clip);
+    }
+
+    /** The activity the user is looking at, if any: an activity's context is what may start another one. */
+    Activity visible() {
+        return front != null ? front : desktop;
     }
 
     @Override
