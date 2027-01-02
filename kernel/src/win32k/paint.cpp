@@ -44,7 +44,8 @@ Rects visible_region(Window* w, bool whole, bool clip_children, bool clip_siblin
 }
 
 void damage(const Rect& r0) {
-    Rect r = intersect(r0, Rect{0, 0, screen_w(), screen_h()});  // views are no larger
+    // Views are no larger. A window that is shown apart may lie beside the screen.
+    Rect r = display().apart ? r0 : intersect(r0, Rect{0, 0, screen_w(), screen_h()});
     if (r.empty()) return;
     Display& s = display();
     bool first = s.dirty.empty();

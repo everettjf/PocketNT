@@ -715,6 +715,10 @@ void fit_later(Window* w) {
     if (Queue* q = w->tid ? find_queue(w->tid) : nullptr) push_sent(*q, Sent::Fit, w->hwnd, 0, 0, 0);
 }
 
+void place_later(Window* w, const Rect& r, u32 flags) {
+    if (Queue* q = w->tid ? find_queue(w->tid) : nullptr) push_sent(*q, Sent::Place, w->hwnd, flags, 0, 0, 0, r);
+}
+
 bool leave_to_thread(Call& c, Window* w, Sent::Kind kind, u32 what, u64 after, const Rect& at) {
     Queue* q = w->tid != self(c) ? find_queue(w->tid) : nullptr;
     if (q) push_sent(*q, kind, w->hwnd, what, after, 0, 0, at);

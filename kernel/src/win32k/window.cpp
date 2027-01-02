@@ -574,6 +574,9 @@ Window* window_from_point(i32 x, i32 y, bool all) {
             hit = k;
             break;
         }
+        // Shown apart, they lie on each other as the computer has them, which knows what the mouse is over.
+        if (level == desktop() && !all && display().apart)
+            if (Window* p = window(display().pointed); p && p->visible() && !p->destroying && in_window(p, x, y)) hit = p;
         if (!hit) break;
         found = hit;
         if (!inside(hit->client())) break;

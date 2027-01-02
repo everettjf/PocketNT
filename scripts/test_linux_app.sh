@@ -8,6 +8,9 @@ shift
 work=$(mktemp -d)
 export POCKETNT_APP_TEST=1 XDG_STATE_HOME=$work/state SDL_RENDER_DRIVER=${SDL_RENDER_DRIVER:-software}
 ! pgrep -af "$dir/rootfs" || { echo "a Windows of this folder already runs" >&2; exit 2; }
+# What the programs call themselves in this Windows.
+notepad_is=Notepad explorer_is='File Explorer'
+[ ! -d "$dir/rootfs/Windows/System32/ko-KR" ] || notepad_is=메모장 explorer_is='파일 탐색기'
 pid= screen= passed=0 failed=0 slow=${SLOW:-1}
 clean() {
     [ -z "$pid" ] || kill "$pid" 2>/dev/null
@@ -63,7 +66,7 @@ ends() {  # within so many seconds, and nothing of it still runs
     return 1
 }
 text_of() { tr -d '\r' <"$dir/rootfs/$1"; }
-notepad() { tell run notepad.exe; until_line 'notepad.exe.*Notepad' && until_line '^< i [1-9]'; }
+notepad() { tell run notepad.exe; until_line "notepad.exe.*$notepad_is" && until_line '^< i [1-9]'; }
 save_as() {  # through Notepad's dialog
     rm -f "$dir/rootfs/$1"
     tell key 22 64  # Ctrl+S
@@ -71,7 +74,7 @@ save_as() {  # through Notepad's dialog
 }
 
 explorer() {  # the desktop, Explorer, and the end
-    start && tell run explorer.exe && until_line 'explorer.exe.*File Explorer' 20 && rest 3 && ! grep -q '^< - ' "$work/out" && tell "save $work/explorer.png" && tell "window $work/window.png" &&
+    start && tell run explorer.exe && until_line "explorer.exe.*$explorer_is" 20 && rest 3 && ! grep -q '^< - ' "$work/out" && tell "save $work/explorer.png" && tell "window $work/window.png" &&
         until_line '^window ok' && tell quit && ends 20
 }
 typing() {  # keys, text of an input method, and what the shutdown does with what is not saved
@@ -121,6 +124,37 @@ killed() {  # nothing of Windows stays when the window's program is ended from o
     return 1
 }
 
+apart() {  # --windows: each in one of the computer's own, with its menus, its size and what it asks
+    start --windows && tell run notepad.exe && until_line "^window shown .*$notepad_is" 30 && rest 2 || return
+    until_line "^< W [0-9]* 0 .*$notepad_is" && ! grep -q '^window shown $' "$work/out" || return
+    tell "at $notepad_is|seen" && until_line '^at seen ok' 5 || { grep '^at seen' "$work/out"; return 1; }
+    tell "at $notepad_is|frame" && until_line '^at frame ok' 5 || { grep '^at frame' "$work/out"; return 1; }
+    tell "at $notepad_is|focus"; rest 0.5; tell key 11 1; tell key 12 0; rest 0.5
+    tell "at $notepad_is|size 700 500" && until_line '^< W [0-9]* 0 [-0-9]* [-0-9]* 700 500 ' || return
+    rest 1; tell "at $notepad_is|save $work/apart.png" && until_line '^at save ok 700 500' && tell "at $notepad_is|seen" && until_line '^at seen ok 700 500' 5 || { grep '^at seen' "$work/out"; return 1; }
+    tell key 61 64; rest 1  # Ctrl+F4 is for nothing here
+    tell key 9 256 && until_line '^window shown $' 5 && tell "at menu|save $work/apart-menu.png" && until_line '^at save ok' && rest 0.5 || return  # Alt+F
+    tell "at $notepad_is|blur" && until_line '^window gone $' 5 || return  # the menu goes with the keyboard
+    tell "at $notepad_is|focus"; rest 1
+    tell "at $notepad_is|press 300 10"; until_line '^pull 2$' 5 || return; tell "at $notepad_is|release"; rest 0.5  # the title bar
+    save_as a.txt && [ "$(text_of a.txt)" = Hi ] || return
+    tell text more; rest 0.5; tell "at a|close"; rest 2
+    [ "$(grep -c '^window shown ' "$work/out")" -gt 3 ] && ! grep -q "^window gone .*$notepad_is" "$work/out" || return  # it asks first
+    tell key 22 0; rest 2  # S: save
+    # Windows ends after its last window, unless a program that starts with it has an icon in the tray.
+    [ "$(grep '^< U ' "$work/out" | tail -1)" = '' ] || [ "$(grep '^< U ' "$work/out" | tail -1)" = '< U 0' ] || { rest 6; kill -0 "$pid" && tell quit || return; }
+    ends 25 && [ "$(text_of a.txt)" = Himore ]
+}
+carets() {  # the caret is in its own window only, also where another one lies at the same place of Windows' screen
+    local n at
+    for n in below above; do echo >"$dir/rootfs/$n.txt"; done
+    start --windows && tell 'run notepad.exe|C:\below.txt' && until_line '^window shown .*below' 30 && tell 'run notepad.exe|C:\above.txt' && until_line '^window shown .*above' 30 && rest 2 || return
+    tell 'at above|focus'; rest 1; tell "at below|save $work/caret1.png"; tell "at above|save $work/caret2.png"
+    tell key 12 0; rest 0.2; tell key 12 0; rest 1; tell "at below|save $work/caret3.png"; tell "at above|save $work/caret4.png"; rest 1
+    at=$(grep '^< i ' "$work/out" | tail -1)
+    cmp "$work/caret1.png" "$work/caret3.png" && ! cmp -s "$work/caret2.png" "$work/caret4.png" || { echo "   caret: $at"; grep '^< W ' "$work/out" | tail -4; return 1; }
+    tell key 22 64; rest 1; tell quit; ends 25 && rm -f "$dir/rootfs/below.txt" "$dir/rootfs/above.txt"
+}
 updates() {  # one that is newer is told of, once a day; the same version and an older one are not
     local v state=$XDG_STATE_HOME/pocketnt
     for v in 99.0 "$("$dir/pocketnt-desktop" --version | cut -d' ' -f2)" 0.3.10; do
@@ -137,7 +171,7 @@ updates() {  # one that is newer is told of, once a day; the same version and an
     "$dir/pocketnt-desktop" --updates >/dev/null; unset POCKETNT_PRETEND_LATEST
 }
 
-[ $# -gt 0 ] || set -- explorer explorer explorer typing asks clipboard size restart menu opens updates killed
+[ $# -gt 0 ] || set -- explorer explorer explorer typing asks clipboard size restart menu opens apart carets updates killed
 for t; do
     from=$SECONDS
     if $t; then echo "ok   $t ($((SECONDS - from)) s)"; ((passed++)); else

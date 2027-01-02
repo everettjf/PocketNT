@@ -57,6 +57,11 @@ void cursor_pos(i32& x, i32& y) {
 }
 
 void set_cursor_pos(i32 x, i32 y) {
+    if (display().apart && !input_state().clip_tid) {  // windows may lie beside the screen
+        input_state().x = x;
+        input_state().y = y;
+        return;
+    }
     input_state().x = std::clamp(x, 0, screen_w() - 1);
     input_state().y = std::clamp(y, 0, screen_h() - 1);
 }
