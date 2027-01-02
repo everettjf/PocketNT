@@ -124,7 +124,9 @@ bool after_call(u64 v) {
 u64 stack_of_32(ucontext_t* uc) {
     auto& as = AddressSpace::get();
 #ifdef __x86_64__
-    u64 esp = greg(uc, REG_RSP);
+    // Only while 32-bit code runs is the register the stack pointer of that code: in a system call the thread is back on the 64-bit
+    // one, and what it had before is in what wow64.dll keeps.
+    u64 esp = static_cast<u16>(greg(uc, REG_CSGSFS)) == 0x23 ? greg(uc, REG_RSP) : 0;
 #else
     u64 esp = uc->uc_mcontext.regs[28];  // xtajit.dll has it there
 #endif

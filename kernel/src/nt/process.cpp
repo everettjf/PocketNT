@@ -1132,6 +1132,8 @@ NTSYS(NtAlertThread) {
 
 // Linux numbers all processors of the computer, and a thread may run on any of them when Windows was told of fewer, as in a
 // container with a limit. Programs index what they keep for each processor with this number: it stays below their count.
+// On an x64 computer a program may read the processor itself and never ask here; the process is kept to as many of them as these are
+// (main.cpp), so the two answers agree.
 static int current_processor() { return std::max(0, sched_getcpu()) % static_cast<int>(std::max(1u, g_config.cpus)); }
 
 NTSYS(NtGetCurrentProcessorNumber) { return static_cast<NTSTATUS>(current_processor()); }

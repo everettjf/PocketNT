@@ -24,7 +24,10 @@ if [ ${#names[@]} -eq 0 ]; then
             gpu | graphics | direct3d | crossshare | sound | loopback | vk_smoke | vk_objects | vk_draw) [ -z "${GPU:-}" ] || names+=("$n") ;;
             imagecow | imagezero) [ -z "${X86:-}" ] || names+=("$n") ;;  # PE32 image data
             # Not right yet in PocketNT for x64, each the same with every change (docs/roadmap.md, 0.6.8). "machine" asks what only Windows for ARM64 has.
-            crashlog | debug | limits | machine) [ "$(uname -m)" = x86_64 ] || names+=("$n") ;;
+            debug | machine) [ "$(uname -m)" = x86_64 ] || names+=("$n") ;;
+            # Its 64-bit programs settle an exception between themselves and ntdll, so there is nothing left to write down; 32-bit ones give their
+            # stack to the kernel on the way out, and there the record is still to be found.
+            crashlog) if [ "$(uname -m)" != x86_64 ] || [ -n "${X86:-}" ]; then names+=("$n"); fi ;;
             mpeg) [ -n "${X86:-}" ] || [ "$(uname -m)" = x86_64 ] || names+=("$n") ;;  # only the decoder of Windows for ARM64 does not refuse
             alpcpeersid | atomics | answers | appxgraph | compositionsink | consoleio | ctxwhere | dispmgr | dxgpriority | manufacturing | pointerqpc) [ -n "${X86:-}" ] || names+=("$n") ;;  # these know 64-bit processors, structures and DLLs only
             compositorclock) [ -n "${X86:-}" ] || names+=("$n") ;;  # Windows has none for 32-bit programs
