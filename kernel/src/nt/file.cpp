@@ -756,6 +756,12 @@ static NTSTATUS fill_file_info(File* f, u32 cls, u64 buf, u32 len, u32& written)
             *gp<u32>(buf + 4) = have ? tag_of(sb, f->host_path) : 0;
             return st::SUCCESS;
         }
+        case 41: {  // FileIoCompletionNotificationInformation
+            if (!need(4)) return st::INFO_LENGTH_MISMATCH;
+            std::lock_guard lk(wait_mutex());
+            *gp<u32>(buf) = f->port_flags;
+            return st::SUCCESS;
+        }
         case 43: if (!need(4)) return st::INFO_LENGTH_MISMATCH; *gp<u32>(buf) = 2; return st::SUCCESS;  // FileIoPriorityHintInformation
         case 54: {  // FileStandardLinkInformation (12 bytes)
             if (!need(12)) return st::INFO_LENGTH_MISMATCH;
