@@ -1,0 +1,2 @@
+child link order: deferred until after WM_NCCREATE ok
+[exit 0]

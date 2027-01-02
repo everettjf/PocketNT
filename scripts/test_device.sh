@@ -341,6 +341,7 @@ if command -v zig >/dev/null; then
     guest scrollover -lgdi32 -luser32
     guest siblings -luser32 -lgdi32
     guest ownedontop -luser32
+    guest nccreateorder -luser32
     guest counters -lpdh -luser32
     guest countergone -lpdh
     guest mediacontrols -luser32
