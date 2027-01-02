@@ -1,10 +1,12 @@
 #include "crash.hpp"
 #include "ke.hpp"
+#include "ke_pool.hpp"
 #include "boot.hpp"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/futex.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -1007,22 +1009,29 @@ bool send_message(int sock, const Message& m) {
     return send_fds(sock, s.data(), s.size(), m.fds);
 }
 
-bool receive_message(int sock, Message& m) {
+RecvStatus receive_message_status(int sock, Message& m) {
     std::string s;
     char buf[4096];
     u32 want = 4;
     while (s.size() < want) {
         ssize_t n = recv_fds(sock, buf, sizeof buf, m.fds);
-        if (n <= 0) return false;
+        if (n == 0) return s.empty() ? RecvStatus::PeerClosedEmpty : RecvStatus::Error;
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return RecvStatus::Timeout;
+            if (s.empty() && errno == ECONNRESET) return RecvStatus::PeerClosedEmpty;
+            return RecvStatus::Error;
+        }
         s.append(buf, static_cast<size_t>(n));
         if (want == 4 && s.size() >= 4) {
             std::memcpy(&want, s.data(), 4);
-            if (want > (16u << 20)) return false;
+            if (want > (16u << 20)) return RecvStatus::Error;
             want += 4;
         }
     }
-    return unpack(s.substr(4), m);
+    return unpack(s.substr(4), m) ? RecvStatus::Ok : RecvStatus::Error;
 }
+
+bool receive_message(int sock, Message& m) { return receive_message_status(sock, m) == RecvStatus::Ok; }
 
 void answer(Message& q, Message& a) {
     auto& as = AddressSpace::get();
@@ -1256,24 +1265,67 @@ void close_all(std::vector<int>& fds) {
 
 void listen_loop(int listener) {
     block_signals();
+    const uid_t self_uid = ::getuid();
+    constexpr size_t kMaxPeers = 16;
+    std::vector<pollfd> pfds;
+    pfds.reserve(kMaxPeers + 1);
+    pfds.push_back({listener, POLLIN, 0});
     for (;;) {
-        int fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
-        if (fd < 0) {
-            if (errno == EINTR || errno == ECONNABORTED) continue;
-            return;
+        int ready = ::poll(pfds.data(), static_cast<nfds_t>(pfds.size()), -1);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
         }
-        ucred who{};
-        socklen_t n = sizeof who;
-        Message q, a;
-        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) == 0 && who.uid == getuid() && receive_message(fd, q)) {
-            answer(q, a);
-            send_message(fd, a);
+        // Serve ready persistent client connections first.
+        for (size_t i = 1; i < pfds.size();) {
+            const short ev = pfds[i].revents;
+            if (!ev) {
+                ++i;
+                continue;
+            }
+            const int fd = pfds[i].fd;
+            bool ok = false;
+            if (ev & POLLIN) {
+                Message q, a;
+                if (receive_message(fd, q)) {
+                    answer(q, a);
+                    ok = send_message(fd, a);
+                }
+                close_all(q.fds);
+                close_all(a.fds);
+            }
+            if (!ok) {
+                ::close(fd);
+                pfds.erase(pfds.begin() + static_cast<ptrdiff_t>(i));
+                continue;
+            }
+            ++i;
         }
-        close_all(q.fds);
-        close_all(a.fds);
-        ::close(fd);
+        // Accept new client connections.
+        if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+        if (pfds[0].revents & POLLIN) {
+            int fd = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+            if (fd >= 0) {
+                ucred who{};
+                socklen_t n = sizeof who;
+                if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &n) == 0 && who.uid == self_uid) {
+                    timeval tv{5, 0};
+                    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+                    if (pfds.size() - 1 >= kMaxPeers) {
+                        ::close(pfds[1].fd);
+                        pfds.erase(pfds.begin() + 1);
+                    }
+                    pfds.push_back({fd, POLLIN, 0});
+                } else {
+                    ::close(fd);
+                }
+            }
+        }
     }
+    for (size_t i = 1; i < pfds.size(); ++i) ::close(pfds[i].fd);
 }
+
+PeerPool g_peers;
 
 void bridge_loop(std::atomic<u32>* seq) {
     block_signals();
@@ -1291,14 +1343,27 @@ void bridge_loop(std::atomic<u32>* seq) {
 }  // namespace
 
 bool call(i32 host_pid, Message& in, Message& out) {
-    int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) return false;
-    sockaddr_un a;
-    socklen_t n = address_of(host_pid, a);
-    timeval tv{15, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    bool ok = ::connect(fd, reinterpret_cast<sockaddr*>(&a), n) == 0 && send_message(fd, in) && receive_message(fd, out);
-    ::close(fd);
+    auto connect_peer = [&]() -> int {
+        int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) return -1;
+        sockaddr_un a;
+        socklen_t n = address_of(host_pid, a);
+        timeval tv{15, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        if (::connect(fd, reinterpret_cast<sockaddr*>(&a), n) != 0) {
+            ::close(fd);
+            return -1;
+        }
+        return fd;
+    };
+    const bool ok = rpc_roundtrip(
+        g_peers, host_pid, connect_peer,
+        [&](int fd) { return send_message(fd, in); },
+        [&](int fd) { return receive_message_status(fd, out); },
+        [&]() {
+            close_all(out.fds);
+            out = {};
+        });
     close_all(in.fds);
     return ok;
 }
