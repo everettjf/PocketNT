@@ -174,6 +174,14 @@ std::vector<std::shared_ptr<Object>> local_ports();
 void release(Cell* c);
 // After a change of state: wakes the other processes that hold the cell. Guard held.
 void changed(Cell* c);
+// The same after a message of a port: only who waits for a port has to look.
+void arrived(Cell* c);
+// A thread that waits for packets of ports may watch the door itself: a message then wakes it, and no thread that only passes it on.
+// One of a process at a time; wait_mutex() held, but for the wait. Who has left looks once more for what came meanwhile (alpc_announce).
+bool keep_door();
+void leave_door();
+std::atomic<u32>& door();
+void wait_door(std::atomic<u32>& door, u32 seen, const std::chrono::steady_clock::time_point* deadline);
 // Gives what is signaled to who waits for it, the longest first, in whatever process. Guard held, and changed() comes next: that
 // wakes them.
 void hand_over(Cell* c);
@@ -182,7 +190,7 @@ void enlist(Wait*& w, const std::vector<std::shared_ptr<Object>>& objects, bool 
 bool ended(const Wait* w);  // whether it has got what it waited for. Guard held.
 // It ends, or is given up. True if it has got what it waited for. Takes the lock.
 bool leave(Wait*& w, u32& index);
-void wake_holders(Slots slots);
+void wake_holders(Slots slots, bool for_ports = false);
 // Waits for messages of ports. Who sends one wakes the reader in the other process itself: no thread
 // there has to pass it on. Look for the message after mail_seen() and before wait_mail().
 void mail(Cell* c);  // to all that hold the port. Guard held.

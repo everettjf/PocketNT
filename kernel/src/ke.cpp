@@ -44,8 +44,11 @@ namespace {
 
 struct Slot {
     std::atomic<u32> seq;    // changed when something this process may wait for did
+    std::atomic<u32> more;   // how often that was anything but a message of a port
     std::atomic<u32> mail;   // the same for messages of ports, whose readers look for themselves
     std::atomic<u32> readers;
+    std::atomic<u32> door;     // counted up for a message while a thread waits there, and not `seq`
+    std::atomic<u32> keeper;   // whether one does
     i32 host_pid;
     Cell* process;
     std::atomic<u32> handles[kObjTypes];  // it has to objects of each type
@@ -309,16 +312,23 @@ void lock() { state().lock.lock(); }
 void unlock() { state().lock.unlock(); }
 static Slots my_slot() { return Slots::one(g_slot); }
 
-void wake_holders(Slots slots) {
+void wake_holders(Slots slots, bool for_ports) {
     slots.remove(my_slot());
     State& s = state();
     slots.each([&](int i) {
+        if (for_ports && s.slots[i].keeper.load()) {
+            s.slots[i].door.fetch_add(1);
+            futex(&s.slots[i].door, FUTEX_WAKE, 1);
+            return;
+        }
+        if (!for_ports) s.slots[i].more.fetch_add(1);  // first: who sees the other one sees this
         s.slots[i].seq.fetch_add(1);
         futex(&s.slots[i].seq, FUTEX_WAKE, 0x7FFFFFFF);
     });
 }
 
 void changed(Cell* c) { wake_holders(c->holders); }
+void arrived(Cell* c) { wake_holders(c->holders, true); }
 
 static void ring(Slot& s) {
     s.mail.fetch_add(1);
@@ -333,20 +343,35 @@ void mail_self() {
     if (g_slot >= 0) ring(state().slots[g_slot]);
 }
 
+bool keep_door() {
+    u32 nobody = 0;
+    return g_slot >= 0 && state().slots[g_slot].keeper.compare_exchange_strong(nobody, 1);
+}
+void leave_door() {
+    if (g_slot >= 0) state().slots[g_slot].keeper.store(0);
+}
+std::atomic<u32>& door() { return state().slots[g_slot].door; }
+
 u32 mail_seen() { return state().slots[g_slot].mail.load(); }
 
-void wait_mail(u32 seen, const std::chrono::steady_clock::time_point* deadline) {
-    Slot& s = state().slots[g_slot];
+static void wait_at(std::atomic<u32>& at, u32 seen, const std::chrono::steady_clock::time_point* deadline) {
     timespec left{}, *timeout = nullptr;
     if (deadline) {
         i64 ns = std::max<i64>(0, std::chrono::nanoseconds(*deadline - std::chrono::steady_clock::now()).count());
         left = {static_cast<time_t>(ns / 1000000000), static_cast<long>(ns % 1000000000)};
         timeout = &left;
     }
+    syscall(SYS_futex, reinterpret_cast<u32*>(&at), FUTEX_WAIT, seen, timeout, nullptr, 0);
+}
+
+void wait_mail(u32 seen, const std::chrono::steady_clock::time_point* deadline) {
+    Slot& s = state().slots[g_slot];
     s.readers.fetch_add(1);
-    syscall(SYS_futex, reinterpret_cast<u32*>(&s.mail), FUTEX_WAIT, seen, timeout, nullptr, 0);
+    wait_at(s.mail, seen, deadline);
     s.readers.fetch_sub(1);
 }
+
+void wait_door(std::atomic<u32>& door, u32 seen, const std::chrono::steady_clock::time_point* deadline) { wait_at(door, seen, deadline); }
 
 // ---- proxies ------------------------------------------------------------------------------
 
@@ -607,6 +632,7 @@ void attach(u64 parent_pid) {
     if (g_slot < 0) fatal("too many processes in the session");
     Slot& me = s.slots[g_slot];
     me.host_pid = getpid();
+    me.keeper = 0;  // of a process that was ended there
     Cell* c = new_cell(ObjType::Process);
     c->pid = static_cast<u64>(getpid()) * 8;
     c->host_pid = getpid();
@@ -1275,15 +1301,17 @@ void listen_loop(int listener) {
     }
 }
 
-void bridge_loop(std::atomic<u32>* seq) {
+void bridge_loop(std::atomic<u32>* seq, std::atomic<u32>* more) {
     block_signals();
-    for (;;) {
-        u32 seen = seq->load();
+    for (u32 before = more->load() - 1;;) {
+        u32 seen = seq->load(), others = more->load();
         {
             std::lock_guard lk(wait_mutex());
             alpc_announce();
-            wake_shared();
+            if (others == before) wake_for_ports();
+            else wake_shared();
         }
+        before = others;
         while (seq->load() == seen) futex(seq, FUTEX_WAIT, seen);
     }
 }
@@ -1327,7 +1355,7 @@ void start() {
     if (s < 0 || ::bind(s, reinterpret_cast<sockaddr*>(&a), n) != 0 || ::listen(s, 16) != 0)
         fatal("ke: cannot listen for other processes: %s", strerror(errno));
     std::thread(listen_loop, s).detach();
-    std::thread(bridge_loop, &state().slots[g_slot].seq).detach();
+    std::thread(bridge_loop, &state().slots[g_slot].seq, &state().slots[g_slot].more).detach();
 }
 
 }  // namespace pn::ke

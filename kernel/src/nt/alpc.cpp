@@ -208,7 +208,7 @@ void destroy(AlpcMessage* m) {
 
 void wake(Port* p) {
     if (!p || !p->cell) return;
-    ke::changed(p->cell);
+    ke::arrived(p->cell);
     ke::mail(p->cell);
 }
 // The same when only a thread that waits for this very answer can care.
@@ -448,7 +448,7 @@ std::shared_ptr<PortObject> port_of(u64 h, NTSTATUS& s) { return ref_as<PortObje
 // After a change under the lock: this process's own threads.
 void wake_self() {
     alpc_announce();
-    wake_shared();
+    wake_for_ports();
 }
 
 std::shared_ptr<Object> make_port(Port* p) {
@@ -1518,6 +1518,7 @@ NTSYS(NtAlpcSetInformation) {
             std::lock_guard lk(wait_mutex());
             Guard g;
             po->completion = port;
+            iocp_for_ports(port.get());
             po->key = *gp<u64>(info);
             PN_TRACE("    arrivals go to %llx with key %llx", (unsigned long long)*gp<u64>(info + 8), (unsigned long long)po->key);
             // What already waits in the queue counts too.

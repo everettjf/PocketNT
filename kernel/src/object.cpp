@@ -124,6 +124,10 @@ static void bump(std::atomic<u32>& seq) {
 
 static void wake(Waiter& w) {
     if (w.packet) return async_cv().notify_all();
+    if (w.port) {
+        if (w.woken) return;  // another packet is for another thread
+        w.woken = w.seq != nullptr;
+    }
     if (w.seq) return bump(*w.seq);
     if (w.woken) return;
     w.woken = true;
@@ -142,6 +146,17 @@ void wake_waiters() {
     async_cv().notify_all();
     bump_wakeups();
     ke::mail_self();
+}
+
+void wake_for_ports() {
+    auto for_port = [](auto* objects) {
+        return objects && std::any_of(objects->begin(), objects->end(), [](auto& x) { return x->type == ObjType::Port; });
+    };
+    for (Waiter* w = g_waiters; w; w = w->next)
+        if (!w->woken && for_port(w->objects)) wake(*w);
+    for (ObjectWakeup* w : g_wakeups)
+        if (for_port(w->objects)) bump_one(*w);
+    if (async_shared(true)) async_cv().notify_all();
 }
 
 void wake_shared() {
