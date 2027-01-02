@@ -2,6 +2,9 @@ without a wish: 3.3
 of any version: 4.3 or newer
 of any version: 4.3 or newer
 with one: 4.3, 4.30
+generated buffers: 0
+deleted buffer: 502, exists 0, kept binding 1
+deleted range: 502, kept bindings 1 1
 storage: 6 18 36 21, 3, 3.5
 a structure: 1 2 3, 2, 15, 2 9, then 3.5 5 1.5 0.5
 mapped: 6 7 36 21
