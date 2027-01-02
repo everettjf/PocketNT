@@ -1,0 +1,6 @@
+in its own memory: ff112233 ff112233
+in its own memory: 80445566 80445566
+with a lock: ff778899
+with a lock: ffaabbcc
+in its own memory: ffddeeff ffddeeff
+[exit 0]
