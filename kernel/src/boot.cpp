@@ -713,18 +713,19 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
     proc.pid = static_cast<u64>(getpid()) * 8;
     if (spec.child) set_process_token(spec.token);
     proc.session = process_token()->session;
+    proc.image_path = dos_to_nt(spec.image);
     ke::attach(spec.parent_pid);
     PN_INFO("[boot] pid %llu session %u", (unsigned long long)proc.pid, proc.session);
 
     setup_kusd();
 
     NTSTATUS s;
-    auto exe = open_image_section(dos_to_nt(spec.image), s);
+    auto exe = open_image_section(proc.image_path, s);
 #ifndef __x86_64__
     if (exe && x64_allowed()) g_ec = exe->img.machine == IMAGE_FILE_MACHINE_AMD64 && !exe->img.il_only;
     if (exe && !g_ec && spec.machine == IMAGE_FILE_MACHINE_AMD64 && exe->img.machine == IMAGE_FILE_MACHINE_ARM64 && x64_allowed()) {
         g_ec = true;  // regsvr32.exe starts itself so for a DLL for x64
-        auto other = open_image_section(dos_to_nt(spec.image), s);
+        auto other = open_image_section(proc.image_path, s);
         if (other && other->img.machine == IMAGE_FILE_MACHINE_AMD64) exe = other;
         else g_ec = false;
     }
@@ -801,7 +802,7 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
 
     // The program.
     std::u16string image_dos = spec.image;
-    if (!exe) exe = open_image_section(dos_to_nt(image_dos), s);
+    if (!exe) exe = open_image_section(proc.image_path, s);
     if (!exe) fatal("cannot open %s (0x%x)", narrow(image_dos).c_str(), s);
     if (!exe->img.runs()) fatal("%s is not a 64-bit program", narrow(image_dos).c_str());
     s = eb ? st::SUCCESS : map_image(exe, eb);
@@ -811,7 +812,6 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
         logf("[boot] %s mapped in %lld ms", narrow(image_dos).c_str(), static_cast<long long>(startup_ms));
     }
     proc.image_base = eb;
-    proc.image_path = dos_to_nt(image_dos);
     if (struct stat sb; fstat(exe->fd, &sb) == 0) {
         proc.image_dev = static_cast<u64>(sb.st_dev);
         proc.image_ino = static_cast<u64>(sb.st_ino);

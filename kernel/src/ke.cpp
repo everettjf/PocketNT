@@ -611,6 +611,8 @@ void attach(u64 parent_pid) {
     c->pid = static_cast<u64>(getpid()) * 8;
     c->host_pid = getpid();
     c->parent = parent_pid;
+    // A process can be enumerated as soon as this slot is visible, before start().
+    c->nt_path = sstr(process().image_path);
     c->token = token_state(process_token().get());
     me.process = c;
     handles().count_in(me.handles);
@@ -1314,7 +1316,6 @@ void start() {
         c->main_tid = p.main_tid;
         c->main_teb = p.main_teb;
         c->image_base = p.image_base;
-        c->nt_path = sstr(p.image_path);
         c->image_dev = p.image_dev;
         c->image_ino = p.image_ino;
         c->command_line = sstr(p.command_line);
