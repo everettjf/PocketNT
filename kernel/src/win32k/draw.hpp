@@ -74,20 +74,21 @@ inline i32 pixel_x(const Dc& d, i32 x) { return d.mirrored() ? d.axis() - 1 - x 
 // A closed polygon, or n of them, with so many points each; and an ellipse or rounded rectangle as one.
 Rects polygon_rects(const std::vector<Point>& v);
 Rects polygon_rects(const Point* p, const u32* counts, u32 n, bool winding);
-std::vector<Point> ellipse_points(const Rect& r, i32 round_w, i32 round_h);
+Rects round_rects(const Rect& r, i32 round_w, i32 round_h);  // a rectangle with corners that are as of an ellipse of that size
 
 // Between the pixels, whose centres are at whole numbers.
 struct Spot { double x, y; };
+inline Spot operator+(Spot a, Spot b) { return {a.x + b.x, a.y + b.y}; }
+inline Spot operator-(Spot a, Spot b) { return {a.x - b.x, a.y - b.y}; }
 struct Figure {
     std::vector<Spot> v;
     bool closed = false;
 };
-// A piece of an ellipse as straight lines, with angles against the clock.
-std::vector<Spot> arc(Spot c, double rx, double ry, double from, double sweep);
-// The pixels inside of figures, which end where they began; `down` is from where between two lines of pixels one is taken.
-Rects polygon_rects(const std::vector<Figure>& f, bool winding, i32 from_y, i32 to_y, double down);
+// The pixels inside of figures, which end where they began.
+Rects polygon_rects(const std::vector<Figure>& f, bool winding, i32 from_y = INT32_MIN, i32 to_y = INT32_MAX);
 Rects figure_rects(Dc& d, const std::vector<Figure>& f, bool winding);  // where the DC may draw
 void stroke(Dc& d, const std::vector<Figure>& f);                       // with the DC's pen
+void fill_and_stroke(Dc& d, const std::vector<Figure>& f, bool winding, bool lines);  // with its brush, and with the pen if `lines`
 
 // Paths (path.cpp). A shape of the program's goes into the open one; or what goes on from the current position, which is x, y then.
 bool in_path(const Dc& d);
@@ -97,6 +98,7 @@ std::vector<Dc::Path::At> path_arc(Spot c, double rx, double ry, double from, do
 // Text that begins at `pen` on the line `base`, both from `o` on and turned by `m`.
 void path_text(Dc& d, FontInstance& f, Spot o, const float m[4], i32 pen, i32 base, i32 width, bool opaque, const char16_t* s, u32 n, const i32* dx,
                const i32* dy, bool glyphs);
+std::vector<Spot> as_lines(const std::vector<Dc::Path::At>& v);  // one figure
 std::vector<Figure> widened(const std::vector<Figure>& figures, double h, u32 style, double miter);
 std::string native_outline(const Contours& contours, bool bezier);  // as GetGlyphOutline gives it
 void select_clip(Dc& d, const Rects& r, u32 mode);  // RGN_*

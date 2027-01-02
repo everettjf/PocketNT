@@ -144,12 +144,12 @@ NTSYS(NtGdiCreateRectRgn) {
 
 NTSYS(NtGdiCreateRoundRectRgn) {
     Rect r{i32(c.arg32(0)), i32(c.arg32(1)), i32(c.arg32(2)), i32(c.arg32(3))};
-    return new_region(polygon_rects(ellipse_points(r, i32(c.arg32(4)), i32(c.arg32(5)))));
+    return new_region(round_rects(r, i32(c.arg32(4)), i32(c.arg32(5))));
 }
 
 NTSYS(NtGdiCreateEllipticRgn) {
     Rect r{i32(c.arg32(0)), i32(c.arg32(1)), i32(c.arg32(2)), i32(c.arg32(3))};
-    return new_region(polygon_rects(ellipse_points(r, r.width(), r.height())));
+    return new_region(round_rects(r, r.width(), r.height()));
 }
 
 // NtGdiExtCreateRegion(XFORM*, size, RGNDATA*)

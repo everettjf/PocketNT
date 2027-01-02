@@ -279,6 +279,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `regiondc` | A device context for a region draws within it, whatever the program selects as its clip region later |
 | `shapes` | Arcs, pies, chords and `FloodFill`: inside, outside, in both directions, with a wide pen and with none, clipped and from the right |
 | `paths` | What is drawn between `BeginPath` and `EndPath`: its points, filled, with the pen, as a region and as the clip; letters, curves as lines, `PolyDraw` |
+| `rounds` | Ellipses, rounded rectangles and round regions, with pens of all widths, inside the frame, mixed (`SetROP2`) and from the right, as the pictures that Windows 11 draws |
 | `childregion` | A child window with a region shows only within it, what is behind it shows beyond, and programs are told of the region |
 | `sixteen` | Text on a texture of 16 bits through the DC that Direct3D makes of its memory; statistics of frames |
 | `sameserial` | The volume's number is the same whether a file is asked for it by its name or by a handle |
