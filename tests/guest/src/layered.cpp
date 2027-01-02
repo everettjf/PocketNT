@@ -61,6 +61,13 @@ int main() {
     printf("moved: %d\n", UpdateLayeredWindow(w, nullptr, &at, nullptr, nullptr, nullptr, 0, nullptr, 0));
     see("moved", 250, 50);
 
+    // All of the picture is another one, but only the right half is said to be: the left one stays.
+    for (int i = 0; i < 100 * 100; ++i) bits[i] = 0xFF00FF00;
+    RECT part{50, 0, 100, 100};
+    UPDATELAYEREDWINDOWINFO info{sizeof info, nullptr, nullptr, &size, dc, &from, 0, &f, ULW_ALPHA, &part};
+    printf("a part: %d\n", UpdateLayeredWindowIndirect(w, &info));
+    see("with that part", 250, 50);
+
     SetWindowLongW(w, GWL_EXSTYLE, GetWindowLongW(w, GWL_EXSTYLE) & ~WS_EX_LAYERED);
     SetWindowLongW(w, GWL_EXSTYLE, GetWindowLongW(w, GWL_EXSTYLE) | WS_EX_LAYERED);
     SetLayeredWindowAttributes(w, 0, 255, LWA_ALPHA);

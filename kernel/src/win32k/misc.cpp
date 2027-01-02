@@ -725,7 +725,8 @@ NTSYS(NtUserUpdateLayeredWindow) {
         const Rect part = on_surface(*src, Rect{fx, fy, fx + cx, fy + cy});
         const i32 sx = part.left, sy = part.top;
         Bitmap& from = *src->surface;
-        const Rect to = intersect(Rect{0, 0, std::min(cx, w->surf_w), std::min(cy, w->surf_h)}, Rect{-sx, -sy, from.width - sx, from.height - sy});
+        Rect to = intersect(Rect{0, 0, std::min(cx, w->surf_w), std::min(cy, w->surf_h)}, Rect{-sx, -sy, from.width - sx, from.height - sy});
+        if (c.arg(9)) to = intersect(to, *gp<Rect>(c.arg(9)));  // the rest stays as it was
         for (i32 j = to.top; j < to.bottom; ++j)
             std::memmove(w->surf + size_t(j) * w->surf_w + to.left, from.row(sy + j) + sx + to.left, size_t(to.width()) * 4);
     }
