@@ -342,12 +342,38 @@ static int dump_of_child(const char* ready) {
     return 0;
 }
 
+// What an x64 program starts: a program with two views has the one for x64. One for ARM64 alone keeps its code for itself: no thread of it
+// begins with x64 code, and where the first one goes on is not changed. Overlays of games try both (#1758).
+static void others() {
+    static const char *const kNames[] = {"System32\\cmd.exe", "System32\\WindowsPowerShell\\v1.0\\powershell.exe", "explorer.exe"};
+    for (const char *name : kNames) {
+        char line[MAX_PATH];
+        GetWindowsDirectoryA(line, MAX_PATH);
+        strcat(line, "\\"), strcat(line, name);
+        STARTUPINFOA si{sizeof si};
+        PROCESS_INFORMATION pi{};
+        if (!CreateProcessA(0, line, 0, 0, FALSE, CREATE_SUSPENDED, 0, 0, &si, &pi)) continue;
+        struct { USHORT machine, reserved; ULONG attributes; } info{};
+        GetProcessInformation(pi.hProcess, PROCESS_INFORMATION_CLASS(9), &info, sizeof info);  // ProcessMachineTypeInfo
+        CONTEXT c{};
+        c.ContextFlags = CONTEXT_FULL;
+        const BOOL got = GetThreadContext(pi.hThread, &c);
+        const BOOL set = SetThreadContext(pi.hThread, &c);
+        const DWORD why = set ? 0 : GetLastError();
+        void *at = VirtualAllocEx(pi.hProcess, 0, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        HANDLE t = CreateRemoteThread(pi.hProcess, 0, 0, LPTHREAD_START_ROUTINE(at), 0, CREATE_SUSPENDED, 0);
+        printf("%s: %x, context %d, set %d (%lu), thread %d\n", name, info.machine, got, set, why, t != 0);
+        TerminateProcess(pi.hProcess, 0);
+    }
+}
+
 int main(int count, char **argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     int id[4];
     __cpuid(id, 1);
     USHORT machine = 1, native = 1;
     IsWow64Process2(GetCurrentProcess(), &machine, &native);
+    if (count == 2 && !strcmp(argv[1], "others")) return others(), 0;
     if (count >= 2 && !strcmp(argv[1], "dump")) return native == IMAGE_FILE_MACHINE_ARM64 ? dump_of_child(count == 3 ? argv[2] : nullptr) : 0;
     printf("sse4.2 %d, process %x on %x, %s\n", id[2] >> 20 & 1, machine, native, getenv("PROCESSOR_ARCHITECTURE"));
     if (count > 1) return 5;
