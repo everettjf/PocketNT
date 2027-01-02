@@ -22,15 +22,23 @@ struct Frame {
     svector<u8> mask;    // 1: transparent (or, without a colour bitmap, the XOR half in bit 1)
 };
 
+struct AniStep {
+    u32 frame_idx = 0;
+    u32 jiffies = 3;  // 1 jiffy = 1/60 s
+};
+
 struct CurIcon {
     u64 h = 0, obj = 0;
     u32 pid = 0;
     sstring module;  // upper case
     u32 res_id = 0;
     sstring res_name;
-    bool icon = false, shared = false;
+    bool icon = false, shared = false, acon = false;
     i32 hot_x = 0, hot_y = 0;
     Frame frame;
+    svector<u64> frame_handles;  // child frame HCURSORs when acon == true
+    svector<AniStep> steps;
+    u32 total_jiffies = 0;
 };
 
 struct Cursors {
@@ -53,6 +61,57 @@ CurIcon* new_curicon(u32 tid, bool icon) {
     ci.icon = icon;
     ci.pid = tid ? current_pid() : 0;
     return &ci;
+}
+
+void free_owned_frames(CurIcon& ci) {
+    if (ci.frame_handles.empty()) {
+        ci.steps.clear();
+        ci.total_jiffies = 0;
+        ci.acon = false;
+        return;
+    }
+    std::vector<u64> kids(ci.frame_handles.begin(), ci.frame_handles.end());
+    ci.frame_handles.clear();
+    ci.steps.clear();
+    ci.total_jiffies = 0;
+    ci.acon = false;
+    auto& all = cursors().all;
+    for (u64 kh : kids) {
+        if (kh == ci.h) continue;
+        auto it = all.find(kh & 0xFFFFFFFF);
+        if (it != all.end() && !it->second.shared) {
+            handle_free(it->second.h);
+            heap_free(it->second.obj);
+            all.erase(it);
+        }
+    }
+}
+
+CurIcon* resolve_step(CurIcon* ci, u32 step, u32* out_jiffies = nullptr, u32* out_steps = nullptr) {
+    if (!ci) return nullptr;
+    if (!ci->acon || ci->steps.empty() || ci->frame_handles.empty()) {
+        if (out_jiffies) *out_jiffies = 0;
+        if (out_steps) *out_steps = 1;
+        return ci;
+    }
+    const u32 n = static_cast<u32>(ci->steps.size());
+    const AniStep& st = ci->steps[step % n];
+    if (out_jiffies) *out_jiffies = st.jiffies ? st.jiffies : 3;
+    if (out_steps) *out_steps = n;
+    const u32 fidx = st.frame_idx % static_cast<u32>(ci->frame_handles.size());
+    CurIcon* child = find(ci->frame_handles[fidx]);
+    return child ? child : ci;
+}
+
+u32 active_ani_step(const CurIcon* ci) {
+    if (!ci || !ci->acon || ci->steps.empty() || ci->total_jiffies == 0) return 0;
+    const u64 jif = (now_ms() * 60ull / 1000ull) % ci->total_jiffies;
+    u64 acc = 0;
+    for (u32 i = 0; i < ci->steps.size(); ++i) {
+        acc += ci->steps[i].jiffies ? ci->steps[i].jiffies : 1;
+        if (jif < acc) return i;
+    }
+    return 0;
 }
 
 // A UNICODE_STRING that may hold an integer resource id in its Buffer.
@@ -103,14 +162,16 @@ void take_bitmaps(Frame& f, u64 hmask, u64 hcolor) {
 
 void cursors_gone(u32 pid) {
     auto& all = cursors().all;
-    for (auto it = all.begin(); it != all.end();) {
-        if (it->second.pid == pid) {
-            handle_free(it->second.h);
-            heap_free(it->second.obj);
-            it = all.erase(it);
-        } else {
-            ++it;
-        }
+    std::vector<u64> dying;
+    for (auto& [h, ci] : all)
+        if (ci.pid == pid) dying.push_back(h);
+    for (u64 h : dying) {
+        auto it = all.find(h);
+        if (it == all.end()) continue;
+        free_owned_frames(it->second);
+        handle_free(it->second.h);
+        heap_free(it->second.obj);
+        all.erase(it);
     }
 }
 
@@ -156,6 +217,107 @@ const char16_t* pointer_file(u32 id) {
     return nullptr;
 }
 
+struct DecodedCur {
+    i32 hot_x = 0, hot_y = 0;
+    i32 cx = 0, cy = 0;
+    bool has_alpha = false, has_color = false;
+    std::vector<u32> color;
+    std::vector<u8> mask;
+};
+
+template <typename T>
+T rd_le(const u8* b, size_t len, size_t off) {
+    T v{};
+    if (off + sizeof(T) <= len) std::memcpy(&v, b + off, sizeof(T));
+    return v;
+}
+
+bool decode_cur_bytes(const u8* data, size_t len, u32 size, DecodedCur& out) {
+    if (!data || len < 22) return false;
+    const u16 type = rd_le<u16>(data, len, 2);
+    const u16 count = rd_le<u16>(data, len, 4);
+    if (rd_le<u16>(data, len, 0) != 0 || (type != 1 && type != 2) || !count || count > 128) return false;
+    if (6 + size_t(count) * 16 > len) return false;
+
+    size_t best = 0;
+    u32 off_by = ~0u;
+    for (u16 i = 0; i < count; ++i) {
+        const size_t e = 6 + size_t(i) * 16;
+        const size_t bitmap = rd_le<u32>(data, len, e + 12);
+        const u32 bytes = rd_le<u32>(data, len, e + 8);
+        if (bytes < 40 || bitmap + bytes > len) continue;
+        const u32 w = data[e] ? data[e] : 256, off = w > size ? w - size : size - w;
+        const u16 bpp = rd_le<u16>(data, len, bitmap + 14);
+        // A BITMAPINFOHEADER: with 32/24/8/4 bits, or 1 bit as the text pointer has it
+        if (rd_le<u32>(data, len, bitmap) == 40 && (bpp == 32 || bpp == 24 || bpp == 8 || bpp == 4 || bpp == 1) && off < off_by)
+            off_by = off, best = e;
+    }
+    if (!best) return false;
+
+    const size_t bitmap = rd_le<u32>(data, len, best + 12);
+    const u32 bytes = rd_le<u32>(data, len, best + 8);
+    const u32 w = rd_le<u32>(data, len, bitmap + 4), h = rd_le<u32>(data, len, bitmap + 8) / 2;
+    const u16 bpp = rd_le<u16>(data, len, bitmap + 14);
+    const u32 comp = rd_le<u32>(data, len, bitmap + 16);
+    const u32 clr_used = rd_le<u32>(data, len, bitmap + 32);
+    if (!w || !h || w > 256 || h > 256) return false;
+    if (comp != 0 && !(comp == 3 && bpp == 32)) return false;
+
+    const u32 pal_cnt = (bpp <= 8) ? (clr_used ? std::min<u32>(clr_used, 256) : (1u << bpp)) : (comp == 3 ? 3u : 0u);
+    const size_t pal_off = bitmap + 40;
+    const size_t xor_off = pal_off + size_t(pal_cnt) * 4;
+    const size_t xor_stride = ((size_t(w) * bpp + 31) / 32) * 4;
+    const size_t and_off = xor_off + xor_stride * h;
+    const size_t and_stride = ((size_t(w) + 31) / 32) * 4;
+    if (xor_off + xor_stride * h > bitmap + bytes) return false;
+    const bool have_and = and_off + and_stride * h <= bitmap + bytes;
+
+    out = DecodedCur{};
+    out.cx = i32(w), out.cy = i32(h);
+    out.hot_x = type == 2 ? std::clamp<i32>(i32(rd_le<u16>(data, len, best + 4)), 0, i32(w) - 1) : i32(w) / 2;
+    out.hot_y = type == 2 ? std::clamp<i32>(i32(rd_le<u16>(data, len, best + 6)), 0, i32(h) - 1) : i32(h) / 2;
+    out.has_color = bpp > 1;
+    out.color.assign(size_t(w) * h, 0);
+    out.mask.assign(size_t(w) * h, 0);
+    for (u32 y = 0; y < h; ++y) {
+        const size_t src_y = size_t(h - 1 - y);
+        const u8* xr = data + xor_off + src_y * xor_stride;
+        const u8* ar = have_and ? (data + and_off + src_y * and_stride) : nullptr;
+        for (u32 x = 0; x < w; ++x) {
+            const size_t idx = size_t(y) * w + x;
+            u8 m = (ar && ((ar[x >> 3] >> (7 - (x & 7))) & 1)) ? 1 : 0;
+            if (bpp == 32) {
+                u32 px = 0;
+                std::memcpy(&px, xr + size_t(x) * 4, 4);
+                out.color[idx] = px;
+                if (px >> 24) out.has_alpha = true;
+            } else if (bpp == 24) {
+                out.color[idx] = u32(xr[x * 3]) | (u32(xr[x * 3 + 1]) << 8) | (u32(xr[x * 3 + 2]) << 16);
+            } else if (bpp == 8) {
+                const u32 pi = xr[x];
+                out.color[idx] = pi < pal_cnt ? (rd_le<u32>(data, len, pal_off + pi * 4) & 0xFFFFFF) : 0;
+            } else if (bpp == 4) {
+                const u32 pi = (x & 1) ? (xr[x >> 1] & 0xF) : (xr[x >> 1] >> 4);
+                out.color[idx] = pi < pal_cnt ? (rd_le<u32>(data, len, pal_off + pi * 4) & 0xFFFFFF) : 0;
+            } else if (bpp == 1) {
+                if ((xr[x >> 3] >> (7 - (x & 7))) & 1) m |= 2;
+            }
+            out.mask[idx] = m;
+        }
+    }
+    if (out.has_alpha)
+        for (size_t i = 0; i < out.color.size(); ++i) out.mask[i] = out.color[i] >> 24 ? 0 : 1;
+    return true;
+}
+
+void assign_decoded(CurIcon& ci, const DecodedCur& dc) {
+    ci.hot_x = dc.hot_x, ci.hot_y = dc.hot_y;
+    ci.frame.cx = dc.cx, ci.frame.cy = dc.cy;
+    ci.frame.has_color = dc.has_color, ci.frame.has_alpha = dc.has_alpha;
+    ci.frame.color.assign(dc.color.begin(), dc.color.end());
+    ci.frame.mask.assign(dc.mask.begin(), dc.mask.end());
+}
+
 // Gives one of Windows' own its picture, when somebody wants to have it.
 void bring_picture(CurIcon& ci) {
     Frame& f = ci.frame;
@@ -166,54 +328,77 @@ void bring_picture(CurIcon& ci) {
     if (!nt_success(resolve_nt_path(std::u16string(u"\\??\\C:\\Windows\\Cursors\\") + name, rp)) || !rp.exists) return;
     std::ifstream in(rp.host, std::ios::binary);
     const std::vector<u8> all{std::istreambuf_iterator<char>(in), {}};
-    size_t base = 0;
-    // An animation is a RIFF file, and has such files one after the other: the first is taken.
-    if (all.size() > 12 && !std::memcmp(all.data(), "RIFF", 4)) {
-        static constexpr char kIcon[] = {'i', 'c', 'o', 'n'};
-        const auto at = std::search(all.begin() + 12, all.end(), kIcon, kIcon + 4);
-        if (all.end() - at < 8) return;
-        base = size_t(at - all.begin()) + 8;
-    }
-    auto get16 = [&](size_t at) { return at + 2 <= all.size() ? u32(all[at] | all[at + 1] << 8) : 0; };
-    auto get32 = [&](size_t at) { return get16(at) | get16(at + 2) << 16; };
-    // {0, 2, count} and for each {width, height, colours, 0, hot spot x, y, size, offset}; a width of 0 is 256
-    if (get16(base + 2) != 2) return;
-    size_t best = 0;
-    u32 off_by = ~0u;
-    for (u32 i = 0; i < get16(base + 4); ++i) {
-        const size_t e = base + 6 + i * 16;
-        if (e + 16 > all.size()) return;
-        const size_t bitmap = base + get32(e + 12);
-        const u32 w = all[e] ? all[e] : 256, off = w > size ? w - size : size - w;
-        // A BITMAPINFOHEADER: with 32 bits, or with one as the text pointer has it
-        if (get32(bitmap) == 40 && (get16(bitmap + 14) == 32 || get16(bitmap + 14) == 1) && off < off_by) off_by = off, best = e;
-    }
-    if (!best) return;
-    const size_t bitmap = base + get32(best + 12);
-    const u32 w = get32(bitmap + 4), h = get32(bitmap + 8) / 2;  // with the mask below it
-    const bool colour = get16(bitmap + 14) == 32;
-    const size_t line = (w + 31) / 32 * 4, bits = bitmap + 48;  // of one with a bit for each pixel: behind its two colours
-    if (!w || !h || w > 256 || h > 256 || (colour ? bitmap + 40 + size_t(w) * h * 4 : bits + line * h * 2) > all.size()) return;
-    ci.hot_x = i32(get16(best + 4)), ci.hot_y = i32(get16(best + 6));
-    f.cx = i32(w), f.cy = i32(h);
-    f.has_color = f.has_alpha = colour;
-    f.color.assign(size_t(w) * h, 0);
-    f.mask.assign(size_t(w) * h, 0);
-    if (!colour) {
-        auto bit = [&](size_t at, u32 x) { return all[at + x / 8] >> (7 - x % 8) & 1; };
-        for (u32 y = 0; y < h; ++y)
-            for (u32 x = 0; x < w; ++x) f.mask[size_t(h - 1 - y) * w + x] = u8(bit(bits + line * (h + y), x) | bit(bits + line * y, x) << 1);
+    if (all.size() >= 12 && !std::memcmp(all.data(), "RIFF", 4) && !std::memcmp(all.data() + 8, "ACON", 4)) {
+        u32 default_rate = 3;
+        std::vector<u32> rates, seq;
+        std::vector<DecodedCur> frames;
+        size_t pos = 12;
+        while (pos + 8 <= all.size()) {
+            const u8* id = all.data() + pos;
+            const u32 csz = rd_le<u32>(all.data(), all.size(), pos + 4);
+            pos += 8;
+            if (pos + csz > all.size()) break;
+            if (!std::memcmp(id, "anih", 4) && csz >= 36) {
+                if (u32 dr = rd_le<u32>(all.data(), all.size(), pos + 28); dr > 0 && dr < 3600) default_rate = dr;
+            } else if (!std::memcmp(id, "rate", 4)) {
+                const u32 cnt = std::min<u32>(csz / 4, 256);
+                rates.resize(cnt);
+                for (u32 i = 0; i < cnt; ++i) rates[i] = std::max<u32>(1, rd_le<u32>(all.data(), all.size(), pos + i * 4));
+            } else if (!std::memcmp(id, "seq ", 4)) {
+                const u32 cnt = std::min<u32>(csz / 4, 256);
+                seq.resize(cnt);
+                for (u32 i = 0; i < cnt; ++i) seq[i] = rd_le<u32>(all.data(), all.size(), pos + i * 4);
+            } else if (!std::memcmp(id, "LIST", 4) && csz >= 4 && !std::memcmp(all.data() + pos, "fram", 4)) {
+                size_t sp = pos + 4, end = pos + csz;
+                while (sp + 8 <= end && frames.size() < 256) {
+                    const u8* sid = all.data() + sp;
+                    const u32 ssz = rd_le<u32>(all.data(), all.size(), sp + 4);
+                    sp += 8;
+                    if (sp + ssz > end) break;
+                    if (!std::memcmp(sid, "icon", 4)) {
+                        DecodedCur dc;
+                        if (decode_cur_bytes(all.data() + sp, ssz, size, dc)) frames.push_back(std::move(dc));
+                    }
+                    sp += (ssz + 1) & ~size_t(1);
+                }
+            }
+            pos += (csz + 1) & ~size_t(1);
+        }
+        if (frames.empty()) return;
+        free_owned_frames(ci);
+        ci.acon = true;
+        assign_decoded(ci, frames[0]);
+        for (const DecodedCur& dc : frames) {
+            CurIcon* child = new_curicon(0, false);
+            if (!child) break;
+            child->shared = false;
+            assign_decoded(*child, dc);
+            ci.frame_handles.push_back(child->h);
+        }
+        if (ci.frame_handles.empty()) {
+            ci.acon = false;
+            return;
+        }
+        const u32 nsteps = seq.empty() ? u32(ci.frame_handles.size()) : u32(seq.size());
+        ci.total_jiffies = 0;
+        for (u32 i = 0; i < nsteps; ++i) {
+            const u32 fi = seq.empty() ? i : (seq[i] % u32(ci.frame_handles.size()));
+            const u32 jf = i < rates.size() ? rates[i] : default_rate;
+            ci.steps.push_back({fi, jf});
+            ci.total_jiffies += jf;
+        }
         return;
     }
-    for (u32 y = 0; y < h; ++y) std::memcpy(&f.color[size_t(h - 1 - y) * w], all.data() + bitmap + 40 + size_t(y) * w * 4, w * 4);
-    for (size_t i = 0; i < f.color.size(); ++i) f.mask[i] = f.color[i] >> 24 ? 0 : 1;
+    DecodedCur dc;
+    if (decode_cur_bytes(all.data(), all.size(), size, dc)) assign_decoded(ci, dc);
 }
 }  // namespace
 
 bool pointer_shape_of(u64 h, PointerShape& p) {
-    CurIcon* ci = h ? find(h) : nullptr;
-    if (!ci) return false;
-    bring_picture(*ci);
+    CurIcon* root = h ? find(h) : nullptr;
+    if (!root) return false;
+    bring_picture(*root);
+    CurIcon* ci = resolve_step(root, active_ani_step(root));
     const Frame& f = ci->frame;
     if (!f.cx || !f.cy) return false;
     const u32 w = u32(f.cx), rows = u32(f.cy);
@@ -242,8 +427,28 @@ u32 pointer_shape() {
     return cursor_shape(in.cursor);
 }
 
-bool pointer_picture(PointerPicture& out) {
+u64 pointer_picture_key() {
+    CurIcon* root = find(input_state().cursor);
+    if (!root) return 0;
+    const u32 step = active_ani_step(root);
+    const CurIcon* ci = resolve_step(root, step);
+    if (!ci || ci->frame.color.empty() || ci->frame.cx > 256 || ci->frame.cy > 256) return 0;
+    return (root->h << 16) | (step & 0xFFFFu);
+}
+
+u32 pointer_anim_ms() {
+    if (pointer_shape() != 1) return 0;
     const CurIcon* ci = find(input_state().cursor);
+    if (!ci || !ci->acon || ci->steps.size() <= 1 || ci->total_jiffies == 0) return 0;
+    const u32 step = active_ani_step(ci);
+    const u32 jf = ci->steps[step].jiffies ? ci->steps[step].jiffies : 3;
+    return std::clamp<u32>(jf * 1000u / 60u, 16u, 250u);
+}
+
+bool pointer_picture(PointerPicture& out) {
+    CurIcon* root = find(input_state().cursor);
+    if (!root) return false;
+    const CurIcon* ci = resolve_step(root, active_ani_step(root));
     if (!ci || ci->frame.color.empty() || ci->frame.cx > 256 || ci->frame.cy > 256) return false;
     const Frame& f = ci->frame;
     out.w = f.cx, out.h = f.cy;
@@ -269,7 +474,9 @@ bool pointer_held() {
 }
 
 i32 icon_pixels(u64 h, std::vector<u32>& out) {
-    CurIcon* ci = find(h);
+    CurIcon* root = find(h);
+    if (root) bring_picture(*root);
+    CurIcon* ci = resolve_step(root, 0);
     if (!ci || ci->frame.color.empty() || ci->frame.cx != ci->frame.cy || ci->frame.cx > 256) return 0;
     const Frame& f = ci->frame;
     out.assign(f.color.begin(), f.color.end());
@@ -278,9 +485,10 @@ i32 icon_pixels(u64 h, std::vector<u32>& out) {
     return f.cx;
 }
 
-bool draw_icon(Dc& d, u64 h, i32 x, i32 y, i32 cx, i32 cy, u32 flags, bool flip) {
-    CurIcon* ci = find(h);
-    if (ci) bring_picture(*ci);
+static bool draw_icon_step(Dc& d, u64 h, i32 x, i32 y, i32 cx, i32 cy, u32 step, u32 flags, bool flip) {
+    CurIcon* root = find(h);
+    if (root) bring_picture(*root);
+    CurIcon* ci = resolve_step(root, step);
     if (!ci || ci->frame.color.empty() || !d.surface) return false;
     const Frame& f = ci->frame;
     if (!cx) cx = f.cx;
@@ -337,6 +545,10 @@ bool draw_icon(Dc& d, u64 h, i32 x, i32 y, i32 cx, i32 cy, u32 flags, bool flip)
     }
     touched(d, done);
     return true;
+}
+
+bool draw_icon(Dc& d, u64 h, i32 x, i32 y, i32 cx, i32 cy, u32 flags, bool flip) {
+    return draw_icon_step(d, h, x, y, cx, cy, 0, flags, flip);
 }
 
 // NtUserFindExistingCursorIcon(UNICODE_STRING* module, UNICODE_STRING* resource,
@@ -412,15 +624,50 @@ static u64 set_icon_data(Call& c) {
         }
         logf("[win32k] cursor data:%s", s.c_str());
     }
-    // CURSORDATA {lpName, lpModName, u16 rt, .., u32 flags@0x18, i16 hot x, y@0x1c, hbmMask@0x20,
-    // hbmColor@0x28, hbmAlpha@0x30, ...}
+    // Windows 10/11 64-bit CURSORDATA layout:
+    // +0x10 u16 rt (1=RT_CURSOR, 3=RT_ICON)
+    // +0x18 u32 flags (0x08=CURSORF_ACON, 0x40=CURSORF_ACONFRAME, 0x80=CURSORF_LRSHARED)
+    // +0x1c i16 hot_x, +0x1e i16 hot_y, +0x20 hbmMask, +0x28 hbmColor, +0x30 hbmAlpha
+    // When CURSORF_ACON (0x08): +0x60 u32 cpcur, +0x64 u32 cicur, +0x68 u64 aspcur (HCURSOR[]),
+    // +0x70 u64 aicur (offset from aspcur when < 0x100000), +0x78 u64 ajifRate (offset from aspcur when < 0x100000).
     u32 flags = *gp<u32>(p + 0x18);
-    ci->shared = (flags & 0x80 /*CURSORF_LRSHARED*/) || (flags & 0x8);
+    const bool is_acon = (flags & 0x0008) != 0;
+    ci->shared = (flags & 0x80 /*CURSORF_LRSHARED*/) != 0;
     // What it is, whatever was said as the object was made: a class's small icon, which user32 copies from the large one.
     if (const u16 rt = *gp<u16>(p + 0x10); rt == 1 /*RT_CURSOR*/ || rt == 3 /*RT_ICON*/) ci->icon = rt == 3;
+    if (ci->shared && !ci->res_id && ci->res_name.empty()) ci->shared = false;
+    if (is_acon) {
+        free_owned_frames(*ci);
+        const u32 cpcur = std::min<u32>(*gp<u32>(p + 0x60), 256);
+        const u32 cicur = std::min<u32>(*gp<u32>(p + 0x64), 512);
+        const u64 aspcur = *gp<u64>(p + 0x68);
+        const u64 aicur_raw = *gp<u64>(p + 0x70);
+        const u64 ajif_raw = *gp<u64>(p + 0x78);
+        if (cpcur > 0 && aspcur) {
+            const u64* handles = gp<u64>(aspcur);
+            for (u32 i = 0; i < cpcur; ++i) ci->frame_handles.push_back(handles[i] & 0xFFFFFFFF);
+            const u32* seq = aicur_raw ? gp<u32>(aicur_raw < 0x100000 ? aspcur + aicur_raw : aicur_raw) : nullptr;
+            const u32* rates = ajif_raw ? gp<u32>(ajif_raw < 0x100000 ? aspcur + ajif_raw : ajif_raw) : nullptr;
+            const u32 nsteps = cicur ? cicur : cpcur;
+            ci->total_jiffies = 0;
+            for (u32 i = 0; i < nsteps; ++i) {
+                const u32 fi = seq ? (seq[i] % cpcur) : (i % cpcur);
+                const u32 jf = (rates && rates[i] > 0) ? rates[i] : 3;
+                ci->steps.push_back({fi, jf});
+                ci->total_jiffies += jf;
+            }
+            ci->acon = true;
+            if (CurIcon* f0 = find(ci->frame_handles[0])) {
+                ci->hot_x = f0->hot_x;
+                ci->hot_y = f0->hot_y;
+                ci->frame = f0->frame;
+            }
+        }
+        return 1;
+    }
+    free_owned_frames(*ci);
     ci->hot_x = *gp<i16>(p + 0x1c);
     ci->hot_y = *gp<i16>(p + 0x1e);
-    if (ci->shared && !ci->res_id && ci->res_name.empty()) ci->shared = false;
     take_bitmaps(ci->frame, *gp<u64>(p + 0x20), *gp<u64>(p + 0x28));
     // They are the icon's from now on, user32 does not delete them.
     for (u64 at : {0x20, 0x28, 0x30})
@@ -435,6 +682,7 @@ NTSYS(NtUserSetCursorContents) {
     CurIcon* ci = find(c.arg(0));
     u64 p = c.arg(1);
     if (!ci || !p) return 0;
+    free_owned_frames(*ci);
     ci->icon = *gp<u32>(p) != 0;
     ci->hot_x = *gp<i32>(p + 4);
     ci->hot_y = *gp<i32>(p + 8);
@@ -450,7 +698,8 @@ NTSYS(NtUserGetIconInfo) {
         return 0;
     }
     bring_picture(*ci);
-    const Frame& f = ci->frame;
+    CurIcon* src = resolve_step(ci, 0);
+    const Frame& f = src->frame;
     if (u64 p = c.arg(1)) {
         auto mask = std::make_shared<Bitmap>();
         i32 cx = f.cx ? f.cx : 32, cy = f.cy ? f.cy : 32;
@@ -466,8 +715,8 @@ NTSYS(NtUserGetIconInfo) {
             if (!color) mask->pixels[i + f.mask.size()] = (f.mask[i] & 2) ? 0xFFFFFF : 0;
         }
         *gp<u32>(p) = ci->icon;
-        *gp<i32>(p + 4) = ci->icon ? cx / 2 : ci->hot_x;
-        *gp<i32>(p + 8) = ci->icon ? cy / 2 : ci->hot_y;
+        *gp<i32>(p + 4) = ci->icon ? cx / 2 : src->hot_x;
+        *gp<i32>(p + 8) = ci->icon ? cy / 2 : src->hot_y;
         *gp<u64>(p + 0x10) = gdi_insert(mask);
         *gp<u64>(p + 0x18) = 0;
         if (color) {
@@ -503,17 +752,30 @@ NTSYS(NtUserGetIconSize) {
     CurIcon* ci = find(c.arg(0));
     if (!ci) return 0;
     bring_picture(*ci);
-    if (c.arg(2)) *gp<i32>(c.arg(2)) = ci->frame.cx ? ci->frame.cx : 32;
-    if (c.arg(3)) *gp<i32>(c.arg(3)) = 2 * (ci->frame.cy ? ci->frame.cy : 32);  // the mask's height: both halves
+    CurIcon* src = resolve_step(ci, c.arg32(1));
+    if (c.arg(2)) *gp<i32>(c.arg(2)) = src->frame.cx ? src->frame.cx : 32;
+    if (c.arg(3)) *gp<i32>(c.arg(3)) = 2 * (src->frame.cy ? src->frame.cy : 32);  // the mask's height: both halves
     return 1;
 }
 
 // NtUserGetCursorFrameInfo(h, step, *rate, *steps) -> h
 NTSYS(NtUserGetCursorFrameInfo) {
-    if (!find(c.arg(0))) return 0;
+    CurIcon* ci = find(c.arg(0));
+    if (!ci) return 0;
+    bring_picture(*ci);
+    const u32 step = c.arg32(1);
+    if (ci->acon && !ci->steps.empty() && !ci->frame_handles.empty()) {
+        const u32 n = static_cast<u32>(ci->steps.size());
+        if (step >= n) return 0;
+        u32 jif = 0, total = 0;
+        CurIcon* fr = resolve_step(ci, step, &jif, &total);
+        if (c.arg(2)) *gp<u32>(c.arg(2)) = jif;
+        if (c.arg(3)) *gp<u32>(c.arg(3)) = total;
+        return fr ? fr->h : ci->h;
+    }
     if (c.arg(2)) *gp<u32>(c.arg(2)) = 0;
     if (c.arg(3)) *gp<u32>(c.arg(3)) = 1;
-    return c.arg(0);
+    return ci->h;
 }
 
 // NtUserDestroyCursor(h, force)
@@ -521,9 +783,12 @@ NTSYS(NtUserDestroyCursor) {
     CurIcon* ci = find(c.arg(0));
     if (!ci) return 0;
     if (ci->shared) return 1;
-    handle_free(ci->h);
-    heap_free(ci->obj);
-    cursors().all.erase(ci->h);
+    const u64 h = ci->h;
+    const u64 obj = ci->obj;
+    free_owned_frames(*ci);
+    handle_free(h);
+    heap_free(obj);
+    cursors().all.erase(h);
     return 1;
 }
 
@@ -546,7 +811,7 @@ NTSYS(NtUserDrawIconEx) {
     }
     const Rect at = on_surface(*d, Rect{x, y, x + cx, y + cy});
     if (c.arg(7)) fill_brush(*d, at, c.arg(7));
-    draw_icon(*d, c.arg(3), at.left, at.top, cx, cy, flags & 3 ? flags & 3 : 3, d->mirrored() && !(flags & 0x10 /*DI_NOMIRROR*/));
+    draw_icon_step(*d, c.arg(3), at.left, at.top, cx, cy, c.arg32(6), flags & 3 ? flags & 3 : 3, d->mirrored() && !(flags & 0x10 /*DI_NOMIRROR*/));
     return 1;
 }
 

@@ -435,6 +435,8 @@ struct PointerPicture {
     std::vector<u32> bgra;
 };
 bool pointer_picture(PointerPicture& out);  // of the pointer as it is now
+u64 pointer_picture_key();                  // non-zero when the current cursor has pixels; changes per .ani step
+u32 pointer_anim_ms();                      // delay until next .ani frame in ms, or 0 when static
 u64 system_cursor(u32 id);      // the handle that LoadCursor gives for an IDC_* number
 i32 icon_pixels(u64 hicon, std::vector<u32>& bgra);  // its width and height, 0 if it has none
 

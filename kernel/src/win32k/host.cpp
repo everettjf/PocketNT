@@ -165,6 +165,7 @@ struct Client {
     i32 touch_x = -1, touch_y = -1;
     u32 touch = 0, shape = 1;
     u64 cursor = 0;       // a program's own, as last looked at
+    u64 cursor_key = 0;   // active cursor handle + animation step
     std::string picture;  // and the line about it
     i32 seen_x = -1, seen_y = -1;  // the pointer, as last told: where it is and which buttons are down
     u32 seen_buttons = ~0u;
@@ -1205,11 +1206,16 @@ void look_at(Client& c, std::vector<std::string>& out) {
         out.push_back(numbers('g', {static_cast<i32>(c.touch), c.touch_x, c.touch_y}));
     }
     const u32 shape = pointer_shape();
-    if (shape == 1 && now.cursor != c.cursor) {
-        c.cursor = now.cursor;
-        // Some load it again each time they set it: the same one is not sent again.
-        if (PointerPicture p; pointer_picture(p))
-            if (std::string line = numbers('r', {p.x, p.y, dp(32), p.w, p.h}) + " " + hex(p.bgra); line != c.picture) out.push_back(c.picture = std::move(line));
+    if (shape == 1) {
+        const u64 key = pointer_picture_key();
+        if (now.cursor != c.cursor || (key && key != c.cursor_key)) {
+            c.cursor = now.cursor;
+            c.cursor_key = key;
+            // Some load it again each time they set it: the same one is not sent again.
+            if (PointerPicture p; pointer_picture(p))
+                if (std::string line = numbers('r', {p.x, p.y, dp(32), p.w, p.h}) + " " + hex(p.bgra); line != c.picture)
+                    out.push_back(c.picture = std::move(line));
+        }
     }
     if (shape != c.shape) {
         c.shape = shape;
@@ -1843,7 +1849,10 @@ bool show_direct(std::vector<std::shared_ptr<Client>>& all, u32& last) {
         // At most about 120 frames a second. What composing took is part of the time, but programs always get a moment to draw.
         if (!dirty.empty()) ::usleep(static_cast<useconds_t>(std::clamp<i64>(8000 - (now_us() - began), 1000, 8000)));
         else if (held) ::usleep(1000);  // not at once again for each thing that a program draws
-        const u64 most = display().theme == 2 || display().services == 2 || logon > 0 || scheduler > 0 || manager > 0 || present > 0 ? 10 : unwritten && path ? 50 : asleep ? 1000 : 250;
+        u64 most = display().theme == 2 || display().services == 2 || logon > 0 || scheduler > 0 || manager > 0 || present > 0 ? 10 : unwritten && path ? 50 : asleep ? 1000 : 250;
+        if (!asleep) {
+            if (const u32 ani = pointer_anim_ms(); ani > 0) most = std::min<u64>(most, ani);
+        }
         if (moving && !dirty.empty()) continue;
         ev->wait(seen, std::exchange(direct_waits, false) ? 4 : blank ? std::min(blank, most) : most);
     }

@@ -12,4 +12,7 @@ pointer 32513: 1, in colour no, square yes, something in it yes, points at a cor
 pointer 32514: 1, in colour yes, square yes, something in it yes, points at a corner no
 pointer 32646: 1, in colour yes, square yes, something in it yes, points at a corner no
 pointer 32649: 1, in colour yes, square yes, something in it yes, points at a corner no
+aero_busy.ani: loaded yes, frames yes, oob null yes
+an animated cursor: done, nothing stays
+synthetic .ani: steps 4, rates 6 12 18 24, seq yes, hot yes, draw RGBG
 [exit 0]
