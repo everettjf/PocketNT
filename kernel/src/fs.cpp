@@ -356,6 +356,10 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
     // Windows' sxs.dll installs assemblies with a service that is not here: who loads it gets ours (driver/sxs), which
     // passes the rest on to it, by the name pntsxs1.dll. So with winmmbase.dll (driver/audio), by the name pntwinmm1.dll.
     const bool system = drive == u'C' && comps.size() == 3 && (ieq(comps[1], u"System32") || ieq(comps[1], u"SysWOW64"));
+    // The inbox DTV-DVD/MPEG decoders stay available through this name while
+    // the module's H.264 MFT is still served by pntvideo.
+    const bool mpeg_alias = system && ieq(comps[2], u"pntmpeg.dll");
+    if (mpeg_alias) comps[2] = u"msmpeg2vdec.dll";
     const bool own_sxs = system && ieq(comps[2], u"pntsxs1.dll"), own_winmm = system && ieq(comps[2], u"pntwinmm1.dll");
     const bool own_mf = system && ieq(comps[2], u"pntmf1.dll"), own_devenum = system && ieq(comps[2], u"pntdevenum1.dll");
     if (own_sxs) comps[2] = u"sxs.dll";
@@ -372,7 +376,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
 
     // Resolve the replacement before the original leaf. The Android decoder
     // does not require the Windows decoder DLL to exist in the system image.
-    if (system && ieq(comps[0], u"Windows") && ieq(comps[2], u"msmpeg2vdec.dll") && video_available()) {
+    if (system && !mpeg_alias && ieq(comps[0], u"Windows") && ieq(comps[2], u"msmpeg2vdec.dll") && video_available()) {
         const bool ec = ieq(comps[1], u"System32") && ec_view();
         const auto name = ec ? u"pntvideo64.dll" : u"pntvideo.dll";
         ResolvedPath replacement;

@@ -102,7 +102,7 @@ NTSTATUS share_open(int fd, u32 access, u32 share);
 void section_open(int fd, bool image);   // fd is a section's own open file
 void section_closed(int fd);
 void release_files();                    // the process ends: before anyone hears of it
-bool file_has_section(int fd);           // a file that has one cannot be deleted
+bool file_has_section(int fd);           // a file that has one can neither be deleted nor cut
 bool file_has_image(int fd);             // one that runs
 bool file_can_be_replaced(const std::string& host_path, bool posix);
 

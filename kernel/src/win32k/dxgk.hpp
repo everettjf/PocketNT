@@ -1,5 +1,6 @@
 #pragma once
 // What the D3DKMT handles of this process name: shared by dxgk.cpp and dxgk_work.cpp.
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -40,6 +41,7 @@ struct Object {
         u32 kind, width, height, depth, format, pitch, size, mips;
     } what = {};
     u64 memory = 0, size = 0;  // of a fence: where its value is
+    std::atomic<u32> coverage_bindings{0};  // live composition surfaces bound to this alpha-only allocation
     bool owned = false;
     bool first = false;        // of an allocation: it came with its resource, as the surface that is shown does
     u64 locked = 0;            // of one: which Lock the last of it was

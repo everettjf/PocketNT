@@ -1377,7 +1377,11 @@ NTSYS(NtGdiDdDDIPresent) {
     // DXGI formats: B8G8R8A8, B8G8R8X8 and R8G8B8A8, each with their sRGB and typeless kin.
     bool bgra = (a.format >= 87 && a.format <= 88) || (a.format >= 90 && a.format <= 93), rgba = a.format >= 27 && a.format <= 29;
     const bool other_bits = a.format == 10 || (a.format >= 23 && a.format <= 24) || a.format == 85 || a.format == 113;
-    if (!bgra && !rgba && !other_bits) {
+    // A8 may be the coverage atlas in a redirected composition update (D3DKMT_PM_REDIRECTED_COMPOSITION).
+    // It is not a display format: never send alpha-only pixels through the color blit/flip path.
+    const bool alpha_atlas = a.format == 65 && src->coverage_bindings && flags == 0x8000 /* RedirectedFlip */ &&
+                            !*gp<u64>(p + 8) && *gp<u32>(p + 0x168) == 7;
+    if (!bgra && !rgba && !other_bits && !alpha_atlas) {
         PN_INFO("[dxgk] a frame of format %u is not supported", a.format);
         return st::NOT_SUPPORTED;
     }
@@ -1397,6 +1401,12 @@ NTSYS(NtGdiDdDDIPresent) {
     const bool gpu = !src->owned;
     const bool has_win = whole || *gp<u64>(p + 8) != 0;
     const u32 serial = gpu_submitted();
+    if (alpha_atlas) {
+        // This token notifies the compositor that drawing has ended. Wait for the backing memory just as
+        // for a color atlas; there is no output buffer to convert or place on the screen here.
+        if (gpu) frames_shown(), gpu_wait(serial);
+        return present_composed(p, flags, src, false, {});
+    }
     ::gpu::DirectFrame direct{};
     bool was_direct = gpu && gpu_direct_take_frame(src->memory, a.size, a.mips, direct);
     if (gpu) {

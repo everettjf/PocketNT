@@ -1931,7 +1931,7 @@ void take_line(const std::string& line, Client* from = nullptr) {
         if (from->held) display().ev.notify_all();
         return;
     }
-    if (line[0] == 'j') return input_line(line);  // a controller is there before the desktop is
+    if (line[0] == 'j' || line[0] == 'U') return input_line(line);  // a controller is there before the desktop is, and the touch screen
     if (line[0] == 'N') {
         // N <Android's number> [<its IPv4 gateway>]. It waits for a service.
         char* rest = nullptr;
@@ -1998,7 +1998,7 @@ void take_line(const std::string& line, Client* from = nullptr) {
         return;
     }
     // The input goes where the user is.
-    if (from && std::strchr("fkctmwh", line[0])) {
+    if (from && std::strchr("fkctmwhu", line[0])) {
         UserGuard g;
         if (line[0] == 'f') {
             if (Window* w = window(from->view); w && (w->style() & WS_MINIMIZE)) fit_later(w);

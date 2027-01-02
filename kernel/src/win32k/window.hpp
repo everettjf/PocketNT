@@ -90,6 +90,8 @@ struct Window {
     // explicitly registered, a window cannot switch to the opposite policy.
     enum PointerPolicy : u8 { PointerUnset, PointerDisabled, PointerEnabled };
     PointerPolicy pointer_policy = PointerUnset;
+    bool touches = false;      // RegisterTouchWindow: fingers that it does not take as pointers come as WM_TOUCH
+    u32 touch_flags = 0;       // TWF_*
     bool server_proc = false;  // messages are handled by the kernel (menus)
     bool frame_ours = true;    // WM_NCPAINT came to us; otherwise uxtheme draws the frame, but for the scroll bars
     bool nc_active = false;    // the caption shows the window as active
@@ -99,6 +101,7 @@ struct Window {
     bool bar_asked = false;    // it is painting it
     bool dark_bars = false;    // scroll bars, see match_scroll_bars
     u8 pressed = 0;            // the caption button that is held down, as a hit test code
+    u8 hovered = 0;            // the caption button under the pointer, as a hit test code
     // DwmExtendFrameIntoClientArea: how far the frame shows through the client area where the program
     // left it transparent. Negative: everywhere.
     bool glass = false;
@@ -251,7 +254,10 @@ struct Msg {
     i32 x = 0, y = 0;
     bool raw = false;  // a mouse event whose window part (hit test) is still to be asked
     bool still = false;  // not the user has moved the mouse, but the windows under it (look_under_mouse) or a program (mouse_put)
+    u32 frame = 0;     // of a finger: what all fingers did then (touch.cpp)
+    u64 extra = 0;     // GetMessageExtraInfo
     bool pointer_delivery = false;  // genuine queue input translated for the receiver, never a posted message
+    u64 pointer_counter = 0;  // receipt time of the queued mouse frame
 };
 
 struct Timer {
@@ -291,6 +297,7 @@ struct LlMouse {
     i32 to_x = 0, to_y = 0;        // what was said of it, and how far a mouse went
     i32 by[2] = {};
     bool relative = false;
+    u64 pointer_counter = 0;  // keep the original timestamp through a delayed hook
 };
 
 struct Queue {
@@ -566,6 +573,20 @@ void raw_pad_came(int i, bool there);
 void raw_gone(u32 pid);
 // One line of input from outside (host.cpp): see the format there.
 void input_line(const std::string& line);
+// Fingers as touches (touch.cpp). The screen takes them so only where the user said so in the app; otherwise a finger is a mouse, and
+// the app makes clicks and turns of the wheel of it.
+bool touch_screen();
+constexpr u64 kTouchDevice = 0x10049;                  // what programs know it by
+u64 touch_info(Call& c);                               // NtUserGetPointerInfoList for a finger
+void touch_line(const char* line);                     // from the app: which fingers are where
+void touch_screen_line(const char* line);              // 0 or 1
+// A finger's message at place i is the next of the queue. False: it has been dealt with, and the queue has changed.
+bool touch_for_program(Call& c, Queue& q, size_t i);
+void touch_taken(const Msg& m);                        // it goes to the program now
+void touch_left(Call& c, Window* w, u32 msg, u64 wp);  // the program has given it to DefWindowProc
+// What the mouse does for a finger, with the mark by which a program knows such a message.
+void mouse_by_touch(i32 x, i32 y, u32 buttons);
+void wheel_by_touch(i32 delta, bool sideways);
 void check_leave(i32 x, i32 y, Window* now);  // the pointer is on `now`: tells the window it was on, if that asked
 void look_under_mouse();
 
