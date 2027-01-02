@@ -7,3 +7,4 @@ reg query HKLM\SYSTEM\CurrentControlSet\Control /v SvcHostSplitThresholdInKB | f
 net start BrokerInfrastructure 2>&1 | find "successfully"
 rem Office signs in without the account broker, a packaged app that does not run here (kernel/src/registry.cpp).
 reg query HKCU\Software\Microsoft\Office\16.0\Common\ExperimentEcs\Overrides | find "DisableBrokerForOneAuth"
+reg query HKCU\Software\Microsoft\Windows\DWM /v ColorPrevalence | find "REG_DWORD"

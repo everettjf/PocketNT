@@ -54,4 +54,5 @@ ended: c0000001
     SvcHostSplitThresholdInKB    REG_DWORD    0x4000000
 The Background Tasks Infrastructure Service service was started successfully.
     Microsoft.Office.Identity.TestGate.DisableBrokerForOneAuth    REG_SZ    true
+    ColorPrevalence    REG_DWORD    0x0
 [exit 0]
