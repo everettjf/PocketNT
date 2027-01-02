@@ -1172,6 +1172,14 @@ NTSYS(NtTraceControl) {
             if (c.arg(5)) *gp<u32>(c.arg(5)) = out_len;
             return st::SUCCESS;
         }
+        case 0x11: {  // something for all who have registered a provider, such as that it is enabled (3): {what, size, ..}
+            const u64 in = c.arg(1), out = c.arg(3);
+            if (!in || c.arg32(2) < 0x48) return st::INVALID_PARAMETER;
+            if (*gp<u32>(in) != 3) break;
+            if (out && out != in) std::memmove(gp<void>(out), gp<void>(in), std::min(c.arg32(2), c.arg32(4)));
+            if (c.arg(5)) *gp<u32>(c.arg(5)) = std::min(c.arg32(2), c.arg32(4));
+            return st::SUCCESS;  // no events flow, so nobody has to know
+        }
         case 0xC: {  // a new activity id
             if (!c.arg(3) || c.arg32(4) < 16) return st::BUFFER_TOO_SMALL;
             static std::atomic<u32> n{0};

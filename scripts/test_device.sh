@@ -236,6 +236,7 @@ if command -v zig >/dev/null; then
     guest answers -lws2_32 -luser32 -lgdi32 -lpdh -lntdll
     guest servicedeps -ladvapi32 -lntdll
     guest servicelife -ladvapi32 -municode
+    guest triggeredservices -ladvapi32
     guest serviceclamp -ladvapi32
     guest serviceorder -ladvapi32 -municode
     guest clients -lole32 -luser32 -luuid

@@ -198,6 +198,8 @@ number of processes and ending with the job are enforced; memory and time limits
 **Services.** Microsoft's `services.exe`, `lsass.exe` and `svchost.exe` run as they are. The
 kernel starts the service control manager when a program first looks for one of its ports, and
 the programs of `--system` run with the system's token.
+A program may give a service a trigger that starts it. The service manager hands that to the *System Events Broker*, a service that starts then.
+Only the triggers for who looks for an RPC interface start something here (`nt/triggers.cpp`).
 
 **Windows sessions.** System launches and service accounts start in session 0,
 interactive programs in session 1. A child takes its primary token's session.
