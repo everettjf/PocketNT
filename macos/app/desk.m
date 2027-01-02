@@ -37,6 +37,8 @@ static const unsigned char g_keys[128] = {
     bool _winKey;      // the right Command key is down
     NSEvent* _key;     // the one that the input method has now
     bool _taken;       // it has become text, or part of some
+    double _told;      // when Windows was last told the size of the window
+    bool _tells;       // it will be told soon
     NSRect _caret;     // in the pixels of Windows
     NSString* _marked;  // text that is not final yet
     NSTextField* _shown;
@@ -47,7 +49,8 @@ static const unsigned char g_keys[128] = {
     _gpu = MTLCreateSystemDefaultDevice(), _queue = [_gpu newCommandQueue];
     _metal = [CAMetalLayer layer];
     _metal.device = _gpu, _metal.pixelFormat = MTLPixelFormatBGRA8Unorm, _metal.opaque = YES, _metal.framebufferOnly = NO;
-    _metal.contentsGravity = kCAGravityTopLeft, _metal.backgroundColor = NSColor.blackColor.CGColor;
+    // While the window has another size than the picture, the picture fills it. Nothing of the window is black then, and nothing jumps.
+    _metal.contentsGravity = kCAGravityResize, _metal.backgroundColor = NSColor.blackColor.CGColor;
     self.layer = _metal, self.wantsLayer = YES;
     _cursor = NSCursor.arrowCursor, _shape = 32512, _seen = true;
     [self fit];
@@ -71,15 +74,18 @@ static const unsigned char g_keys[128] = {
     return _seen ? [NSString stringWithFormat:@"z %d %d %d", (int)(z.width * _scale), (int)(z.height * _scale), self.dpi] : @"z 0 0";
 }
 - (void)tellSize {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(tellSize) object:nil];
+    _told = NSProcessInfo.processInfo.systemUptime, _tells = false;
     [self fit];
     [_session send:self.hello];
 }
 - (void)setFrameSize:(NSSize)z {
     [super setFrameSize:z];
-    // While the user pulls at the window, Windows follows ten times a second, as each size has programs lay themselves out anew.
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(tellSize) object:nil];
-    if (self.inLiveResize) [self performSelector:@selector(tellSize) withObject:nil afterDelay:0.1 inModes:@[NSRunLoopCommonModes]];
-    else [self tellSize];
+    // While the user pulls at the window, or the Mac makes it larger bit by bit, Windows follows ten times a second, as each size has
+    // programs lay themselves out anew. The last size is always told.
+    const double left = _told + 0.1 - NSProcessInfo.processInfo.systemUptime;
+    if (left <= 0) [self tellSize];
+    else if (!_tells) _tells = true, [self performSelector:@selector(tellSize) withObject:nil afterDelay:left inModes:@[NSRunLoopCommonModes]];
 }
 - (void)viewDidEndLiveResize { [super viewDidEndLiveResize], [self tellSize]; }
 - (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties], [self tellSize]; }
