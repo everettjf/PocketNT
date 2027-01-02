@@ -1,8 +1,11 @@
 // Threads that other threads suspend, look at, redirect and terminate; and a bitmap in a section.
 #include <windows.h>
+#include <winternl.h>
 
 #include <cstdint>
 #include <cstdio>
+#include <cwchar>
+#include <vector>
 
 #ifdef __x86_64__
 #define PC_ Rip
@@ -63,6 +66,45 @@ static void suspend(const char *name, LPTHREAD_START_ROUTINE fn) {
     printf("%s: ended %lu with %lu\n", name, wait, code);
     CloseHandle(t);
     g_count = 0;
+}
+
+// Sample while CreateProcess is still in progress. Once it returns, the suspended
+// child must be in the list by PID, not just absent from the unnamed entries.
+struct NameWatch {
+    HANDLE ready, created;
+    const wchar_t* name;
+    DWORD pid = 0;
+};
+
+static DWORD WINAPI watch_names(void* arg) {
+    auto& watch = *static_cast<NameWatch*>(arg);
+    std::vector<BYTE> list(65536);
+    for (;;) {
+        const bool created = WaitForSingleObject(watch.created, 0) == WAIT_OBJECT_0;
+        ULONG size = 0;
+        if (NtQuerySystemInformation(SystemProcessInformation, list.data(), static_cast<ULONG>(list.size()), &size) < 0) {
+            if (size <= list.size()) return 1;
+            list.resize(size + 65536);
+            continue;
+        }
+        auto* row = reinterpret_cast<SYSTEM_PROCESS_INFORMATION*>(list.data());
+        bool found = false;
+        for (;;) {
+            if (ULONG_PTR(row->InheritedFromUniqueProcessId) == GetCurrentProcessId()) {
+                const auto& image = row->ImageName;
+                if (!image.Length || !image.Buffer) return 2;
+                if (created && ULONG_PTR(row->UniqueProcessId) == watch.pid) {
+                    if (CompareStringOrdinal(image.Buffer, image.Length / sizeof(WCHAR), watch.name, -1, TRUE) != CSTR_EQUAL) return 4;
+                    found = true;
+                }
+            }
+            if (!row->NextEntryOffset) break;
+            row = reinterpret_cast<SYSTEM_PROCESS_INFORMATION*>(reinterpret_cast<BYTE*>(row) + row->NextEntryOffset);
+        }
+        if (created) return found ? 0 : 3;
+        SetEvent(watch.ready);
+        SwitchToThread();
+    }
 }
 
 int main(int count, char **args) {
@@ -151,12 +193,31 @@ int main(int count, char **args) {
     // Resuming a suspended child process via OpenThread+ResumeThread and via NtResumeProcess.
     wchar_t self[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, self, MAX_PATH);
+    const wchar_t* slash = wcsrchr(self, L'\\');
     auto spawn_suspended = [&](PROCESS_INFORMATION &pi) {
         wchar_t cmd[MAX_PATH + 16] = {};
         wsprintfW(cmd, L"\"%s\" r", self);
         STARTUPINFOW si{};
         si.cb = sizeof si;
-        return CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi) != 0;
+        NameWatch watch{CreateEventW(nullptr, TRUE, FALSE, nullptr), CreateEventW(nullptr, TRUE, FALSE, nullptr),
+                        slash ? slash + 1 : self};
+        HANDLE reader = CreateThread(nullptr, 0, watch_names, &watch, 0, nullptr);
+        HANDLE started[] = {watch.ready, reader};
+        if (!reader || !watch.created || WaitForMultipleObjects(2, started, FALSE, 5000) != WAIT_OBJECT_0) ExitProcess(1);
+        bool ok = CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi) != 0;
+        watch.pid = pi.dwProcessId;
+        SetEvent(watch.created);
+        DWORD result;
+        if (WaitForSingleObject(reader, 5000) != WAIT_OBJECT_0 || !GetExitCodeThread(reader, &result)) {
+            if (ok) TerminateProcess(pi.hProcess, 1);
+            ExitProcess(2);
+        }
+        const char* names[] = {"correct", "query failed", "empty during startup", "missing while suspended", "wrong name"};
+        printf("child image name: %s\n", result < sizeof names / sizeof *names ? names[result] : "reader failed");
+        CloseHandle(reader);
+        CloseHandle(watch.created);
+        CloseHandle(watch.ready);
+        return ok;
     };
     {
         PROCESS_INFORMATION pi{};
