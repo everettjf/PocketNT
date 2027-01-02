@@ -48,6 +48,12 @@ maker's portable zip, with the version named below, goes to `C:\Program Files\Ar
 All of them open and draw their windows on a Pixel 10 Pro and a Pixel 6, with Vulkan where they use the GPU. More than that **was not tried**. TextureCraft
 needs 0.6.6 on both phones; on the Pixel 6, FilmCraft and EffectCraft do too.
 
+**Old programs** there has [DOSBox-X](https://dosbox-x.com) for MS-DOS and [otvdm](https://github.com/otya128/winevdm) for 16-bit Windows, which
+64-bit Windows runs neither of. Once installed, an old program opens with a double click like any other. One for MS-DOS has a DOSBox-X
+window of its own, with its folder as drive C:, and does not get the arguments it was started with. otvdm is a 32-bit program and needs
+Microsoft's Visual C++ libraries, whose installer asks you to agree to Microsoft's terms. To use another emulator, see `POCKETNT_DOS` and
+`POCKETNT_WIN16` in [development](development.md#logs).
+
 ## With windows
 
 | Program | Version | What to get |
