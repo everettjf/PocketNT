@@ -2222,6 +2222,21 @@ bool reg_is_users(const RegNode& n) {
 
 bool reg_is_app_hive(const RegNode& n) { return is_app_hive(n); }
 
+std::u16string user_sid() {
+    std::lock_guard lk(registry_mutex());
+    return g_user_sid;
+}
+
+std::u16string user_profile() {
+    RegistryLock lk;
+    std::shared_ptr<RegNode> n;
+    if (!g_user_sid.empty() &&
+        nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + g_user_sid, false, n))) {
+        if (std::u16string p = text_of(*n, u"ProfileImagePath"); !p.empty()) return p;
+    }
+    return kUserFolder;
+}
+
 void registry_init(const std::string& root, const std::u16string& user_sid) {
     g_user_sid = user_sid;
     std::lock_guard lk(registry_mutex());

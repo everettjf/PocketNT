@@ -7,6 +7,7 @@
 
 #include "../fs.hpp"
 #include "../log.hpp"
+#include "../registry.hpp"
 #include "../syscall.hpp"
 #include "draw.hpp"
 #include "window.hpp"
@@ -28,13 +29,16 @@ struct CurIcon {
     sstring module;  // upper case
     u32 res_id = 0;
     sstring res_name;
-    bool icon = false, shared = false;
+    bool icon = false, shared = false, custom_scheme = false;
+    u32 scheme_gen = 0;
     i32 hot_x = 0, hot_y = 0;
     Frame frame;
 };
 
 struct Cursors {
     smap<u64, CurIcon> all;  // by handle
+    u32 gen = 1, size_gen = 0, pic_gen = 1;
+    i32 base_size = 32;
 };
 Cursors& cursors() { return shared_state<Cursors>(SLOT_CURSORS); }
 
@@ -156,14 +160,128 @@ const char16_t* pointer_file(u32 id) {
     return nullptr;
 }
 
-// Gives one of Windows' own its picture, when somebody wants to have it.
-void bring_picture(CurIcon& ci) {
-    Frame& f = ci.frame;
-    const char16_t* name = !f.cx && !ci.icon && (ci.module.empty() || ci.module == u"USER32") ? pointer_file(ci.res_id) : nullptr;
-    if (!name) return;
-    const u32 size = u32(dp(32));
+const char16_t* cursor_value_name(u32 id) {
+    switch (id) {
+        case 32512: return u"Arrow";
+        case 32513: return u"IBeam";
+        case 32514: return u"Wait";
+        case 32515: return u"Crosshair";
+        case 32516: return u"UpArrow";
+        case 32631: return u"NWPen";
+        case 32642: return u"SizeNWSE";
+        case 32643: return u"SizeNESW";
+        case 32644: return u"SizeWE";
+        case 32645: return u"SizeNS";
+        case 32646: return u"SizeAll";
+        case 32648: return u"No";
+        case 32649: return u"Hand";
+        case 32650: return u"AppStarting";
+        case 32651: return u"Help";
+        case 32671: return u"Person";
+        case 32672: return u"Pin";
+    }
+    return nullptr;
+}
+
+bool is_system_cursor(const CurIcon& ci) {
+    return !ci.icon && (ci.module.empty() || ci.module == u"USER32") && cursor_value_name(ci.res_id) != nullptr;
+}
+
+std::u16string cursors_key_path() {
+    const std::u16string sid = user_sid();
+    if (sid.empty()) return {};
+    return u"\\REGISTRY\\USER\\" + sid + u"\\Control Panel\\Cursors";
+}
+
+std::u16string read_reg_sz(RegNode& node, const char16_t* name) {
+    const RegValue* v = reg_value(node, name);
+    if (!v || (v->type != reg::REG_SZ && v->type != reg::REG_EXPAND_SZ) || v->data.size() < 2) return {};
+    std::u16string s(reinterpret_cast<const char16_t*>(v->data.data()), v->data.size() / 2);
+    while (!s.empty() && s.back() == 0) s.pop_back();
+    return s;
+}
+
+std::u16string system_root() {
+    RegistryLock lk;
+    std::shared_ptr<RegNode> n;
+    if (nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", false, n))) {
+        if (std::u16string p = read_reg_sz(*n, u"SystemRoot"); !p.empty()) return p;
+    }
+    return u"C:\\Windows";
+}
+
+std::u16string expand_env_path(const std::u16string& raw) {
+    std::u16string out;
+    out.reserve(raw.size() + 32);
+    for (size_t i = 0; i < raw.size();) {
+        if (raw[i] == u'%') {
+            const size_t end = raw.find(u'%', i + 1);
+            if (end != std::u16string::npos && end > i + 1) {
+                const std::u16string var = upcase(raw.substr(i + 1, end - i - 1));
+                if (var == u"SYSTEMROOT" || var == u"WINDIR") {
+                    out += system_root();
+                    i = end + 1;
+                    continue;
+                }
+                if (var == u"USERPROFILE") {
+                    out += user_profile();
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        out.push_back(raw[i++]);
+    }
+    return out;
+}
+
+i32 scheme_base_size() {
+    auto& st = cursors();
+    if (st.size_gen == st.gen) return st.base_size;
+    st.size_gen = st.gen;
+    st.base_size = 32;
+    const std::u16string key_path = cursors_key_path();
+    if (key_path.empty()) return st.base_size;
+    RegistryLock lk;
+    std::shared_ptr<RegNode> key;
+    if (nt_success(reg_open(key_path, false, key))) {
+        if (const RegValue* v = reg_value(*key, u"CursorBaseSize"); v && v->type == reg::REG_DWORD && v->data.size() >= 4) {
+            u32 sz = 32;
+            std::memcpy(&sz, v->data.data(), 4);
+            st.base_size = std::clamp<i32>(static_cast<i32>(sz), 16, 256);
+        }
+    }
+    return st.base_size;
+}
+
+// Looks up only this cursor's registry value; returns the expanded DOS path and whether it differs from the stock pointer file.
+std::u16string lookup_cursor_path(u32 id, bool& customized) {
+    customized = false;
+    const char16_t* stock = pointer_file(id);
+    const std::u16string root = system_root();
+    const std::u16string fallback = stock ? (root + u"\\Cursors\\" + stock) : std::u16string{};
+    const char16_t* val = cursor_value_name(id);
+    const std::u16string key_path = cursors_key_path();
+    if (val && !key_path.empty()) {
+        std::u16string raw;
+        {
+            RegistryLock lk;
+            std::shared_ptr<RegNode> key;
+            if (nt_success(reg_open(key_path, false, key))) raw = read_reg_sz(*key, val);
+        }
+        if (!raw.empty()) {
+            const std::u16string expanded = expand_env_path(raw);
+            customized = fallback.empty() || upcase(expanded) != upcase(fallback);
+            return expanded;
+        }
+    }
+    return fallback;
+}
+
+bool load_file_picture(CurIcon& ci, const std::u16string& dos_path, u32 size) {
+    if (dos_path.empty()) return false;
     ResolvedPath rp;
-    if (!nt_success(resolve_nt_path(std::u16string(u"\\??\\C:\\Windows\\Cursors\\") + name, rp)) || !rp.exists) return;
+    if (!nt_success(resolve_nt_path(dos_to_nt(dos_path), rp)) || !rp.exists) return false;
     std::ifstream in(rp.host, std::ios::binary);
     const std::vector<u8> all{std::istreambuf_iterator<char>(in), {}};
     size_t base = 0;
@@ -171,29 +289,30 @@ void bring_picture(CurIcon& ci) {
     if (all.size() > 12 && !std::memcmp(all.data(), "RIFF", 4)) {
         static constexpr char kIcon[] = {'i', 'c', 'o', 'n'};
         const auto at = std::search(all.begin() + 12, all.end(), kIcon, kIcon + 4);
-        if (all.end() - at < 8) return;
+        if (all.end() - at < 8) return false;
         base = size_t(at - all.begin()) + 8;
     }
     auto get16 = [&](size_t at) { return at + 2 <= all.size() ? u32(all[at] | all[at + 1] << 8) : 0; };
     auto get32 = [&](size_t at) { return get16(at) | get16(at + 2) << 16; };
     // {0, 2, count} and for each {width, height, colours, 0, hot spot x, y, size, offset}; a width of 0 is 256
-    if (get16(base + 2) != 2) return;
+    if (get16(base + 2) != 2) return false;
     size_t best = 0;
     u32 off_by = ~0u;
     for (u32 i = 0; i < get16(base + 4); ++i) {
         const size_t e = base + 6 + i * 16;
-        if (e + 16 > all.size()) return;
+        if (e + 16 > all.size()) return false;
         const size_t bitmap = base + get32(e + 12);
         const u32 w = all[e] ? all[e] : 256, off = w > size ? w - size : size - w;
         // A BITMAPINFOHEADER: with 32 bits, or with one as the text pointer has it
         if (get32(bitmap) == 40 && (get16(bitmap + 14) == 32 || get16(bitmap + 14) == 1) && off < off_by) off_by = off, best = e;
     }
-    if (!best) return;
+    if (!best) return false;
     const size_t bitmap = base + get32(best + 12);
     const u32 w = get32(bitmap + 4), h = get32(bitmap + 8) / 2;  // with the mask below it
     const bool colour = get16(bitmap + 14) == 32;
     const size_t line = (w + 31) / 32 * 4, bits = bitmap + 48;  // of one with a bit for each pixel: behind its two colours
-    if (!w || !h || w > 256 || h > 256 || (colour ? bitmap + 40 + size_t(w) * h * 4 : bits + line * h * 2) > all.size()) return;
+    if (!w || !h || w > 256 || h > 256 || (colour ? bitmap + 40 + size_t(w) * h * 4 : bits + line * h * 2) > all.size()) return false;
+    Frame& f = ci.frame;
     ci.hot_x = i32(get16(best + 4)), ci.hot_y = i32(get16(best + 6));
     f.cx = i32(w), f.cy = i32(h);
     f.has_color = f.has_alpha = colour;
@@ -203,12 +322,37 @@ void bring_picture(CurIcon& ci) {
         auto bit = [&](size_t at, u32 x) { return all[at + x / 8] >> (7 - x % 8) & 1; };
         for (u32 y = 0; y < h; ++y)
             for (u32 x = 0; x < w; ++x) f.mask[size_t(h - 1 - y) * w + x] = u8(bit(bits + line * (h + y), x) | bit(bits + line * y, x) << 1);
-        return;
+        return true;
     }
     for (u32 y = 0; y < h; ++y) std::memcpy(&f.color[size_t(h - 1 - y) * w], all.data() + bitmap + 40 + size_t(y) * w * 4, w * 4);
     for (size_t i = 0; i < f.color.size(); ++i) f.mask[i] = f.color[i] >> 24 ? 0 : 1;
+    return true;
+}
+
+// Gives one of Windows' own its picture, lazily when a program asks or when its registry scheme entry is customized.
+void bring_picture(CurIcon& ci) {
+    if (!is_system_cursor(ci)) return;
+    const u32 cur_gen = cursors().gen;
+    if (ci.frame.cx && ci.scheme_gen == cur_gen) return;
+    ci.scheme_gen = cur_gen;
+    bool customized = false;
+    const std::u16string path = lookup_cursor_path(ci.res_id, customized);
+    ci.custom_scheme = customized;
+    const u32 size = u32(dp(scheme_base_size()));
+    ci.frame = Frame{};
+    if (!load_file_picture(ci, path, size) && customized) {
+        if (const char16_t* stock = pointer_file(ci.res_id))
+            load_file_picture(ci, system_root() + u"\\Cursors\\" + stock, size);
+        ci.custom_scheme = false;
+    }
 }
 }  // namespace
+
+void reload_system_cursors() {
+    auto& st = cursors();
+    ++st.gen;
+    ++st.pic_gen;
+}
 
 bool pointer_shape_of(u64 h, PointerShape& p) {
     CurIcon* ci = h ? find(h) : nullptr;
@@ -242,12 +386,39 @@ u32 pointer_shape() {
     return cursor_shape(in.cursor);
 }
 
+u64 pointer_picture_key() {
+    CurIcon* ci = find(input_state().cursor);
+    if (!ci) return 0;
+    if (is_system_cursor(*ci)) {
+        const u32 cur_gen = cursors().gen;
+        const i32 base_sz = scheme_base_size();
+        if (ci->scheme_gen != cur_gen) {
+            bool customized = false;
+            (void)lookup_cursor_path(ci->res_id, customized);
+            if (!customized && base_sz == 32) {
+                ci->scheme_gen = cur_gen;
+                ci->custom_scheme = false;
+                ci->frame = Frame{};
+                return 0;
+            }
+            bring_picture(*ci);
+        }
+        if (!ci->custom_scheme && base_sz == 32) return 0;
+    }
+    if (ci->frame.color.empty() || ci->frame.cx > 256 || ci->frame.cy > 256) return 0;
+    return (ci->h << 16) | (cursors().pic_gen & 0xFFFFu);
+}
+
 bool pointer_picture(PointerPicture& out) {
-    const CurIcon* ci = find(input_state().cursor);
-    if (!ci || ci->frame.color.empty() || ci->frame.cx > 256 || ci->frame.cy > 256) return false;
+    CurIcon* ci = find(input_state().cursor);
+    if (!ci) return false;
+    if (is_system_cursor(*ci)) bring_picture(*ci);
+    if (ci->frame.color.empty() || ci->frame.cx > 256 || ci->frame.cy > 256) return false;
     const Frame& f = ci->frame;
     out.w = f.cx, out.h = f.cy;
     out.x = std::clamp(ci->hot_x, 0, f.cx - 1), out.y = std::clamp(ci->hot_y, 0, f.cy - 1);
+    const i32 base_sz = std::max<i32>(16, scheme_base_size());
+    out.usual = is_system_cursor(*ci) ? std::max<i32>(1, f.cx * 42 / base_sz) : std::max<i32>(1, dp(32));
     out.bgra.assign(f.color.begin(), f.color.end());
     if (f.has_alpha) return true;
     for (size_t i = 0; i < out.bgra.size(); ++i) {
@@ -439,6 +610,29 @@ NTSYS(NtUserSetCursorContents) {
     ci->hot_x = *gp<i32>(p + 4);
     ci->hot_y = *gp<i32>(p + 8);
     take_bitmaps(ci->frame, *gp<u64>(p + 0x10), *gp<u64>(p + 0x18));
+    return 1;
+}
+
+// NtUserSetSystemCursor(hcur, id): replaces system cursor `id` with a copy of `hcur`.
+NTSYS(NtUserSetSystemCursor) {
+    CurIcon* src = find(c.arg(0));
+    const u32 id = c.arg32(1);
+    if (!src || !cursor_value_name(id)) return 0;
+    CurIcon* dst = find(system_cursor(id));
+    if (!dst || dst == src) return 1;
+    dst->hot_x = src->hot_x;
+    dst->hot_y = src->hot_y;
+    dst->frame = src->frame;
+    dst->scheme_gen = cursors().gen;
+    dst->custom_scheme = true;
+    ++cursors().pic_gen;
+    if (session_has(SLOT_DISPLAY)) display().ev.notify_all();
+    if (!src->shared) {
+        const u64 sh = src->h, obj = src->obj;
+        handle_free(sh);
+        heap_free(obj);
+        cursors().all.erase(sh);
+    }
     return 1;
 }
 

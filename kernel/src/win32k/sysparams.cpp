@@ -318,6 +318,13 @@ static u64 parameters(Call& c, u32 dpi) {
     case 0x70:  // SPI_GETMOUSESPEED
         if (pv) *gp<u32>(pv) = 10;
         return 1;
+    case 0x57:  // SPI_SETCURSORS: reload system cursors lazily from HKCU\Control Panel\Cursors
+        reload_system_cursors();
+        if (session_has(SLOT_DISPLAY)) display().ev.notify_all();
+        if (c.arg32(3) & 2)  // SPIF_SENDCHANGE
+            for (Window* w = desktop()->first_child(); w; w = w->next())
+                if (!w->server_proc) send_notify(w, 0x1A /*WM_SETTINGCHANGE*/, action, 0);
+        return 1;
     case 0x59:  // SPI_GETDEFAULTINPUTLANG
         if (pv) *gp<u64>(pv) = layout_handle_of(layout_default());
         return 1;

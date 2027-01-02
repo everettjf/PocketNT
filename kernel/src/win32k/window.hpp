@@ -431,10 +431,12 @@ bool pointer_held();  // a game turns its view with the mouse: it hides the poin
 u32 cursor_shape(u64 hcursor);  // an IDC_* number, 0 for none, 1 for a program's own
 // A pointer as a picture, for one that is a program's own: its colours, and where in it the pointer points.
 struct PointerPicture {
-    i32 w = 0, h = 0, x = 0, y = 0;
+    i32 w = 0, h = 0, x = 0, y = 0, usual = 32;
     std::vector<u32> bgra;
 };
 bool pointer_picture(PointerPicture& out);  // of the pointer as it is now
+u64 pointer_picture_key();                  // non-zero when the active pointer should be drawn as a picture
+void reload_system_cursors();               // invalidates cached system cursors after SPI_SETCURSORS
 u64 system_cursor(u32 id);      // the handle that LoadCursor gives for an IDC_* number
 i32 icon_pixels(u64 hicon, std::vector<u32>& bgra);  // its width and height, 0 if it has none
 

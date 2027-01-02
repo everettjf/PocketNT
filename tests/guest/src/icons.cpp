@@ -1,8 +1,11 @@
 // Icons that a program makes and destroys leave nothing behind: Windows takes the bitmaps that they are made of.
 #include <windows.h>
 #include <shellapi.h>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
+#include <vector>
 
 static DWORD count() { return GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS); }
 
@@ -110,5 +113,54 @@ int main() {
                seen > 20 && seen < b.bmWidth * rows ? "yes" : "no", info.xHotspot < 2 && info.yHotspot < 2 ? "yes" : "no");
         DeleteObject(info.hbmColor);
         DeleteObject(info.hbmMask);
+    }
+
+    // Cursor scheme sync from HKCU\Control Panel\Cursors via SPI_SETCURSORS (lazy reload).
+    {
+        const uint32_t w = 16, h = 16, and_stride = 4, dib_size = 40 + w * h * 4 + and_stride * h;
+        std::vector<uint8_t> cur(22 + dib_size, 0);
+        auto w16 = [&](size_t o, uint16_t v) { std::memcpy(cur.data() + o, &v, 2); };
+        auto w32 = [&](size_t o, uint32_t v) { std::memcpy(cur.data() + o, &v, 4); };
+        w16(2, 2); w16(4, 1);
+        cur[6] = w; cur[7] = h; w16(10, 5); w16(12, 7); w32(14, dib_size); w32(18, 22);
+        w32(22, 40); w32(26, w); w32(30, h * 2); w16(34, 1); w16(36, 32);
+        for (uint32_t i = 0; i < w * h; ++i) w32(62 + i * 4, 0xFF3399FFu);
+
+        wchar_t dir[MAX_PATH] = L"", path[MAX_PATH] = L"";
+        GetTempPathW(MAX_PATH, dir);
+        wsprintfW(path, L"%spnt_scheme_test.cur", dir);
+        HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        DWORD wr = 0;
+        if (f != INVALID_HANDLE_VALUE) {
+            WriteFile(f, cur.data(), static_cast<DWORD>(cur.size()), &wr, nullptr);
+            CloseHandle(f);
+        }
+
+        HKEY key = nullptr;
+        wchar_t prev[MAX_PATH] = L"";
+        DWORD prev_type = REG_EXPAND_SZ, prev_sz = sizeof prev;
+        bool had_prev = false;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Control Panel\\Cursors", 0, nullptr, 0, KEY_READ | KEY_WRITE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
+            had_prev = RegQueryValueExW(key, L"Arrow", nullptr, &prev_type, reinterpret_cast<LPBYTE>(prev), &prev_sz) == ERROR_SUCCESS;
+            RegSetValueExW(key, L"Arrow", 0, REG_EXPAND_SZ, reinterpret_cast<const BYTE*>(path), static_cast<DWORD>((lstrlenW(path) + 1) * sizeof(wchar_t)));
+        }
+        SystemParametersInfoW(SPI_SETCURSORS, 0, nullptr, 0);
+        ICONINFO ci{};
+        const BOOL custom_ok = GetIconInfo(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)), &ci) && ci.xHotspot == 5 && ci.yHotspot == 7;
+        DeleteObject(ci.hbmColor);
+        DeleteObject(ci.hbmMask);
+
+        if (key) {
+            if (had_prev) RegSetValueExW(key, L"Arrow", 0, prev_type, reinterpret_cast<const BYTE*>(prev), prev_sz);
+            else RegDeleteValueW(key, L"Arrow");
+            RegCloseKey(key);
+        }
+        SystemParametersInfoW(SPI_SETCURSORS, 0, nullptr, 0);
+        DeleteFileW(path);
+        ICONINFO ri{};
+        const BOOL restored_ok = GetIconInfo(LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)), &ri) && ri.xHotspot < 2 && ri.yHotspot < 2;
+        DeleteObject(ri.hbmColor);
+        DeleteObject(ri.hbmMask);
+        printf("cursor scheme reload: custom %s, restored %s\n", custom_ok ? "yes" : "no", restored_ok ? "yes" : "no");
     }
 }

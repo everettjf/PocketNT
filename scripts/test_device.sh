@@ -172,7 +172,7 @@ if command -v zig >/dev/null; then
     guest hotkeys -luser32
     guest idle -luser32
     guest clip -luser32
-    guest icons -luser32 -lgdi32
+    guest icons -luser32 -lgdi32 -ladvapi32
     guest turnedicons -luser32 -lgdi32
     guest maximize -luser32
     guest mdi -luser32
