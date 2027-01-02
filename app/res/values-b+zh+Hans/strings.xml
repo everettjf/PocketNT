@@ -365,6 +365,7 @@
     <string name="clean_looking">正在查找可以清理的内容…</string>
     <string name="clean_nothing">没有可以清理的内容。</string>
     <string name="clean_about">可以清理 %1$s：临时文件、浏览器缓存的网页，以及已经不在的程序留下的内容。您的文件不受影响。清理时 Windows 会重新启动，请先保存其中的工作。</string>
+    <string name="clean_image">同时删除安装 Windows 用的文件（%1$s，在“下载”里）。以后重新安装 Windows 时会再次下载。</string>
     <string name="clean_doing">正在清理…</string>
     <string name="clean_done">已清理 %1$s</string>
     <string name="display_zoom">双指缩放</string>

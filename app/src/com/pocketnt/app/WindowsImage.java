@@ -27,6 +27,8 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -210,6 +212,20 @@ final class WindowsImage {
             }
         }
         return null;
+    }
+
+    /** What was downloaded to install Windows from, in any language, and is complete. Once Windows is installed nothing needs it. */
+    static List<Uri> downloaded(Context ctx) {
+        List<Uri> found = new ArrayList<>();
+        Uri all = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        try (Cursor c = ctx.getContentResolver().query(all, new String[] {MediaStore.MediaColumns._ID}, "relative_path=? AND _display_name LIKE ?",
+                new String[] {FOLDER + "/", "Windows11-%-Arm64-%.esd"}, null)) {
+            while (c != null && c.moveToNext()) {
+                Uri u = ContentUris.withAppendedId(all, c.getLong(0));
+                if (sizeOf(ctx, u) > 0) found.add(u);
+            }
+        }
+        return found;
     }
 
     /** -1 for a file that is gone, or that Android does not let us read: it throws IllegalStateException for one in the trash. */

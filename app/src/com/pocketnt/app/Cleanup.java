@@ -2,11 +2,15 @@ package com.pocketnt.app;
 
 import android.app.AlertDialog;
 import android.app.ProgressDialog;
+import android.net.Uri;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStat;
 import android.text.format.Formatter;
+import android.util.Log;
+import android.widget.CheckBox;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import java.io.File;
@@ -15,6 +19,7 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 /**
  * Frees space: Windows' temporary files, what browsers keep of pages, and prepared images of programs that are gone or
@@ -33,24 +38,47 @@ final class Cleanup {
         ProgressDialog wait = ProgressDialog.show(a, null, a.getString(R.string.clean_looking), true, false);
         new Thread(() -> {
             long found = go(root, false);
+            List<Uri> images = WindowsImage.downloaded(a);
+            long large = 0;
+            for (Uri u : images) large += WindowsImage.sizeOf(a, u);
+            final long image = large;
             a.runOnUiThread(() -> {
                 if (a.isDestroyed()) return;
                 wait.dismiss();
                 AlertDialog.Builder b = new AlertDialog.Builder(a).setTitle(R.string.bar_clean);
-                if (found < 1 << 20) b.setMessage(R.string.clean_nothing).setNegativeButton(R.string.close, null);
+                // The file Windows was installed from lies among the user's downloads, so it goes only if they say so.
+                CheckBox also = new CheckBox(b.getContext());
+                also.setText(a.getString(R.string.clean_image, Formatter.formatShortFileSize(a, image)));
+                if (!images.isEmpty()) {
+                    FrameLayout room = new FrameLayout(b.getContext());
+                    int side = Math.round(20 * a.getResources().getDisplayMetrics().density);
+                    room.setPadding(side, side / 2, side, 0);
+                    room.addView(also);
+                    b.setView(room);
+                }
+                if (found < 1 << 20 && images.isEmpty()) b.setMessage(R.string.clean_nothing).setNegativeButton(R.string.close, null);
                 else b.setMessage(a.getString(R.string.clean_about, Formatter.formatShortFileSize(a, found)))
-                        .setPositiveButton(R.string.bar_clean, (d, w) -> clean(a, root)).setNegativeButton(R.string.cancel, null);
+                        .setPositiveButton(R.string.bar_clean, (d, w) -> clean(a, root, also.isChecked() ? images : List.of())).setNegativeButton(R.string.cancel, null);
                 b.show();
             });
         }, "pocketnt-clean").start();
     }
 
     @SuppressWarnings("deprecation")
-    private static void clean(MainActivity a, File root) {
+    private static void clean(MainActivity a, File root, List<Uri> images) {
         a.session.stop();
         ProgressDialog wait = ProgressDialog.show(a, null, a.getString(R.string.clean_doing), true, false);
         new Thread(() -> {
-            long freed = go(root, true);
+            long most = go(root, true);
+            for (Uri u : images) {
+                long size = WindowsImage.sizeOf(a, u);
+                try {
+                    if (a.getContentResolver().delete(u, null, null) > 0) most += size;
+                } catch (SecurityException e) {
+                    Log.i(Kernel.TAG, "clean: " + e);  // another installation of PocketNT downloaded it
+                }
+            }
+            final long freed = most;
             a.runOnUiThread(() -> {
                 Toast.makeText(a, a.getString(R.string.clean_done, Formatter.formatShortFileSize(a, freed)), Toast.LENGTH_LONG).show();
                 if (a.isDestroyed()) return;
