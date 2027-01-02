@@ -822,11 +822,11 @@ NTSTATUS AddressSpace::unmap_view(u64 base, bool leave_placeholder) {
     auto a = allocs_.find(ab);
     if (a == allocs_.end() || a->second.type == MEM_PRIVATE) return st::NOT_MAPPED_VIEW;
     if (a->second.behind) drop_behind(ab + a->second.size, a->second.behind);
+    ec_mark(ab, a->second.size, false);
     if (leave_placeholder) return to_placeholder(ab, a->second.size), st::SUCCESS;
     munmap(reinterpret_cast<void*>(ab), a->second.size);
     regions_.erase(regions_.lower_bound(ab), regions_.lower_bound(ab + a->second.size));
     freed(ab);
-    ec_mark(ab, a->second.size, false);
     allocs_.erase(a);
     return st::SUCCESS;
 }

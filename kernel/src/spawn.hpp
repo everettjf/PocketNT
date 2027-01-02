@@ -108,6 +108,9 @@ void child_wait_resume();
 bool child_wake_resume();
 void child_report_exit(u32 status);
 
+// MapView carries the 32-bit allocation type in the low half of a[3].
+constexpr u64 kMapViewEc = 1ull << 32;
+
 // Calls into another process's kernel (ke.hpp).
 enum class RpcOp : u32 {
     Allocate = 1, Free, Protect, Query, CloseHandle,
@@ -115,7 +118,7 @@ enum class RpcOp : u32 {
     GiveHandle,  // an object: puts it in its table
     ConsoleReference,  // its console, for a process that attaches to it
     ConsoleControl,    // (event): runs its console control handlers
-    MapView,           // a section, (base, offset, size, type, prot, zero_bits)
+    MapView,           // a section, (base, offset, size, type | kMapViewEc, prot, zero_bits)
     UnmapView,         // (address, keep the placeholder)
     OpenImageCow,      // (address, length): prepare private image pages for a remote write
     SuspendThread,

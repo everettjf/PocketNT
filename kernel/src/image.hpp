@@ -137,7 +137,7 @@ void image_deleted(const std::string& path);  // a file is gone, and with it the
 // zero_bits: as NtMapViewOfSection has it.
 NTSTATUS map_image(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bits = 0);
 // A view of a section of either kind in this process. The size of 0 is all of it.
-NTSTATUS map_section(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bits, u64& offset, u64& size, u32 type, u32 prot);
+NTSTATUS map_section(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bits, u64& offset, u64& size, u32 type, u32 prot, bool ec);
 SectionImageInformation image_information(const ImageInfo& img);
 // Of a process that runs 32-bit code. .NET code for any CPU has the same machine in its header, but runs as ours; that for 32-bit
 // processes alone does not.

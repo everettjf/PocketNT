@@ -1066,7 +1066,8 @@ void answer(Message& q, Message& a) {
                 break;
             }
             for (int i : {0, 1, 2}) a.a[i] = q.a[i];
-            a.status = map_section(std::static_pointer_cast<Section>(o), a.a[0], q.a[5], a.a[1], a.a[2], static_cast<u32>(q.a[3]), static_cast<u32>(q.a[4]));
+            a.status = map_section(std::static_pointer_cast<Section>(o), a.a[0], q.a[5], a.a[1], a.a[2],
+                                   static_cast<u32>(q.a[3]), static_cast<u32>(q.a[4]), (q.a[3] & kMapViewEc) != 0);
             break;
         }
         case RpcOp::UnmapView:
