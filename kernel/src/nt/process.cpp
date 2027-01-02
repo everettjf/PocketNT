@@ -741,7 +741,8 @@ NTSYS(NtRaiseException) {
     std::memcpy(&rec, gp<void>(c.arg(0)), sizeof(rec));
     const u64 ctx = c.arg(1);
     bool first_chance = c.flag(2);
-    if (g_ec && rec.ExceptionCode == 0x40000038) rec.ExceptionCode = 0x80000003;  // STATUS_EMULATION_BREAKPOINT
+    const bool int3 = g_ec && rec.ExceptionCode == 0x40000038;  // STATUS_EMULATION_BREAKPOINT
+    if (int3) rec.ExceptionCode = st::BREAKPOINT, rec.NumberParameters = 1;
     if (!first_chance) {
         load_context(c, ctx);
         if (debug_notify_exception(c.uc, rec, false)) {
@@ -769,9 +770,13 @@ NTSYS(NtRaiseException) {
         exit_process(rec.ExceptionCode);
     }
     load_context(c, ctx);
+    // A debugger finds the thread behind the int 3, the program's own handlers at it (#1702).
+    const u64 at = uc_pc(c.uc);
+    if (int3) uc_pc(c.uc) += 1;
     if (debug_notify_exception(c.uc, rec, true)) {
         return st::SUCCESS;
     }
+    if (int3 && static_cast<u64>(uc_pc(c.uc)) == at + 1) uc_pc(c.uc) = at;
     if (log_again(rec.ExceptionAddress))
         logf("[exception] raised %08x at %llx", rec.ExceptionCode, (unsigned long long)rec.ExceptionAddress);
     crash_seen(c.uc, rec);

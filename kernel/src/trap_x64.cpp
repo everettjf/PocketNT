@@ -572,7 +572,12 @@ void cpu_exception(ucontext_t* uc, Fault& f) {
             break;
         case SIGBUS:
             if (f.code == BUS_ADRALN) rec.ExceptionCode = st::DATATYPE_MISALIGNMENT;
-            else access(0, f.at);  // a file that has become shorter
+            else access(f.write, f.at);
+            if (lost_view(f.sig, f.code, f.at)) {
+                rec.ExceptionCode = 0xC0000006;  // STATUS_IN_PAGE_ERROR, and why: STATUS_IO_DEVICE_ERROR
+                rec.NumberParameters = 3;
+                rec.ExceptionInformation[2] = 0xC0000185;
+            }
             break;
         case SIGILL:
             rec.ExceptionCode = st::ILLEGAL_INSTRUCTION;

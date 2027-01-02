@@ -158,6 +158,7 @@ private:
 // moves them on without the program hearing of it. (The threads' own stacks are all there from the start.) trap.cpp
 enum class StackGrowth { None, Done, Overflow };
 StackGrowth grow_stack(u64 addr);
+bool lost_view(int sig, int code, u64 addr);  // a signal because what a view shows is no longer in the file
 
 int host_prot(u32 win_prot);
 bool valid_protection(u32 prot);

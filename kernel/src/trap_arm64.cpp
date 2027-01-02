@@ -544,10 +544,15 @@ void cpu_exception(ucontext_t* uc, Fault& f) {
             rec.NumberParameters = 2;
             rec.ExceptionInformation[0] = kind;
             rec.ExceptionInformation[1] = addr;
+            if (rec.ExceptionCode == st::ACCESS_VIOLATION && lost_view(sig, code, addr)) {
+                rec.ExceptionCode = 0xC0000006;  // STATUS_IN_PAGE_ERROR, and why: STATUS_IO_DEVICE_ERROR
+                rec.NumberParameters = 3;
+                rec.ExceptionInformation[2] = 0xC0000185;
+            }
             const bool tell = log_again(pc);  // a program that looks where there is memory comes for each byte
             if (tell)
                 logf("[exception] %s (%s %llx) at pc=%llx",
-                     rec.ExceptionCode == st::DATATYPE_MISALIGNMENT ? "unaligned" : "access violation",
+                     rec.ExceptionCode == st::DATATYPE_MISALIGNMENT ? "unaligned" : rec.ExceptionCode == 0xC0000006 ? "no longer in its file" : "access violation",
                      kind == 1 ? "write" : kind == 8 ? "execute" : "read", (unsigned long long)addr, (unsigned long long)pc);
             if (tell) {
                 MemInfo m;
