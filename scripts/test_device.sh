@@ -175,6 +175,7 @@ if command -v zig >/dev/null; then
     guest links -luser32
     guest sparse
     guest cases -ladvapi32 -luser32
+    guest oddnames -luser32
     guest terminal -Wl,--subsystem,windows
     guest newconsole -Wl,--subsystem,windows
     guest openmsi -lshell32

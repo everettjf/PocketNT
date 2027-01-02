@@ -304,6 +304,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `opening` | Files and links lead to a program that is there; the picture of the desktop is kept, and windows hear of a new one |
 | `fontfile` | The file that a font is from, and how much room Windows wants for its path, as the folder of the fonts asks |
 | `cases` | Files, and keys and values of the registry, are found by names in another case, with letters beyond a to z, and are not made twice; a file is renamed to its own name in another case; programs get capital and small letters, and compare names, as on Windows |
+| `oddnames` | In the storage that the apps of a phone share, files whose names have what Windows writes for characters that it cannot have are made, renamed in case only, put in the place of others and deleted |
 | `newkey` | The security of a new registry key: what it is made with, or what its parent has for the keys below it; labels; what a change does |
 | `fontcode` | Glyphs whose parts the instructions of their font put in place, with a font that the test makes: each kind of instruction, and programs with faults |
 | `slantedletters` | How far letters are slanted in a font without italic ones, and a contour that has control points of curves only, with a font that the test makes |
