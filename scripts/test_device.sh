@@ -191,6 +191,7 @@ if command -v zig >/dev/null; then
     guest alertend -lapi-ms-win-core-synch-l1-2-0
     guest breakpoint
     guest flush -ldwmapi
+    guest homeplace -luser32
     guest linkagain -lntdll
     guest videomemory -ldxgi
     guest darkbar -luser32 -lgdi32 -ldwmapi

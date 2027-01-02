@@ -1,5 +1,8 @@
 EC views and placeholder: local 1, child 1
 a dump of an x64 program: 1, soon 1, small 1
+System32\cmd.exe: 8664, context 1, set 1 (0), thread 1
+System32\WindowsPowerShell\v1.0\powershell.exe: 8664, context 1, set 1 (0), thread 1
+explorer.exe: aa64, context 1, set 0 (1660), thread 0
 sse4.2 1, process 0 on aa64, AMD64
 processor 9, native 9
 raised, and went on

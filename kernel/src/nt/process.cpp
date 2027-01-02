@@ -825,6 +825,9 @@ NTSYS(NtSetContextThread) {
     if (th->remote) {
         const auto* in = gp<Context>(c.arg(1));
         if (!in) return st::ACCESS_VIOLATION;
+        // An x64 program does not change where one for ARM64 goes on: its code would not run there. Overlays of games try it with
+        // everything that the game starts (#1758).
+        if (g_ec && !runs_x64(th->remote->image)) return st::SET_CONTEXT_DENIED;
         ke::Message q, a;
         q.op = RpcOp::SetContextThread;
         q.a[0] = th->tid;
