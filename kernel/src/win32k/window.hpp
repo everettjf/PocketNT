@@ -642,6 +642,7 @@ struct Display {
     i32 w = 0, h = 0;  // the screen
     std::atomic<u32> dpi{96};  // shared by the desktop and all its views
     u32 mode_pid = 0;  // the program that wanted a screen of another size, which w and h are then
+    std::atomic<u64> vidpn_owner{0};  // (u64(type) << 32) | pid of the process holding VidPn exclusive ownership
     u32 mode_bits = 32;         // what it hears of the colors: they stay as they are
     i32 own_w = 0, own_h = 0;   // the size without it
     Rect dirty;

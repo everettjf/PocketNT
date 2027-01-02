@@ -20,6 +20,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "../boot.hpp"
@@ -1124,6 +1125,57 @@ bool show_frame(u64 surface, std::shared_ptr<Frame> f, const Rect& changed) {
 std::shared_ptr<Semaphore> frame_slot_of(u64 surface) {
     auto s = object_as<Surface>(surface);
     return s ? s->slot : nullptr;
+}
+u64 surface_id_of(u64 surface) {
+    auto s = object_as<Surface>(surface);
+    return s ? s->id : 0;
+}
+bool surface_shown(u64 surface) {
+    auto s = object_as<Surface>(surface);
+    if (!s) return false;
+    std::vector<std::shared_ptr<Channel>> chans;
+    {
+        std::lock_guard lk(g_mu);
+        chans.reserve(g_channels.size());
+        for (auto& w : g_channels)
+            if (auto c = w.lock()) chans.push_back(std::move(c));
+    }
+    auto has_surface = [&](const Resource& r) {
+        if (r.type == kSurfaceRef) return as<Surface>(r.object) == s;
+        if (auto it = r.lists.find(drawn::Textures); it != r.lists.end())
+            for (const auto& t : it->second)
+                if (t && as<Surface>(t->object) == s) return true;
+        return false;
+    };
+    UserGuard user;
+    for (const auto& ch : chans) {
+        std::lock_guard lk(ch->mu);
+        for (const auto& [hwnd, pics] : ch->shown) {
+            auto it = ch->roots.find(hwnd);
+            if (it == ch->roots.end() || !it->second || !window(hwnd)) continue;
+            for (const auto& pic : pics)
+                if (pic.stamp.surface == s->id) return true;
+        }
+        std::unordered_set<const Resource*> visited;
+        auto walk = [&](auto& self, const Resource& v, int depth) -> bool {
+            if (depth > 64 || !v.whole(vis::Visible, 1) || !visited.insert(&v).second) return false;
+            if (v.type == kSprite) {
+                if (auto b = v.ref(sprite::Brush)) {
+                    const auto cut = b->type == kNineGrid ? b->ref(nine::Source) : nullptr;
+                    const Resource& of = cut ? *cut : *b;
+                    if (of.type == kSurfaceBrush)
+                        if (auto sr = of.ref(brush::Surface); sr && has_surface(*sr)) return true;
+                }
+            }
+            if (auto r = v.ref(vis::Content); r && has_surface(*r)) return true;
+            for (const auto& k : v.children)
+                if (k && self(self, *k, depth + 1)) return true;
+            return false;
+        };
+        for (const auto& [hwnd, root] : ch->roots)
+            if (root && window(hwnd) && walk(walk, *root, 0)) return true;
+    }
+    return false;
 }
 
 // ---- the services -------------------------------------------------------------------------
