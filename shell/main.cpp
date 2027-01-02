@@ -411,7 +411,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR line, int) {
     set_up_folders();
     native::start();
     startup::start();
+    const DWORD wallpaper_cookie = wallpaper::register_desktop();
     loop(desktop);
+    if (wallpaper_cookie) CoRevokeClassObject(wallpaper_cookie);
     OleUninitialize();
     return 0;
 }

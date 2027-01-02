@@ -58,6 +58,9 @@ static BYTE *load(const wchar_t *path, UINT width, UINT height) {
     return pixels;
 }
 
+static wchar_t g_painted[MAX_PATH];  // updated on the desktop thread, not when drawing a thumbnail
+const wchar_t *painted_path() { return g_painted; }
+
 static LPARAM g_size;  // of the screen that it was painted for
 
 static void wallpaper_path(wchar_t (&path)[MAX_PATH]) {
@@ -84,12 +87,12 @@ void paint() {
         bi.bmiHeader.biHeight = -h;
         bi.bmiHeader.biPlanes = 1;
         bi.bmiHeader.biBitCount = 32;
-        SetDIBitsToDevice(dc, 0, 0, static_cast<DWORD>(w), static_cast<DWORD>(h), 0, 0, 0, static_cast<UINT>(h), pixels, &bi,
-                          DIB_RGB_COLORS);
+        if (SetDIBitsToDevice(dc, 0, 0, static_cast<DWORD>(w), static_cast<DWORD>(h), 0, 0, 0, static_cast<UINT>(h), pixels, &bi,
+                          DIB_RGB_COLORS) == h) lstrcpynW(g_painted, path, MAX_PATH);
         HeapFree(GetProcessHeap(), 0, pixels);
     } else {
         RECT all = {0, 0, w, h};
-        FillRect(dc, &all, GetSysColorBrush(COLOR_BACKGROUND));
+        if (FillRect(dc, &all, GetSysColorBrush(COLOR_BACKGROUND))) g_painted[0] = 0;
     }
     ReleaseDC(GetDesktopWindow(), dc);
 }
