@@ -34,3 +34,10 @@ target_include_directories(pntvk BEFORE PRIVATE ${VULKAN})
 target_compile_options(pntvk PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
 target_link_options(pntvk PRIVATE -static-libgcc -static-libstdc++ -s)
 target_link_libraries(pntvk PRIVATE vulkan pthread)
+# pntgpu on OpenGL 3.3 (driver/gpu_gl), experimental, for GPUs without Vulkan. To use it, put it in pntgpu's place.
+# Needs EGL, OpenGL and SPIRV-Cross with its C interface from the system.
+option(POCKETNT_GL_BACKEND "Build pntgpu-gl" OFF)
+if(POCKETNT_GL_BACKEND)
+    add_executable(pntgpu-gl ../../driver/gpu_gl/main.cpp ../../driver/gpu/dxbc.cpp)
+    target_link_libraries(pntgpu-gl PRIVATE EGL OpenGL spirv-cross-c-shared pthread)
+endif()
