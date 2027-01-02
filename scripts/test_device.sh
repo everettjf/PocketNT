@@ -227,6 +227,7 @@ if command -v zig >/dev/null; then
     guest draw9 -ld3d9 -ld3dcompiler_47 -luser32
     guest pipegaps
     guest pipenowait
+    guest credentials -ladvapi32
     guest extendview
     guest handedpipe -municode
     guest codedata
