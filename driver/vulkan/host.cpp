@@ -910,7 +910,24 @@ void serve(Channel& ch) {
                 c.clear();
                 c.start(asked.data(), asked.size());
                 const uint64_t call = c.number();
-                if (call >= uint64_t(Call::Count) || !run(Call(call), c, out)) {
+                if (call == pntvk::kBatchCall) {
+                    const uint64_t count = c.number();
+                    Bytes scratch;
+                    Put<false> discard(scratch);
+                    bool good = !c.failed;
+                    for (uint64_t i = 0; i < count && good; ++i) {
+                        const uint64_t sub = c.number();
+                        scratch.clear();
+                        if (sub >= uint64_t(Call::Count) || !run(Call(sub), c, discard)) {
+                            if (sub < uint64_t(Call::Count)) fprintf(stderr, "[vulkan] %s was not understood\n", kNames[sub]);
+                            good = false;
+                        }
+                    }
+                    if (!good) {
+                        answer.clear();
+                        out.number(0);
+                    }
+                } else if (call >= uint64_t(Call::Count) || !run(Call(call), c, out)) {
                     if (call < uint64_t(Call::Count)) fprintf(stderr, "[vulkan] %s was not understood\n", kNames[call]);
                     answer.clear();
                     out.number(0);

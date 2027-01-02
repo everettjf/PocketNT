@@ -109,48 +109,145 @@ bool exchange(uint32_t lane, uint32_t size, uint32_t more) {
     return true;
 }
 
+constexpr uint32_t kBatchLane = ~0u;
+constexpr size_t kBatchFlushBytes = 512 * 1024;
+
+SRWLOCK g_flush_lock = SRWLOCK_INIT;
+SRWLOCK g_batch_lock = SRWLOCK_INIT;
+Bytes g_batch, g_flush_buf;
+uint32_t g_batch_count = 0;
+volatile uint32_t g_batch_pending = 0;  // queued calls + calls currently in flight
+
+// Only calls that return nothing are batched: a batched call is answered
+// before the host has seen it, so it must have no result to report.
+bool is_batchable(Call call) {
+    switch (call) {
+    case Call::DestroyFence:
+    case Call::DestroySemaphore:
+    case Call::DestroyEvent:
+    case Call::DestroyQueryPool:
+    case Call::ResetQueryPool:
+    case Call::DestroyBuffer:
+    case Call::DestroyBufferView:
+    case Call::DestroyImage:
+    case Call::DestroyImageView:
+    case Call::DestroyShaderModule:
+    case Call::DestroyPipelineCache:
+    case Call::DestroyPipeline:
+    case Call::DestroyPipelineLayout:
+    case Call::DestroySampler:
+    case Call::DestroyDescriptorSetLayout:
+    case Call::DestroyDescriptorPool:
+    case Call::UpdateDescriptorSets:
+    case Call::DestroyFramebuffer:
+    case Call::DestroyRenderPass:
+    case Call::DestroyCommandPool:
+    case Call::FreeCommandBuffers:
+    case Call::DestroySamplerYcbcrConversion:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool send_bytes(uint32_t lane, const uint8_t* p, size_t left, Back& back) {
+    auto& ch = g_channels[lane];
+    do {
+        const uint32_t n = uint32_t(std::min(left, sizeof ch.data));
+        std::memcpy(ch.data, p, n);
+        p += n, left -= n;
+        if (!exchange(lane, n, left != 0)) return false;
+    } while (left);
+    if (!ch.more) {
+        back.start(ch.data, ch.size);
+        return !back.failed && back.number() == 1;
+    }
+    Bytes& in = g_lanes[lane].in;
+    in.clear();
+    for (;;) {
+        std::memcpy(in.add(ch.size), ch.data, ch.size);
+        if (!ch.more) break;
+        if (!exchange(lane, pntvk::kNext, 0)) return false;
+    }
+    back.start(in.data(), in.size());
+    return !back.failed && back.number() == 1;
+}
+
+// Flushes every batched call in FIFO order before a synchronous call runs. Caller holds g_lanes[lane].lock.
+bool flush_batch(uint32_t lane) {
+    if (__atomic_load_n(&g_batch_pending, __ATOMIC_ACQUIRE) == 0) return true;
+    AcquireSRWLockExclusive(&g_flush_lock);
+    uint32_t count = 0;
+    AcquireSRWLockExclusive(&g_batch_lock);
+    if (g_batch_count) {
+        g_flush_buf.clear();
+        g_flush_buf.swap(g_batch);
+        count = g_batch_count;
+        g_batch_count = 0;
+    }
+    ReleaseSRWLockExclusive(&g_batch_lock);
+    bool ok = true;
+    if (count) {
+        const uint64_t n = count;
+        std::memcpy(g_flush_buf.data() + 8, &n, 8);
+        Back reply;
+        ok = send_bytes(lane, g_flush_buf.data(), g_flush_buf.size(), reply);
+        g_flush_buf.clear();
+        __atomic_fetch_sub(&g_batch_pending, count, __ATOMIC_RELEASE);
+    }
+    ReleaseSRWLockExclusive(&g_flush_lock);
+    return ok;
+}
+
 // One call to the host: what is put, and then what comes back.
 class Request : public Put<true> {
 public:
     Back back;
 
-    explicit Request(Call call) : Request(call, take()) {}
-    ~Request() { ReleaseSRWLockExclusive(&g_lanes[lane_].lock); }
+    explicit Request(Call call) : Request(call, is_batchable(call) ? kBatchLane : take()) {}
+    ~Request() {
+        if (lane_ != kBatchLane) ReleaseSRWLockExclusive(&g_lanes[lane_].lock);
+    }
 
     bool go() {
         if (!connect()) return false;
-        auto& ch = g_channels[lane_];
-        const uint8_t* p = to.data();
-        size_t left = to.size();
-        do {
-            const uint32_t n = uint32_t(std::min(left, sizeof ch.data));
-            std::memcpy(ch.data, p, n);
-            p += n, left -= n;
-            if (!exchange(lane_, n, left != 0)) return false;
-        } while (left);
-        if (!ch.more) {
-            back.start(ch.data, ch.size);
-            return !back.failed && ok();
+        if (lane_ == kBatchLane) {
+            AcquireSRWLockExclusive(&g_batch_lock);
+            if (!g_batch_count) {
+                g_batch.clear();
+                const uint64_t hdr[2] = {pntvk::kBatchCall, 0};
+                std::memcpy(g_batch.add(sizeof hdr), hdr, sizeof hdr);
+            }
+            std::memcpy(g_batch.add(to.size()), to.data(), to.size());
+            ++g_batch_count;
+            __atomic_fetch_add(&g_batch_pending, 1u, __ATOMIC_RELEASE);
+            const bool full = g_batch.size() >= kBatchFlushBytes;
+            ReleaseSRWLockExclusive(&g_batch_lock);
+            if (full) {
+                const uint32_t lane = take();
+                const bool ok = flush_batch(lane);
+                ReleaseSRWLockExclusive(&g_lanes[lane].lock);
+                if (!ok) return false;
+            }
+            static const uint64_t kOk = 0;  // VK_SUCCESS
+            back.start(reinterpret_cast<const uint8_t*>(&kOk), sizeof kOk);
+            return true;
         }
-        Bytes& in = g_lanes[lane_].in;
-        in.clear();
-        for (;;) {
-            std::memcpy(in.add(ch.size), ch.data, ch.size);
-            if (!ch.more) break;
-            if (!exchange(lane_, pntvk::kNext, 0)) return false;
-        }
-        back.start(in.data(), in.size());
-        return ok();
+        if (!flush_batch(lane_)) return false;
+        return send_bytes(lane_, to.data(), to.size(), back);
     }
 
 private:
     uint32_t lane_;
 
-    Request(Call call, uint32_t lane) : Put<true>(g_lanes[lane].out), lane_(lane) {
+    Request(Call call, uint32_t lane) : Put<true>(lane == kBatchLane ? batch_scratch() : g_lanes[lane].out), lane_(lane) {
         to.clear();
         number(uint64_t(call));
     }
-    bool ok() { return back.number() == 1; }  // the host could do it
+    static Bytes& batch_scratch() {
+        static thread_local Bytes buf;
+        return buf;
+    }
     static uint32_t take() {
         static std::atomic<uint32_t> next{0};
         static thread_local uint32_t mine = next++ % pntvk::kChannels;

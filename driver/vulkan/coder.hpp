@@ -49,6 +49,11 @@ public:
     size_t size() const { return size_; }
     void clear() { size_ = 0; }
     void cut(size_t to) { size_ = to; }
+    void swap(Bytes& o) {
+        auto* d = data_; data_ = o.data_; o.data_ = d;
+        size_t t = size_; size_ = o.size_; o.size_ = t;
+        t = room_; room_ = o.room_; o.room_ = t;
+    }
 
 private:
     uint8_t* data_ = nullptr;
