@@ -10,6 +10,7 @@
 #define NEEDS(X) X(CREATESHADER, CreateShader) X(SHADERSOURCE, ShaderSource) X(COMPILESHADER, CompileShader) X(GETSHADERINFOLOG, GetShaderInfoLog) X(GETSHADERIV, GetShaderiv) \
     X(CREATEPROGRAM, CreateProgram) X(ATTACHSHADER, AttachShader) X(LINKPROGRAM, LinkProgram) X(GETPROGRAMIV, GetProgramiv) X(GETPROGRAMINFOLOG, GetProgramInfoLog) X(USEPROGRAM, UseProgram) \
     X(GETUNIFORMLOCATION, GetUniformLocation) X(UNIFORM1UI, Uniform1ui) X(UNIFORM1F, Uniform1f) X(PROGRAMUNIFORM4F, ProgramUniform4f) X(GENBUFFERS, GenBuffers) X(BINDBUFFER, BindBuffer) \
+    X(DELETEBUFFERS, DeleteBuffers) X(ISBUFFER, IsBuffer) \
     X(BUFFERDATA, BufferData) X(BUFFERSUBDATA, BufferSubData) X(GETBUFFERSUBDATA, GetBufferSubData) X(MAPBUFFERRANGE, MapBufferRange) X(UNMAPBUFFER, UnmapBuffer) X(COPYBUFFERSUBDATA, CopyBufferSubData) \
     X(BINDBUFFERBASE, BindBufferBase) X(BINDBUFFERRANGE, BindBufferRange) X(GENVERTEXARRAYS, GenVertexArrays) X(BINDVERTEXARRAY, BindVertexArray) X(ENABLEVERTEXATTRIBARRAY, EnableVertexAttribArray) \
     X(DISABLEVERTEXATTRIBARRAY, DisableVertexAttribArray) X(GENFRAMEBUFFERS, GenFramebuffers) X(BINDFRAMEBUFFER, BindFramebuffer) X(FRAMEBUFFERTEXTURE2D, FramebufferTexture2D) \
@@ -74,6 +75,33 @@ static GLuint texture(GLenum internal, int w, int h, int levels = 1) {
 }
 static const char kAll[] = "vvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }";
 static const char kColor[] = "fin vec4 color; out vec4 result; void main() { result = color; }";
+
+static void names() {
+    GLuint b[2];
+    glGenBuffers(2, b);
+    glBindBuffer(GL_ARRAY_BUFFER, b[0]);
+    glBufferData(GL_ARRAY_BUFFER, 256, nullptr, GL_STATIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glDeleteBuffers(1, b);
+    glBindBuffer(GL_ARRAY_BUFFER, b[1]);
+    glBufferData(GL_ARRAY_BUFFER, 256, nullptr, GL_STATIC_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 0, b[1]);
+    well("generated buffers");
+
+    glBindBuffer(GL_ARRAY_BUFFER, b[0]);
+    const GLenum error = glGetError();
+    GLint bound = 0;
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &bound);
+    printf("deleted buffer: %x, exists %d, kept binding %d\n", error, glIsBuffer(b[0]), GLuint(bound) == b[1]);
+
+    glBindBufferRange(GL_UNIFORM_BUFFER, 0, b[0], 0, 16);
+    const GLenum range = glGetError();
+    GLint indexed = 0;
+    glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 0, &indexed);
+    glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &bound);
+    printf("deleted range: %x, kept bindings %d %d\n", range, GLuint(bound) == b[1], GLuint(indexed) == b[1]);
+    glDeleteBuffers(2, b);
+}
 
 static void numbers() {
     // Everything has its place as std430 wants it.
@@ -498,7 +526,7 @@ int main() {
 #undef X
     GLuint array, f, g;
     glGenVertexArrays(1, &array), glBindVertexArray(array), glGenFramebuffers(1, &f), glGenFramebuffers(1, &g);
-    numbers(), groups(), images(g);
+    names(), numbers(), groups(), images(g);
     glBindFramebuffer(GL_FRAMEBUFFER, f), glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture(GL_RGBA8, 64, 64), 0);
     glViewport(0, 0, 64, 64), clear();
     indirect(), drawn(), views(g), state(), functions();
