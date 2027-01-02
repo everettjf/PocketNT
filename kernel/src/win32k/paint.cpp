@@ -321,7 +321,7 @@ void draw_frame(Window* w) {
     if ((style & WS_CAPTION) == WS_CAPTION) {
         // Include the top sizing margin in the visible title bar. The menu
         // and client still start at their original positions.
-        const bool floating = top && !(style & (WS_MINIMIZE | WS_MAXIMIZE)) && !w->view_w && w->opaque_frame() && !w->has_shape;
+        const bool floating = top && !(style & (WS_MINIMIZE | WS_MAXIMIZE)) && !w->view_w && w->usual_frame() && !w->has_shape;
         const i32 cap_top = floating ? r.top + 1 : y0;
         Rect cap{x0, cap_top, x1, (style & WS_MINIMIZE) ? y1 : y0 + dp(23)};
         bool small = (ex & WS_EX_TOOLWINDOW) != 0;
