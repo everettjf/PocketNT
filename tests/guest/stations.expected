@@ -1,0 +1,6 @@
+WinSta0: WinSta0, error 0, closes 1
+winsta0: WinSta0, error 0, closes 1
+nothing: none, error 2, closes -1
+a program with a window: error 0, ready 1
+taskkill: error 0, says 0, the program ended with 3
+[exit 0]
