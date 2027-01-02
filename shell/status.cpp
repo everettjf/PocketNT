@@ -1035,12 +1035,7 @@ static void draw_popup() {
 
     c.panel(px(8), ui::kBorder);
     POINT pt = popup_anchor(l.w, l.h);
-    if (GetTickCount64() - g_opened < ui::kSlideTime) {
-        ui::slide_panel(c, g_popup, pt.x, pt.y + l.h, g_opened);
-    } else {
-        KillTimer(g_popup, kSlide);
-        c.show(g_popup, pt.x, pt.y);
-    }
+    ui::slide_panel(c, g_popup, pt.x, pt.y + l.h + px(12), g_opened);  // it leaves that gap above the taskbar itself
 }
 
 static LRESULT CALLBACK popup_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1069,6 +1064,7 @@ static LRESULT CALLBACK popup_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_TIMER:
             if (wp == kSlide && g_shown) {
+                if (GetTickCount64() - g_opened >= ui::kSlideTime) KillTimer(w, kSlide);
                 draw_popup();
                 return 0;
             }

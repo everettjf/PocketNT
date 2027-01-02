@@ -282,6 +282,7 @@ if command -v zig >/dev/null; then
     guest startscale -luser32
     guest iconplaces -luser32 -lshell32 -lole32 -luuid -ladvapi32
     guest bartip -luser32
+    guest popups -luser32
     guest awake -lpowrprof
     guest shutdownlevel
     guest firstsetup
