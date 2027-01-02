@@ -57,15 +57,29 @@ bool is_database(const std::u16string& name) {
     return std::any_of(std::begin(kDatabases), std::end(kDatabases), [&](auto* d) { return upcase(name) == d; });
 }
 
+// A thing is a single key, but hardware IDs are paths: PCI\VEN_10DE&DEV_2684, or ROOT\BASICDISPLAY.
+bool name_ok(u32 kind, const std::u16string& name) {
+    if (name.empty()) return false;
+    if (kind != kDeviceId) return name.find(u'\\') == std::u16string::npos;
+    for (size_t at = 0;;) {
+        const size_t end = name.find(u'\\', at);
+        const std::u16string part = name.substr(at, end == std::u16string::npos ? name.size() - at : end - at);
+        if (part.empty() || part == u"." || part == u"..") return false;
+        if (end == std::u16string::npos) return true;
+        at = end + 1;
+    }
+}
+
 // The key of a thing: where it is, or where it would be. Empty if there can be none of this name.
 std::u16string key_of(u32 kind, const std::u16string& name) {
-    if (name.empty() || name.find(u'\\') != std::u16string::npos) return {};
-    if (kind == kClass) return u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Class\\" + name;
+    if (name.empty()) return {};
+    if (kind == kClass) return name_ok(kind, name) ? u"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Class\\" + name : std::u16string();
     if (kind == kDatabase) return is_database(name) ? place(kind, name) : std::u16string();
     if (const size_t colon = name.find(u':'); name[0] == u'@' && colon != std::u16string::npos) {
         const std::u16string database = name.substr(1, colon - 1);
-        return is_database(database) && colon + 1 < name.size() ? place(kind, database) + u"\\" + name.substr(colon + 1) : std::u16string();
+        return is_database(database) && name_ok(kind, name.substr(colon + 1)) ? place(kind, database) + u"\\" + name.substr(colon + 1) : std::u16string();
     }
+    if (!name_ok(kind, name)) return {};
     std::u16string path;
     for (auto* database : kDatabases)
         if (find_key(path = place(kind, database) + u"\\" + name)) break;
