@@ -32,6 +32,7 @@ if [ ${#names[@]} -eq 0 ]; then
         [[ $n == _* ]] && continue  # helpers that tests call
         [[ ( $n == imagecow || $n == imagezero ) && -z "${X86:-}" ]] && continue  # PE32 image data
         [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == manufacturing || $n == appxgraph || $n == ctxwhere || $n == dxgpriority || $n == dispmgr || $n == alpcpeersid || $n == pointerqpc || $n == compositionsink || $n == mpeg ) ]] && continue  # the 32-bit MPEG decoder refuses to work, and these know 64-bit processors, structures and DLLs only
+        [[ -n "${X86:-}" && $n == compositorclock ]] && continue  # Windows has no clock for 32-bit programs: c0000005 on a computer, too
         [ -f "tests/guest/$n.expected" ] || [ $update = 1 ] || continue
         names+=("$n")
     done
@@ -342,6 +343,8 @@ if command -v zig >/dev/null; then
     guest deletedresources -ld3d11 -ldxgi -ldxguid -ldcomp -lgdi32 -luser32
     guest menuvisuals -ld3d11 -ldxgi -ldcomp -lgdi32 -luser32
     guest blurbehind -ld3d11 -ldxgi -ldcomp -ldwmapi -lgdi32 -luser32
+    guest sharedtree -ld3d11 -ldxgi -ldxguid -ldcomp -lgdi32 -luser32
+    guest compositorclock
     guest folders -lshell32 -lole32 -luuid
     guest records -lole32 -loleaut32 -luuid
     guest contexts -luser32
