@@ -15,6 +15,7 @@
 #include "../registry.hpp"
 #include "../syscall.hpp"
 #include "../win32k/window.hpp"
+#include "../win32k/logon_handshake.hpp"
 #include "accounts.hpp"
 
 namespace pn {
@@ -121,7 +122,11 @@ void accounts_event(const std::u16string& name) {
 }
 
 void wait_for_logon() {
-    for (int i = 0; i < 700 && win32k::display().accounts != win32k::kAccountsReady; ++i) ::usleep(10000);
+    for (int i = 0; i < 700; ++i) {
+        const auto state = win32k::display().accounts.load();
+        if (state == win32k::kAccountsReady || state == win32k::kAccountsFailed) break;
+        ::usleep(10000);
+    }
 }
 
 void user_announced() { win32k::display().logged_on = 1; }

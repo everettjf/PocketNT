@@ -1,0 +1,5 @@
+process token session: 1
+original LSA user: 1
+original LSA interactive session: 1
+duplicate retains user and authentication: 1
+[exit 0]

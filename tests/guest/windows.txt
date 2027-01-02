@@ -87,3 +87,4 @@ serviceorder  needs services or rights that are set up in another way there
 services      needs services or rights that are set up in another way there
 desktops      about PocketNT's own desktop or its drivers
 bartip        about PocketNT's own desktop or its drivers
+sessionlogon  CI may use a noninteractive or service logon; compare on an interactive Windows desktop instead
