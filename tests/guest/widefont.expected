@@ -1,0 +1,397 @@
+PocketNT Wide -20, width 0
+   16 + 5 high, mean 10, largest 22; box -2 20 20 -4, subscript 13 14 0 3; widths 10 14 20, together 44 21
+   outline: 5 x 12 at 3 12, on 10 0 (44)
+   outline: 20 x 2 at 0 8, on 20 0 (44)
+   drawn, box: 4 x 12 at 3 -12
+   drawn, bar: 20 wide at 0
+   drawn, two boxes: 14 x 12 at 3 -12
+PocketNT Wide -20, width 1
+   16 + 5 high, mean 1, largest 2; box 0 20 2 -4, subscript 1 14 0 3; widths 1 1 2, together 4 21
+   outline: 1 x 12 at 0 12, on 1 0 (44)
+   outline: 2 x 2 at 0 8, on 2 0 (44)
+   drawn, box: nothing
+   drawn, bar: 2 wide at 0
+   drawn, two boxes: nothing
+PocketNT Wide -20, width 4
+   16 + 5 high, mean 4, largest 9; box -1 20 8 -4, subscript 5 14 0 3; widths 4 6 8, together 18 21
+   outline: 2 x 12 at 1 12, on 4 0 (44)
+   outline: 8 x 2 at 0 8, on 8 0 (44)
+   drawn, box: 2 x 12 at 1 -12
+   drawn, bar: 8 wide at 0
+   drawn, two boxes: 6 x 12 at 1 -12
+PocketNT Wide -20, width 10
+   16 + 5 high, mean 10, largest 22; box -2 20 20 -4, subscript 13 14 0 3; widths 10 14 20, together 44 21
+   outline: 5 x 12 at 3 12, on 10 0 (44)
+   outline: 20 x 2 at 0 8, on 20 0 (44)
+   drawn, box: 4 x 12 at 3 -12
+   drawn, bar: 20 wide at 0
+   drawn, two boxes: 14 x 12 at 3 -12
+PocketNT Wide -20, width 25
+   16 + 5 high, mean 25, largest 55; box -5 20 50 -4, subscript 33 14 0 3; widths 26 36 50, together 112 21
+   outline: 14 x 12 at 6 12, on 26 0 (44)
+   outline: 50 x 2 at 0 8, on 50 0 (44)
+   outline twice as wide: 26 x 12 at 13 12, on 52 0 (44)
+   outline twice as wide: 100 x 2 at 0 8, on 100 0 (44)
+   drawn, box: 12 x 12 at 7 -12
+   drawn, bar: 50 wide at 0
+   drawn, two boxes: 38 x 12 at 7 -12
+PocketNT Wide -20, width -25
+   16 + 5 high, mean 25, largest 55; box -5 20 50 -4, subscript 33 14 0 3; widths 26 36 50, together 112 21
+   outline: 14 x 12 at 6 12, on 26 0 (44)
+   outline: 50 x 2 at 0 8, on 50 0 (44)
+   drawn, box: 12 x 12 at 7 -12
+   drawn, bar: 50 wide at 0
+   drawn, two boxes: 38 x 12 at 7 -12
+PocketNT Wide -20, width 100
+   16 + 5 high, mean 100, largest 220; box -20 20 200 -4, subscript 130 14 0 3; widths 104 142 200, together 446 21
+   outline: 52 x 12 at 26 12, on 104 0 (44)
+   outline: 200 x 2 at 0 8, on 200 0 (44)
+   drawn, box: 52 x 12 at 26 -12
+   drawn, bar: 200 wide at 0
+   drawn, two boxes: 156 x 12 at 26 -12
+PocketNT Wide -20, width 400
+   16 + 5 high, mean 400, largest 880; box -80 20 800 -4, subscript 520 14 0 3; widths 416 568 800, together 1784 21
+   outline: 208 x 12 at 104 12, on 416 0 (44)
+   outline: 800 x 2 at 0 8, on 800 0 (44)
+   drawn, box: 208 x 12 at 104 -12
+   drawn, bar: 800 wide at 0
+   drawn, two boxes: 624 x 12 at 104 -12
+PocketNT Wide 22, width 0
+   17 + 5 high, mean 10, largest 23; box -2 21 21 -4, subscript 14 15 0 3; widths 11 15 21, together 47 22
+   outline: 5 x 13 at 3 13, on 11 0 (44)
+   outline: 21 x 2 at 0 8, on 21 0 (44)
+   drawn, box: 5 x 12 at 3 -12
+   drawn, bar: 21 wide at 0
+   drawn, two boxes: 16 x 12 at 3 -12
+PocketNT Wide 22, width 1
+   17 + 5 high, mean 1, largest 2; box 0 21 2 -4, subscript 1 15 0 3; widths 1 1 2, together 4 22
+   outline: 1 x 13 at 0 13, on 1 0 (44)
+   outline: 2 x 2 at 0 8, on 2 0 (44)
+   drawn, box: nothing
+   drawn, bar: 2 wide at 0
+   drawn, two boxes: nothing
+PocketNT Wide 22, width 4
+   17 + 5 high, mean 4, largest 9; box -1 21 8 -4, subscript 5 15 0 3; widths 4 6 8, together 18 22
+   outline: 2 x 13 at 1 13, on 4 0 (44)
+   outline: 8 x 2 at 0 8, on 8 0 (44)
+   drawn, box: 2 x 12 at 1 -12
+   drawn, bar: 8 wide at 0
+   drawn, two boxes: 6 x 12 at 1 -12
+PocketNT Wide 22, width 10
+   17 + 5 high, mean 10, largest 22; box -2 21 20 -4, subscript 13 15 0 3; widths 10 14 20, together 44 22
+   outline: 5 x 13 at 3 13, on 10 0 (44)
+   outline: 20 x 2 at 0 8, on 20 0 (44)
+   drawn, box: 4 x 12 at 3 -12
+   drawn, bar: 20 wide at 0
+   drawn, two boxes: 14 x 12 at 3 -12
+PocketNT Wide 22, width 25
+   17 + 5 high, mean 25, largest 55; box -5 21 50 -4, subscript 33 15 0 3; widths 26 36 50, together 112 22
+   outline: 14 x 13 at 6 13, on 26 0 (44)
+   outline: 50 x 2 at 0 8, on 50 0 (44)
+   outline twice as wide: 26 x 13 at 13 13, on 52 0 (44)
+   outline twice as wide: 100 x 2 at 0 8, on 100 0 (44)
+   drawn, box: 12 x 12 at 7 -12
+   drawn, bar: 50 wide at 0
+   drawn, two boxes: 38 x 12 at 7 -12
+PocketNT Wide 22, width -25
+   17 + 5 high, mean 25, largest 55; box -5 21 50 -4, subscript 33 15 0 3; widths 26 36 50, together 112 22
+   outline: 14 x 13 at 6 13, on 26 0 (44)
+   outline: 50 x 2 at 0 8, on 50 0 (44)
+   drawn, box: 12 x 12 at 7 -12
+   drawn, bar: 50 wide at 0
+   drawn, two boxes: 38 x 12 at 7 -12
+PocketNT Wide 22, width 100
+   17 + 5 high, mean 100, largest 220; box -20 21 200 -4, subscript 130 15 0 3; widths 104 142 200, together 446 22
+   outline: 52 x 13 at 26 13, on 104 0 (44)
+   outline: 200 x 2 at 0 8, on 200 0 (44)
+   drawn, box: 52 x 12 at 26 -12
+   drawn, bar: 200 wide at 0
+   drawn, two boxes: 156 x 12 at 26 -12
+PocketNT Wide 22, width 400
+   17 + 5 high, mean 400, largest 880; box -80 21 800 -4, subscript 520 15 0 3; widths 416 568 800, together 1784 22
+   outline: 208 x 13 at 104 13, on 416 0 (44)
+   outline: 800 x 2 at 0 8, on 800 0 (44)
+   drawn, box: 208 x 12 at 104 -12
+   drawn, bar: 800 wide at 0
+   drawn, two boxes: 624 x 12 at 104 -12
+PocketNT Wide 23, width 0
+   18 + 5 high, mean 11, largest 24; box -2 22 22 -4, subscript 14 15 0 3; widths 11 16 22, together 49 23
+   outline: 6 x 13 at 3 13, on 11 0 (44)
+   outline: 22 x 2 at 0 9, on 22 0 (44)
+   drawn, box: 5 x 13 at 3 -13
+   drawn, bar: 22 wide at 0
+   drawn, two boxes: 16 x 13 at 3 -13
+PocketNT Wide 23, width 1
+   18 + 5 high, mean 1, largest 2; box 0 22 2 -4, subscript 1 15 0 3; widths 1 1 2, together 4 23
+   outline: 1 x 13 at 0 13, on 1 0 (44)
+   outline: 2 x 2 at 0 9, on 2 0 (44)
+   drawn, box: nothing
+   drawn, bar: 2 wide at 0
+   drawn, two boxes: nothing
+PocketNT Wide 23, width 4
+   18 + 5 high, mean 4, largest 9; box -1 22 8 -4, subscript 5 15 0 3; widths 4 6 8, together 18 23
+   outline: 2 x 13 at 1 13, on 4 0 (44)
+   outline: 8 x 2 at 0 9, on 8 0 (44)
+   drawn, box: 2 x 13 at 1 -13
+   drawn, bar: 8 wide at 0
+   drawn, two boxes: 6 x 13 at 1 -13
+PocketNT Wide 23, width 10
+   18 + 5 high, mean 10, largest 22; box -2 22 20 -4, subscript 13 15 0 3; widths 10 14 20, together 44 23
+   outline: 5 x 13 at 3 13, on 10 0 (44)
+   outline: 20 x 2 at 0 9, on 20 0 (44)
+   drawn, box: 4 x 13 at 3 -13
+   drawn, bar: 20 wide at 0
+   drawn, two boxes: 14 x 13 at 3 -13
+PocketNT Wide 23, width 25
+   18 + 5 high, mean 25, largest 55; box -5 22 50 -4, subscript 33 15 0 3; widths 26 36 50, together 112 23
+   outline: 14 x 13 at 6 13, on 26 0 (44)
+   outline: 50 x 2 at 0 9, on 50 0 (44)
+   outline twice as wide: 26 x 13 at 13 13, on 52 0 (44)
+   outline twice as wide: 100 x 2 at 0 9, on 100 0 (44)
+   drawn, box: 12 x 13 at 7 -13
+   drawn, bar: 50 wide at 0
+   drawn, two boxes: 38 x 13 at 7 -13
+PocketNT Wide 23, width -25
+   18 + 5 high, mean 25, largest 55; box -5 22 50 -4, subscript 33 15 0 3; widths 26 36 50, together 112 23
+   outline: 14 x 13 at 6 13, on 26 0 (44)
+   outline: 50 x 2 at 0 9, on 50 0 (44)
+   drawn, box: 12 x 13 at 7 -13
+   drawn, bar: 50 wide at 0
+   drawn, two boxes: 38 x 13 at 7 -13
+PocketNT Wide 23, width 100
+   18 + 5 high, mean 100, largest 220; box -20 22 200 -4, subscript 130 15 0 3; widths 104 142 200, together 446 23
+   outline: 52 x 13 at 26 13, on 104 0 (44)
+   outline: 200 x 2 at 0 9, on 200 0 (44)
+   drawn, box: 52 x 13 at 26 -13
+   drawn, bar: 200 wide at 0
+   drawn, two boxes: 156 x 13 at 26 -13
+PocketNT Wide 23, width 400
+   18 + 5 high, mean 400, largest 880; box -80 22 800 -4, subscript 520 15 0 3; widths 416 568 800, together 1784 23
+   outline: 208 x 13 at 104 13, on 416 0 (44)
+   outline: 800 x 2 at 0 9, on 800 0 (44)
+   drawn, box: 208 x 13 at 104 -13
+   drawn, bar: 800 wide at 0
+   drawn, two boxes: 624 x 13 at 104 -13
+PocketNT Wide -50, width 0
+   40 + 13 high, mean 25, largest 55; box -5 50 50 -10, subscript 33 35 0 7; widths 26 36 50, together 112 53
+   outline: 14 x 30 at 6 30, on 26 0 (44)
+   outline: 50 x 5 at 0 20, on 50 0 (44)
+   drawn, box: 12 x 30 at 7 -30
+   drawn, bar: 50 wide at 0
+   drawn, two boxes: 38 x 30 at 7 -30
+PocketNT Wide -50, width 1
+   40 + 13 high, mean 1, largest 2; box 0 50 2 -10, subscript 1 35 0 7; widths 1 1 2, together 4 53
+   outline: 1 x 30 at 0 30, on 1 0 (44)
+   outline: 2 x 5 at 0 20, on 2 0 (44)
+   drawn, box: nothing
+   drawn, bar: 2 wide at 0
+   drawn, two boxes: nothing
+PocketNT Wide -50, width 4
+   40 + 13 high, mean 4, largest 9; box -1 50 8 -10, subscript 5 35 0 7; widths 4 6 8, together 18 53
+   outline: 2 x 30 at 1 30, on 4 0 (44)
+   outline: 8 x 5 at 0 20, on 8 0 (44)
+   drawn, box: 2 x 30 at 1 -30
+   drawn, bar: 8 wide at 0
+   drawn, two boxes: 6 x 30 at 1 -30
+PocketNT Wide -50, width 10
+   40 + 13 high, mean 10, largest 22; box -2 50 20 -10, subscript 13 35 0 7; widths 10 14 20, together 44 53
+   outline: 5 x 30 at 3 30, on 10 0 (44)
+   outline: 20 x 5 at 0 20, on 20 0 (44)
+   drawn, box: 4 x 30 at 3 -30
+   drawn, bar: 20 wide at 0
+   drawn, two boxes: 14 x 30 at 3 -30
+PocketNT Wide -50, width 25
+   40 + 13 high, mean 25, largest 55; box -5 50 50 -10, subscript 33 35 0 7; widths 26 36 50, together 112 53
+   outline: 14 x 30 at 6 30, on 26 0 (44)
+   outline: 50 x 5 at 0 20, on 50 0 (44)
+   outline twice as wide: 26 x 30 at 13 30, on 52 0 (44)
+   outline twice as wide: 100 x 5 at 0 20, on 100 0 (44)
+   drawn, box: 12 x 30 at 7 -30
+   drawn, bar: 50 wide at 0
+   drawn, two boxes: 38 x 30 at 7 -30
+PocketNT Wide -50, width -25
+   40 + 13 high, mean 25, largest 55; box -5 50 50 -10, subscript 33 35 0 7; widths 26 36 50, together 112 53
+   outline: 14 x 30 at 6 30, on 26 0 (44)
+   outline: 50 x 5 at 0 20, on 50 0 (44)
+   drawn, box: 12 x 30 at 7 -30
+   drawn, bar: 50 wide at 0
+   drawn, two boxes: 38 x 30 at 7 -30
+PocketNT Wide -50, width 100
+   40 + 13 high, mean 100, largest 220; box -20 50 200 -10, subscript 130 35 0 7; widths 104 142 200, together 446 53
+   outline: 52 x 30 at 26 30, on 104 0 (44)
+   outline: 200 x 5 at 0 20, on 200 0 (44)
+   drawn, box: 52 x 30 at 26 -30
+   drawn, bar: 200 wide at 0
+   drawn, two boxes: 156 x 30 at 26 -30
+PocketNT Wide -50, width 400
+   40 + 13 high, mean 400, largest 880; box -80 50 800 -10, subscript 520 35 0 7; widths 416 568 800, together 1784 53
+   outline: 208 x 30 at 104 30, on 416 0 (44)
+   outline: 800 x 5 at 0 20, on 800 0 (44)
+   drawn, box: 208 x 30 at 104 -30
+   drawn, bar: 800 wide at 0
+   drawn, two boxes: 624 x 30 at 104 -30
+PocketNT Sizes -27, width 0
+   22 + 7 high, mean 13, largest 30; box -3 27 27 -5, subscript 18 19 0 4; widths 15 20 28, together 63 29
+   outline: 7 x 16 at 4 16, on 15 0 (44)
+   outline: 27 x 3 at 0 11, on 28 0 (44)
+PocketNT Sizes -27, width 6
+   22 + 7 high, mean 6, largest 13; box -1 27 12 -5, subscript 8 19 0 4; widths 6 9 12, together 27 29
+   outline: 3 x 16 at 2 16, on 6 0 (44)
+   outline: 12 x 3 at 0 11, on 12 0 (44)
+PocketNT Sizes -27, width 10
+   22 + 7 high, mean 10, largest 22; box -2 27 20 -5, subscript 13 19 0 4; widths 10 14 20, together 44 29
+   outline: 5 x 16 at 3 16, on 10 0 (44)
+   outline: 20 x 3 at 0 11, on 20 0 (44)
+PocketNT Sizes -27, width 11
+   22 + 7 high, mean 11, largest 24; box -2 27 22 -5, subscript 14 19 0 4; widths 11 16 22, together 49 29
+   outline: 6 x 16 at 3 16, on 11 0 (44)
+   outline: 22 x 3 at 0 11, on 22 0 (44)
+PocketNT Sizes -27, width 12
+   22 + 7 high, mean 12, largest 26; box -2 27 24 -5, subscript 16 19 0 4; widths 12 17 24, together 53 29
+   outline: 6 x 16 at 3 16, on 12 0 (44)
+   outline: 24 x 3 at 0 11, on 24 0 (44)
+PocketNT Sizes -27, width 13
+   22 + 7 high, mean 13, largest 30; box -3 27 27 -5, subscript 18 19 0 4; widths 15 20 28, together 63 29
+   outline: 7 x 16 at 4 16, on 15 0 (44)
+   outline: 27 x 3 at 0 11, on 28 0 (44)
+PocketNT Sizes -27, width 15
+   22 + 7 high, mean 15, largest 33; box -3 27 30 -5, subscript 19 19 0 4; widths 16 21 30, together 67 29
+   outline: 8 x 16 at 4 16, on 16 0 (44)
+   outline: 30 x 3 at 0 11, on 30 0 (44)
+PocketNT Sizes -27, width 16
+   22 + 7 high, mean 16, largest 35; box -3 27 32 -5, subscript 21 19 0 4; widths 17 23 32, together 72 29
+   outline: 8 x 16 at 4 16, on 17 0 (44)
+   outline: 32 x 3 at 0 11, on 32 0 (44)
+PocketNT Sizes -31, width 0
+   25 + 8 high, mean 16, largest 34; box -3 31 31 -6, subscript 20 22 0 4; widths 16 22 31, together 69 33
+   outline: 8 x 19 at 4 19, on 16 0 (44)
+   outline: 31 x 3 at 0 12, on 31 0 (44)
+PocketNT Sizes -31, width 6
+   25 + 8 high, mean 6, largest 13; box -1 31 12 -6, subscript 8 22 0 4; widths 6 9 12, together 27 33
+   outline: 3 x 19 at 2 19, on 6 0 (44)
+   outline: 12 x 3 at 0 12, on 12 0 (44)
+PocketNT Sizes -31, width 10
+   25 + 8 high, mean 10, largest 22; box -2 31 20 -6, subscript 13 22 0 4; widths 10 14 20, together 44 33
+   outline: 5 x 19 at 3 19, on 10 0 (44)
+   outline: 20 x 3 at 0 12, on 20 0 (44)
+PocketNT Sizes -31, width 11
+   25 + 8 high, mean 11, largest 24; box -2 31 22 -6, subscript 14 22 0 4; widths 11 16 22, together 49 33
+   outline: 6 x 19 at 3 19, on 11 0 (44)
+   outline: 22 x 3 at 0 12, on 22 0 (44)
+PocketNT Sizes -31, width 12
+   25 + 8 high, mean 12, largest 26; box -2 31 24 -6, subscript 16 22 0 4; widths 12 17 24, together 53 33
+   outline: 6 x 19 at 3 19, on 12 0 (44)
+   outline: 24 x 3 at 0 12, on 24 0 (44)
+PocketNT Sizes -31, width 13
+   25 + 8 high, mean 13, largest 29; box -3 31 26 -6, subscript 17 22 0 4; widths 14 18 26, together 58 33
+   outline: 7 x 19 at 3 19, on 14 0 (44)
+   outline: 26 x 3 at 0 12, on 26 0 (44)
+PocketNT Sizes -31, width 15
+   25 + 8 high, mean 15, largest 33; box -3 31 30 -6, subscript 19 22 0 4; widths 16 21 30, together 67 33
+   outline: 8 x 19 at 4 19, on 16 0 (44)
+   outline: 30 x 3 at 0 12, on 30 0 (44)
+PocketNT Sizes -31, width 16
+   25 + 8 high, mean 16, largest 34; box -3 31 31 -6, subscript 20 22 0 4; widths 16 22 31, together 69 33
+   outline: 8 x 19 at 4 19, on 16 0 (44)
+   outline: 31 x 3 at 0 12, on 31 0 (44)
+PocketNT Sizes 22, width 0
+   17 + 5 high, mean 10, largest 23; box -2 21 21 -4, subscript 14 15 0 3; widths 12 16 22, together 50 22
+   outline: 5 x 13 at 3 13, on 12 0 (44)
+   outline: 21 x 2 at 0 8, on 22 0 (44)
+PocketNT Sizes 22, width 6
+   17 + 5 high, mean 6, largest 13; box -1 21 12 -4, subscript 8 15 0 3; widths 6 9 12, together 27 22
+   outline: 3 x 13 at 2 13, on 6 0 (44)
+   outline: 12 x 2 at 0 8, on 12 0 (44)
+PocketNT Sizes 22, width 10
+   17 + 5 high, mean 10, largest 23; box -2 21 21 -4, subscript 14 15 0 3; widths 12 16 22, together 50 22
+   outline: 5 x 13 at 3 13, on 12 0 (44)
+   outline: 21 x 2 at 0 8, on 22 0 (44)
+PocketNT Sizes 22, width 11
+   17 + 5 high, mean 11, largest 24; box -2 21 22 -4, subscript 14 15 0 3; widths 11 16 22, together 49 22
+   outline: 6 x 13 at 3 13, on 11 0 (44)
+   outline: 22 x 2 at 0 8, on 22 0 (44)
+PocketNT Sizes 22, width 12
+   17 + 5 high, mean 12, largest 26; box -2 21 24 -4, subscript 16 15 0 3; widths 13 17 24, together 54 22
+   outline: 6 x 13 at 3 13, on 13 0 (44)
+   outline: 24 x 2 at 0 8, on 24 0 (44)
+PocketNT Sizes 22, width 13
+   17 + 5 high, mean 13, largest 29; box -3 21 26 -4, subscript 17 15 0 3; widths 14 19 26, together 59 22
+   outline: 7 x 13 at 3 13, on 14 0 (44)
+   outline: 26 x 2 at 0 8, on 26 0 (44)
+PocketNT Sizes 22, width 15
+   17 + 5 high, mean 15, largest 33; box -3 21 30 -4, subscript 20 15 0 3; widths 16 21 30, together 67 22
+   outline: 8 x 13 at 4 13, on 16 0 (44)
+   outline: 30 x 2 at 0 8, on 30 0 (44)
+PocketNT Sizes 22, width 16
+   17 + 5 high, mean 16, largest 35; box -3 21 32 -4, subscript 21 15 0 3; widths 17 23 32, together 72 22
+   outline: 9 x 13 at 4 13, on 17 0 (44)
+   outline: 32 x 2 at 0 8, on 32 0 (44)
+bold, slanted and turned, width 30
+   bold
+   outline: 16 x 12 at 8 12, on 32 0 (44)
+   outline: 61 x 2 at 0 8, on 61 0 (44)
+   bold, box: 16 x 12 at 8 -12
+   bold, bar: 61 wide at 0
+   bold, two boxes: 48 x 12 at 8 -12
+   slanted
+   outline: 28 x 12 at 8 12, on 31 0 (44)
+   outline: 62 x 2 at 6 8, on 60 0 (44)
+   turned by 90
+   outline: 12 x 15 at -12 23, on 0 -31 (44)
+   outline: 2 x 60 at -8 60, on 0 -60 (44)
+   turned by 90, box: 12 x 15 at -12 -23
+   turned by 90, bar: 2 wide at -8
+   turned by 90, two boxes: 12 x 46 at -12 -54
+   turned by 30
+   outline: 19 x 18 at 1 22, on 27 -16 (44)
+   outline: 53 x 32 at -4 37, on 52 -30 (44)
+width 0 in a world of 10 x 1
+   outline: 52 x 12 at 26 12, on 104 0 (44)
+   outline: 200 x 2 at 0 8, on 200 0 (44)
+   drawn, box: 52 x 12 at 26 -12
+   drawn, bar: 200 wide at 0
+   drawn, two boxes: 152 x 12 at 26 -12
+width 0 in a world of 1 x 3
+   outline: 5 x 36 at 3 36, on 10 0 (44)
+   outline: 20 x 6 at 0 24, on 20 0 (44)
+   drawn, box: 4 x 36 at 3 -36
+   drawn, bar: 20 wide at 0
+   drawn, two boxes: 14 x 36 at 3 -36
+width 0 in a world of 5 x 2
+   outline: 26 x 24 at 13 24, on 52 0 (44)
+   outline: 100 x 4 at 0 16, on 100 0 (44)
+   drawn, box: 26 x 24 at 13 -24
+   drawn, bar: 100 wide at 0
+   drawn, two boxes: 76 x 24 at 13 -24
+width 0 in a world of 0.5 x 2
+   outline: 3 x 24 at 1 24, on 5 0 (44)
+   outline: 10 x 4 at 0 16, on 10 0 (44)
+   drawn, box: 2 x 24 at 2 -24
+   drawn, bar: 10 wide at 0
+   drawn, two boxes: 7 x 24 at 2 -24
+width 25 in a world of 10 x 1
+   outline: 130 x 12 at 65 12, on 260 0 (44)
+   outline: 500 x 2 at 0 8, on 500 0 (44)
+   drawn, box: 130 x 12 at 65 -12
+   drawn, bar: 500 wide at 0
+   drawn, two boxes: 390 x 12 at 65 -12
+width 25 in a world of 1 x 3
+   outline: 14 x 36 at 6 36, on 26 0 (44)
+   outline: 50 x 6 at 0 24, on 50 0 (44)
+   drawn, box: 12 x 36 at 7 -36
+   drawn, bar: 50 wide at 0
+   drawn, two boxes: 38 x 36 at 7 -36
+width 25 in a world of 5 x 2
+   outline: 66 x 24 at 32 24, on 130 0 (44)
+   outline: 250 x 4 at 0 16, on 250 0 (44)
+   drawn, box: 64 x 24 at 33 -24
+   drawn, bar: 250 wide at 0
+   drawn, two boxes: 194 x 24 at 33 -24
+width 25 in a world of 0.5 x 2
+   outline: 7 x 24 at 3 24, on 13 0 (44)
+   outline: 25 x 4 at 0 16, on 25 0 (44)
+   drawn, box: 5 x 24 at 4 -24
+   drawn, bar: 25 wide at 0
+   drawn, two boxes: 18 x 24 at 4 -24
+exit code 0
+[exit 0]
