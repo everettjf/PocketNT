@@ -294,6 +294,36 @@ struct Owner : IUnknown {  // of a tracker: it is told where that is
     }
 };
 
+static const GUID kCompositor6 = {0x7A38B2BD, 0xCEC8, 0x4EEB, {0x83, 0x0F, 0xD8, 0xD0, 0x7A, 0xED, 0xEB, 0xC3}};
+static const GUID kGeometry = {0xE985217C, 0x6A17, 0x4207, {0xAB, 0xD8, 0x5F, 0xD3, 0xDD, 0x61, 0x2A, 0x9D}};
+static const GUID kPath = {0x66DA1D5F, 0x2E10, 0x4F22, {0x8A, 0x06, 0x0A, 0x81, 0x51, 0x91, 0x9E, 0x60}};
+static const GUID kPaths = {0x9C1E8C6A, 0x0F33, 0x4751, {0x94, 0x37, 0xEB, 0x3F, 0xB9, 0xD3, 0xAB, 0x07}};
+static const GUID kSource = {0xCAFF7902, 0x670C, 0x4181, {0xA6, 0x24, 0xDA, 0x97, 0x72, 0x03, 0xB8, 0x45}};
+static const GUID kSourceInterop = {0x0657AF73, 0x53FD, 0x47CF, {0x84, 0xFF, 0xC8, 0x49, 0x2D, 0x2A, 0x80, 0xA3}};
+
+// A geometry of Direct2D for Windows.UI.Composition.
+struct Shape : IUnknown {
+    struct Interop : IUnknown {
+        Shape* of;
+        HRESULT STDMETHODCALLTYPE QueryInterface(const GUID& id, void** out) override { return of->QueryInterface(id, out); }
+        ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
+        ULONG STDMETHODCALLTYPE Release() override { return 1; }
+        virtual HRESULT STDMETHODCALLTYPE GetGeometry(ID2D1Geometry** out) { return of->geometry->AddRef(), *out = of->geometry, S_OK; }
+        virtual HRESULT STDMETHODCALLTYPE TryGetGeometryUsingFactory(ID2D1Factory*, ID2D1Geometry** out) { return *out = nullptr, S_OK; }
+    } interop;
+    ID2D1Geometry* geometry;
+    explicit Shape(ID2D1Geometry* g) : geometry(g) { interop.of = this; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(const GUID& id, void** out) override {
+        *out = id == kSourceInterop ? static_cast<void*>(&interop) : id == __uuidof(IUnknown) || id == __uuidof(IAgileObject) || id == kSource ? this : nullptr;
+        return *out ? S_OK : E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    virtual HRESULT STDMETHODCALLTYPE GetIids(ULONG* n, GUID** ids) { return *n = 0, *ids = nullptr, S_OK; }
+    virtual HRESULT STDMETHODCALLTYPE GetRuntimeClassName(void** name) { return *name = nullptr, S_OK; }
+    virtual HRESULT STDMETHODCALLTYPE GetTrustLevel(int* level) { return *level = 0, S_OK; }
+};
+
 static int compositor(const char* mode = nullptr) {
     const auto only = [&](const char* name) { return mode && !strcmp(mode, name); };
     HWND h = make("Windows.UI.Composition");
@@ -527,6 +557,74 @@ static int compositor(const char* mode = nullptr) {
         };
         bool ok = sample("red through coverage", {255,255,0,0});
         ok &= sample("green through coverage", {255,0,255,0});
+        ReleaseDC(0, screen);
+        DestroyWindow(h);
+        return !ok;
+    }
+    if (only("--geometric-clip")) {
+        // Blue sprites over white, each cut to a shape: what is outside of it stays white.
+        ID2D1Factory* shapes;
+        void* paths;
+        CK(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &shapes));
+        CK(factory(Name(L"Windows.UI.Composition.CompositionPath"), kPaths, &paths));
+        place(sprite(colour({255,255,255,255}), all), 0, 0, 320);
+        HDC screen = GetDC(0);
+        POINT origin{};
+        ClientToScreen(h, &origin);
+        using Sink = ID2D1GeometrySink;
+        bool ok = true;
+        int n = 0;
+        // `want` has a letter for each of five points: b for blue, w for white.
+        auto shape = [&](const char* name, auto&& make, const POINT (&at)[5], const char* want, float scale = 1) {
+            ID2D1PathGeometry* g;
+            Sink* sink;
+            void *path, *geometry, *cut;
+            CK(shapes->CreatePathGeometry(&g));
+            CK(g->Open(&sink));
+            make(sink);
+            CK(sink->Close());
+            CK(call(paths, 6, new Shape(g), &path));                                  // Create
+            CK(call(as(c, kCompositor5), 17, path, &geometry));                       // CreatePathGeometryWithPath
+            CK(call(as(c, kCompositor6), 7, as(geometry, kGeometry), &cut));          // CreateGeometricClipWithGeometry
+            const int x = 10 + n % 4 * 70, y = 10 + n / 4 * 70;
+            ++n;
+            void* v = place(sprite(colour({255,0,0,255}), all), float(x), float(y), 60 / scale);
+            if (scale != 1) CK(call(v, 34, V3{scale, scale, 1}));                     // Scale
+            CK(call(v, 15, as(cut, kClip)));                                          // Clip
+            char got[6] = {};
+            const char* committed = commit();
+            for (int i = 0; i < 5; ++i) {
+                const COLORREF q = GetPixel(screen, origin.x + x + at[i].x, origin.y + y + at[i].y);
+                got[i] = q == RGB(0,0,255) ? 'b' : q == RGB(255,255,255) ? 'w' : '?';
+            }
+            const bool pass = !strcmp(got, want) && !strcmp(committed, "complete");
+            printf("%s: %s", name, pass ? "PASS\n" : "FAIL ");
+            if (!pass) printf("%s\n", got), ok = false;
+            return 0;
+        };
+        auto box = [](Sink* s, float l, float t, float r, float b, D2D1_FIGURE_BEGIN begin = D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END end = D2D1_FIGURE_END_CLOSED) {
+            s->BeginFigure({l, t}, begin);
+            s->AddLine({r, t}), s->AddLine({r, b}), s->AddLine({l, b});
+            s->EndFigure(end);
+        };
+        auto frame = [&](Sink* s) { box(s, 0, 0, 60, 60), box(s, 4, 4, 56, 56); };
+        const POINT across[5] = {{1, 30}, {5, 30}, {30, 30}, {54, 30}, {58, 30}};
+        shape("a border", frame, across, "bwwwb");
+        shape("the same, winding", [&](Sink* s) { s->SetFillMode(D2D1_FILL_MODE_WINDING), frame(s); }, across, "bbbbb");
+        shape("a hollow figure and an open one", [&](Sink* s) {
+            box(s, 0, 0, 28, 60, D2D1_FIGURE_BEGIN_HOLLOW), box(s, 32, 0, 60, 60, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_OPEN);
+        }, across, "wwwbb");
+        const POINT corners[5] = {{1, 1}, {58, 1}, {30, 1}, {30, 30}, {1, 58}};
+        shape("curves", [&](Sink* s) {
+            s->BeginFigure({0, 30}, D2D1_FIGURE_BEGIN_FILLED);
+            s->AddBezier({{0, 10}, {10, 0}, {30, 0}});                                // the upper left
+            s->AddQuadraticBezier({{60, 0}, {60, 30}});                               // the upper right
+            s->AddArc({{30, 60}, {30, 30}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL});
+            s->AddLine({0, 60});
+            s->EndFigure(D2D1_FIGURE_END_CLOSED);
+        }, corners, "wwbbb");
+        shape("twice as large", [&](Sink* s) { box(s, 0, 0, 30, 30), box(s, 2, 2, 28, 28); }, across, "bwwwb", 2);
+        shape("nothing in it", [&](Sink*) {}, across, "wwwww");
         ReleaseDC(0, screen);
         DestroyWindow(h);
         return !ok;
