@@ -565,7 +565,7 @@ struct Index {
   private async finishImageInspection(): Promise<void> {
     this.busy = true;
     const log = await fs.readText(this.home + '/image-editions.log', { length: 128 * 1024 }).catch(() => '');
-    const edition = professionalEdition(log);
+    const edition = professionalEdition(log, this.selectedImage().culture);
     this.inspecting = false;
     this.busy = false;
     if (!edition) {

@@ -12,8 +12,10 @@ export class WindowsImage {
   readonly sha256: string;
   readonly filename: string;
   readonly url: string;
+  readonly culture: string;
 
   constructor(language: string, name: string, id: string, culture: string, size: number, sha256: string) {
+    this.culture = culture;
     this.language = language;
     this.name = name;
     this.size = size;
@@ -64,8 +66,14 @@ export const WINDOWS_IMAGES: WindowsImage[] = [
     '982b22a43059c6800b8026e8b1ca1942b3a97663843d2fab0ee23151b690e757'),
 ];
 
-export function defaultWindowsImage(): number {
-  const locale = i18n.System.getSystemLanguage();
-  const language = locale.startsWith('zh-Hant') ? 'zh-Hant' : locale.split('-')[0];
+export function defaultWindowsImage(locale: string = i18n.System.getSystemLanguage()): number {
+  const parts = locale.trim().toLowerCase().split(/[-_]/);
+  let language = parts[0];
+  if (language === 'zh') {
+    const scriptOrRegion = parts[1];
+    if (scriptOrRegion === 'hant' || scriptOrRegion === 'tw' || scriptOrRegion === 'hk' || scriptOrRegion === 'mo') {
+      language = 'zh-Hant';
+    }
+  }
   return Math.max(0, WINDOWS_IMAGES.findIndex((image: WindowsImage) => image.language === language));
 }
