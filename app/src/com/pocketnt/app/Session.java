@@ -108,6 +108,10 @@ final class Session implements Link.Listener {
         phoneStatus.push(false);
     }
 
+    void tellTouchScreen() {
+        if (link != null) link.touchScreen(app.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean(PanelActivity.PREF_TOUCHES, false));
+    }
+
     ExternalOutput external() {
         return external;
     }
@@ -165,6 +169,7 @@ final class Session implements Link.Listener {
             tellBattery();
         }
         gamepads.tellAll();
+        tellTouchScreen();
         SessionService.start(app);
         external.startMonitoring();
         phoneStatus.startMonitoring();

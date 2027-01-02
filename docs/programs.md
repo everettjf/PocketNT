@@ -69,6 +69,7 @@ needs 0.6.6 on both phones; on the Pixel 6, FilmCraft and EffectCraft do too.
 | [HandBrake](https://handbrake.fr/) | 1.12.0 | the ARM64 zip. Needs [.NET 10](#net) |
 | [Firefox](https://www.mozilla.org/firefox/) | 162.0.2 | the ARM64 installer. Before 0.2.5, with *Take out the program*; see [below](#installers). Windows' H.264 decoder does not run in it |
 | [LibreOffice](https://www.libreoffice.org/) | 26.8.4 | the ARM64 MSI. Takes about 15 minutes to install. Its test makes a text, a sheet, slides and a drawing, saves them as OpenDocument, Microsoft Office and PDF files, and reads them again |
+| [ONLYOFFICE](https://www.onlyoffice.com/desktop) | 10.0.0 | the ARM64 zip, **from 0.6.6 on**. Edits Word, Excel and PowerPoint files without an account. Needs the [Visual C++ libraries](#visual-c-libraries) |
 | [Bandizip](https://www.bandisoft.com/bandizip/) | December 2026 | the ARM64 installer is an x86 program: unpack it with 7-Zip and rename `Bandizip.a64.exe` to `Bandizip.exe` |
 | [Everything](https://www.voidtools.com/) | 1.4.1.1032 | the ARM64 zip |
 | [KeePassXC](https://keepassxc.org/) | 2.8.0 | the ARM64 zip |
@@ -194,7 +195,7 @@ version where there is one: it starts faster and needs less memory.
 | [MetaTrader 5](https://www.metatrader5.com/) | its installer | installs; charts and lists, with scroll bars since 0.2.11. We did not sign in; a user did, and orders on a demo account work ([#1033](https://github.com/everettjf/PocketNT/issues/1033)) |
 | [PotPlayer](https://potplayer.daum.net/) | the 64-bit installer | plays video in the right colours, since 0.2.11 |
 | [ShareX](https://getsharex.com/) 22.5.0 | the portable x64 zip | captures a region of the screen, since 0.2.11 |
-| Tinycorder 1.5.1 | the portable x64 zip | records the screen into an MP4 file, from 0.6.5 on. Of 30 pictures a second about half were left out |
+| [Tinycorder](https://github.com/25Dark25/Tinycorder) 1.5.1 | the portable x64 zip | records the screen into an MP4 file, from 0.6.5 on. Of 30 pictures a second about half were left out |
 | [WinRust](https://github.com/HuhDept/WinRust) 0.9.1 | its installer | a desktop of its own: taskbar, Start and file manager work. Its file search **does not get installed**: it needs the Task Scheduler |
 
 ## For x86 (32-bit)

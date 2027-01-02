@@ -30,8 +30,8 @@ if [ ${#names[@]} -eq 0 ]; then
     for f in tests/guest/*.cmd; do
         n=$(basename "$f" .cmd)
         [[ $n == _* ]] && continue  # helpers that tests call
-        [[ $n == imagecow && -z "${X86:-}" ]] && continue  # PE32 image data
-        [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == manufacturing || $n == appxgraph || $n == ctxwhere || $n == dxgpriority || $n == dispmgr ) ]] && continue  # these know 64-bit processors, structures and DLLs only
+        [[ ( $n == imagecow || $n == imagezero ) && -z "${X86:-}" ]] && continue  # PE32 image data
+        [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == manufacturing || $n == appxgraph || $n == ctxwhere || $n == dxgpriority || $n == dispmgr || $n == alpcpeersid || $n == pointerqpc || $n == compositionsink || $n == mpeg ) ]] && continue  # the 32-bit MPEG decoder refuses to work, and these know 64-bit processors, structures and DLLs only
         [ -f "tests/guest/$n.expected" ] || [ $update = 1 ] || continue
         names+=("$n")
     done
@@ -43,7 +43,7 @@ if [ "${NO_BUILD:-0}" != 1 ]; then
     adb push -q build/android/{pocketnt,pntgpu,pntvk,pntvideo,pntsound,pntcamera} "$PNT_DIR/"
 fi
 adb shell "mkdir -p $PNT_DIR/rootfs/t"
-adb push -q tests/guest/*.cmd tests/guest/*.vbs tests/guest/*.cs "$PNT_DIR/rootfs/t/"
+adb push -q tests/guest/*.cmd tests/guest/*.vbs tests/guest/*.cs tests/guest/*.mpg "$PNT_DIR/rootfs/t/"
 adb shell "TZ=UTC touch -t 202601150000 $PNT_DIR/rootfs/t/_helper.cmd"
 # Programs in tests/guest/src are built with zig, which has the Windows headers and libraries.
 if command -v zig >/dev/null; then
@@ -81,6 +81,7 @@ if command -v zig >/dev/null; then
     [ -n "${X86:-}" ] || guest dispmgr -luser32
     [ -n "${X86:-}" ] || guest manufacturing
     guest limits
+    guest datawritten
     guest sixteen -ld3d11 -ldxgi -luser32 -lgdi32
     [ -n "${X86:-}" ] || guest dxgpriority -lgdi32  # native 64-bit D3DKMT layouts
     [ -n "${X86:-}" ] || guest atomics
@@ -136,10 +137,12 @@ if command -v zig >/dev/null; then
     guest automation -lole32 -loleaut32 -luser32
     guest ansilengths -luser32
     guest msgwait -luser32
+    guest lostsignal -luser32
     guest dispatchidle -luser32
     guest posteddispatch -luser32
     guest signals -luser32
     guest threads -lgdi32 -luser32
+    guest remotecontext
     guest newapc
     guest apcwaits -lws2_32 -luser32
     guest packetowner -lws2_32
@@ -194,6 +197,7 @@ if command -v zig >/dev/null; then
     guest grayedkeys -luser32
     guest minimized -luser32 -municode
     guest windowstates -luser32
+    guest windowstyles -luser32
     guest classmodule -luser32
     guest unmoved -luser32
     guest menubox -luser32 -lgdi32
@@ -223,8 +227,10 @@ if command -v zig >/dev/null; then
     guest handedpipe -municode
     guest codedata
     [ -z "${X86:-}" ] || guest imagecow
+    [ -z "${X86:-}" ] || guest imagezero
     guest dibs -luser32 -lgdi32 -lcomctl32
     guest shapes -lgdi32
+    guest paths -lgdi32
     guest gpu -ld3d11 -ld3dcompiler_47 -ldxguid
     guest profile -luserenv -ladvapi32
     guest answers -lws2_32 -luser32 -lgdi32 -lpdh -lntdll
@@ -234,6 +240,7 @@ if command -v zig >/dev/null; then
     guest serviceorder -ladvapi32 -municode
     guest clients -lole32 -luser32 -luuid
     guest clientgone -lrpcrt4 -lntdll
+    guest alpcpeersid -ladvapi32 -lntdll
     guest canceled -lntdll
     guest fulltables -luser32
     guest canceledcalls -lrpcrt4 -luser32
@@ -262,6 +269,7 @@ if command -v zig >/dev/null; then
     guest surfaces -lddraw -luser32 -lgdi32
     guest metafile -lgdi32 -luser32
     guest video -ld3d11 -ld3dcompiler_47 -ldxguid -luuid
+    guest mpeg -lstrmiids -lole32 -loleaut32 -ladvapi32 -luuid -lwmcodecdspuuid
     guest textscale -luser32 -lgdi32
     guest fontsizes -luser32 -lgdi32
     guest barscale -luser32 -lgdi32
@@ -286,8 +294,11 @@ if command -v zig >/dev/null; then
     guest addresses
     guest pieces
     guest regioncompose -ld3d11 -ldxgi -ldcomp -lgdi32 -luser32
+    [ -n "${X86:-}" ] || guest compositionsink -luser32  # the tested descriptor layout is x64/ARM64
     guest unanswered -lrpcrt4
+    [ -n "${X86:-}" ] || guest pointerqpc -luser32
     guest pointers -luser32
+    guest touches -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00 -luser32
     guest pointermove -luser32
     guest pointerwindow -luser32
     guest clrhost
@@ -309,6 +320,7 @@ if command -v zig >/dev/null; then
     guest fontcode -luser32 -lgdi32
     guest slantedletters -luser32 -lgdi32
     guest glyphoutline -luser32 -lgdi32
+    guest glyphsides -luser32 -lgdi32
     guest firsthand
     guest fontremoval -luser32 -lgdi32
     guest disk
@@ -364,14 +376,18 @@ if command -v zig >/dev/null; then
     guest crossshare -ld3d11 -ldxgi -ldxguid
     guest rows -ld3d11
     guest gpumemory -ld3d11 -ldxguid -ladvapi32
+    guest reopened -ld3d11 -ldxguid -ladvapi32
     guest released -ld3d11 -ld3dcompiler_47 -ladvapi32
+    guest mixer -lole32 -luuid
     guest sound -lole32 -lwinmm -luser32 -lmf -lmfplat -lmfuuid -ldsound -ldxguid -luuid
     guest wavenames -lole32 -lwinmm
+    guest soundpanel -lole32 -ladvapi32 -luser32
     guest camera -lole32 -loleaut32 -lmf -lmfplat -lmfreadwrite -lmfuuid -lstrmiids -luuid
     guest voicecall -lole32 -luuid
     guest capture -ld3d11 -ldxgi -ldwmapi -lole32 -luser32 -lgdi32 -lapi-ms-win-core-winrt-l1-1-0 -lapi-ms-win-core-winrt-string-l1-1-0
     guest outputdup -ld3d11 -ldxgi -ldxguid -luser32 -lgdi32
     guest loopback -lole32 -luuid
+    guest audioenum -lole32 -luuid
     guest speech -lole32 -luuid
     guest fixeddll
     guest nesting -luser32
@@ -379,6 +395,8 @@ if command -v zig >/dev/null; then
     guest shortdib -lgdi32 -luser32
     guest rop2 -lgdi32 -luser32
     guest resample
+    guest dep
+    cpu=x86 dir=build/guest/x86 guest dep86  # always for x86
     cpu=x86_64 dir=build/guest/x64 guest x64 -lole32 -lopengl32 -lgdi32 -luser32 -fexceptions  # always for x64
     cpu=x86_64 dir=build/guest/x64 guest splitlock  # always for x64
     cpu=x86_64 dir=build/guest/x64 guest readback  # always for x64
@@ -442,7 +460,8 @@ for n in "${names[@]}"; do
         adb shell "cd $PNT_DIR && TZ=Asia/Kolkata $env timeout 120 ./pocketnt --root rootfs $args cmd.exe /c C:\\\\t\\\\$n.cmd 2>&1; echo \"[exit \$?]\"" |
             tr -d '\r' | LC_ALL=C sed -e '/^<[0-9]*> \[hard error\]/d' -e '/^\[gpu\] a transfer of a depth/d' -e '/^<[0-9]*> \[win32k\] no more user handles/d' >"$tmp/$n.out"
         # It ends by mistakes, of which the kernel says more in its log; the test reads what it writes down.
-        [ "$n" = crashlog ] && LC_ALL=C sed -i.bak -e '/^<[0-9]*> /d' "$tmp/$n.out"
+        # So does a child of dep, whose handler is refused, as the test wants.
+        [[ $n == crashlog || $n == dep ]] && LC_ALL=C sed -i.bak -e '/^<[0-9]*> /d' "$tmp/$n.out"
         # Mali has no distances that cull: see test_gpu.sh. Only that one scene may differ for it.
         if [ "$n" = gpu ] && grep -q "^culled: DIFFERENT" "$tmp/$n.out" && [ "$(adb shell getprop ro.hardware.egl </dev/null | tr -d '\r')" = mali ]; then
             all=$(sed -n 's/^[0-9]* of \([0-9]*\) scenes.*/\1/p' "$tmp/$n.out")

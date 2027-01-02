@@ -24,11 +24,12 @@ static void forget_pointer_sample() {
 }
 NTSYS(NtUserGetPointerDeviceRects) {
     auto& vm = AddressSpace::get();
-    if (c.arg(0) != ~0ull || !vm.writable(c.arg(1), sizeof(Rect)) || !vm.writable(c.arg(2), sizeof(Rect))) return 0;
+    if ((c.arg(0) != ~0ull && c.arg(0) != kTouchDevice) || !vm.writable(c.arg(1), sizeof(Rect)) || !vm.writable(c.arg(2), sizeof(Rect))) return 0;
     *gp<Rect>(c.arg(1)) = *gp<Rect>(c.arg(2)) = {0,0,screen_w(),screen_h()};
     return 1;
 }
 NTSYS(NtUserGetPointerInfoList) {
+    if (c.arg32(0) != 1) return touch_info(c);  // a finger
     auto& vm = AddressSpace::get();
     auto fail = [&](u32 error) -> u64 { set_last_error(c, error); return 0; };
     Window* consumer = window(pointer_message.hwnd);
@@ -57,7 +58,7 @@ NTSYS(NtUserGetPointerInfoList) {
     if (!c.arg(7)) return 1;
     const bool pressed = down || (!up && (m.wParam & 1));
     const Info sample{4,1,m.time,0x2002u | (pressed ? 0x14u : 0) | (down ? 0x10000u : up ? 0x40000u : 0x20000u),
-        ~0ull,m.hwnd,m.x,m.y,0,0,m.x,m.y,0,0,m.time,1,0,u32(m.wParam),0,down?1u:up?2u:0u,0};
+        ~0ull,m.hwnd,m.x,m.y,0,0,m.x,m.y,0,0,m.time,1,0,u32(m.wParam),m.pointer_counter,down?1u:up?2u:0u,0};
     std::memcpy(gp<void>(c.arg(7)), &sample, sizeof(sample));
     return 1;
 }
@@ -367,7 +368,7 @@ u64 call_client_proc(Call& c, Window* w, u64 proc, bool ansi, u32 msg, u64 wp, u
     *gp<u64>(cinfo + ci::CallbackWnd + 8) = in.pwnd;
     *gp<u64>(cinfo + ci::CallbackWnd + 16) = w ? w->f<u64>(wnd::actctx) : 0;
     std::vector<u8> out;
-    NTSTATUS s = user_callback(c, CB_fnDWORD, &in, sizeof(in), &out);
+    NTSTATUS s = user_callback(c, msg == 0x240 ? CB_fnTOUCH : CB_fnDWORD, &in, sizeof(in), &out);
     *gp<u64>(cinfo + ci::CallbackWnd) = saved_h;
     *gp<u64>(cinfo + ci::CallbackWnd + 8) = saved_p;
     *gp<u64>(cinfo + ci::CallbackWnd + 16) = saved_c;
@@ -939,6 +940,11 @@ static u32 delivery_id(u32 msg, bool promote) {
 bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client) {
     const bool promote = to_client && pointer_enabled;
     for (size_t i = 0; i < q.input.size();) {
+        // Also where only the mouse is asked for: the finger may turn out to be one.
+        if (q.input[i].frame && !touch_for_program(c, q, i)) {
+            i = 0;
+            continue;
+        }
         if (q.input[i].raw) {
             if (!in_range(lo, hi, 0x200, 0x20E) && !in_range(lo, hi, 0xA0, 0xAD) &&
                 !(promote && in_range(lo, hi, 0x245, 0x247))) {
@@ -996,6 +1002,7 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
         }
         if (remove) {
             q.input.erase(q.input.begin() + static_cast<ptrdiff_t>(i));
+            if (m.frame) touch_taken(m);
             if (m.message >= 0x100 && m.message <= 0x105 && !(m.message & 2)) {
                 u8 vk = static_cast<u8>(m.wParam);
                 // WM_KEYDOWN carries VK_SHIFT for both sides. GetKeyState must reflect the scan code of this message.
@@ -1045,7 +1052,7 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
         auto among = [&](u32 a, u32 b) { return lo <= b && hi >= a; };
         u32 bits = ~0u;
         if (!among(0x100, 0x109)) bits &= ~1u;                         // QS_KEY
-        if (!among(0x200, 0x20E) && !among(0xA0, 0xAD) &&
+        if (!among(0x200, 0x20E) && !among(0xA0, 0xAD) && !(touch_screen() && among(0x245, 0x24A)) &&
             !(to_client && pointer_enabled && among(0x245, 0x247))) bits &= ~6u;  // QS_MOUSE
         if (!among(0x113, 0x118)) bits &= ~QS_TIMER;
         if (!among(0x0F, 0x0F)) bits &= ~QS_PAINT;
@@ -1496,7 +1503,7 @@ u64 thread_state(Call& c, u32 what) {
     case 1: return q.active;         // active window
     case 2: return q.capture;        // capture window
     case 5: return !q.input.empty(); // GetInputState
-    case 7: return 0;                // GetMessageExtraInfo
+    case 7: return q.last.extra;     // GetMessageExtraInfo
     case 8:                          // InSendMessageEx
         for (auto it = q.handling.rbegin(); it != q.handling.rend(); ++it) {
             if ((*it)->kind == Sent::Send) return (*it)->replied ? 9 : 1;  // ISMEX_SEND, ISMEX_REPLIED

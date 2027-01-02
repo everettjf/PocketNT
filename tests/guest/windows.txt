@@ -15,6 +15,7 @@ menuvisuals   nobody is at the keyboard of GitHub's Windows, and its mouse does 
 messagepos    nobody is at the keyboard of GitHub's Windows, and its mouse does not move
 pointermove   nobody is at the keyboard of GitHub's Windows, and its mouse does not move
 pointers      nobody is at the keyboard of GitHub's Windows, and its mouse does not move
+touches       GitHub's Windows takes the injected fingers, but no window gets them: nobody is signed in at its screen
 pressed       nobody is at the keyboard of GitHub's Windows, and its mouse does not move
 rawinput      nobody is at the keyboard of GitHub's Windows, and its mouse does not move
 resting       nobody is at the keyboard of GitHub's Windows, and its mouse does not move
@@ -89,3 +90,4 @@ serviceorder  needs services or rights that are set up in another way there
 services      needs services or rights that are set up in another way there
 desktops      about PocketNT's own desktop or its drivers
 bartip        about PocketNT's own desktop or its drivers
+imagezero     is about PE32 images and needs X86=1

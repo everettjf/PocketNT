@@ -107,6 +107,40 @@ final class PanelView extends View {
         fingerDraws = on;
     }
 
+    private boolean touches;
+
+    /** Programs get the fingers themselves, as from a touch screen of Windows, and decide what they do. */
+    void setTouches(boolean on) {
+        touches = on;
+    }
+
+    /** Tells of all fingers: which is where, and whether it comes (0), is there (1) or goes (2). */
+    private boolean onTouches(MotionEvent e) {
+        int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            requestFocus();
+            touched.run();
+            fling.forceFinished(true);
+        }
+        boolean comes = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN;
+        boolean goes = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP;
+        StringBuilder line = new StringBuilder("u");
+        for (int i = 0; i < e.getPointerCount() && i < 10; i++) {
+            boolean it = i == e.getActionIndex();
+            int what = action == MotionEvent.ACTION_CANCEL || goes && it ? 2 : comes && it ? 0 : 1;
+            line.append(' ').append(e.getPointerId(i)).append(' ').append((int) toDesktopX(e.getX(i))).append(' ')
+                    .append((int) toDesktopY(e.getY(i))).append(' ').append(what);
+        }
+        link.touches(line.toString());
+        if (action == MotionEvent.ACTION_UP) {
+            tapX = e.getX();
+            tapY = e.getY();
+            tapTime = SystemClock.uptimeMillis();
+            postDelayed(matchKeyboard, 250);
+        }
+        return true;
+    }
+
     void setThreeFingerMenu(boolean on) {
         threeFingerMenu = on;
     }
@@ -517,7 +551,7 @@ final class PanelView extends View {
 
     // ---- Fingers ----
 
-    private enum Doing { NOTHING, WAITING, SCROLLING, DRAGGING, HELD, TWO, ZOOMING }
+    private enum Doing { NOTHING, WAITING, SCROLLING, DRAGGING, HELD, TWO, ZOOMING, PINCHING }
 
     private Doing doing = Doing.NOTHING;
     private float downX, downY;    // where the finger went down, in the view
@@ -640,6 +674,7 @@ final class PanelView extends View {
             }
             return onTouchMouse(e);
         }
+        if (touches) return onTouches(e);
         if (multiActive) return onMultiGesture(e);
         if (e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() >= 3) {
             startMultiGesture(e);
@@ -778,14 +813,17 @@ final class PanelView extends View {
 
     /** Fingers apart zoom, together they scroll, or move what is zoomed. */
     private void twoFingers(MotionEvent e) {
-        if (doing != Doing.TWO && doing != Doing.ZOOMING && doing != Doing.SCROLLING) return;
+        if (doing != Doing.TWO && doing != Doing.ZOOMING && doing != Doing.PINCHING && doing != Doing.SCROLLING) return;
         float x = average(e, true), y = average(e, false), now = spanOf(e);
         if (doing == Doing.TWO) {
             // Two fingers that scroll are never quite as fast as each other: it is a zoom only where they mostly go apart or together.
             float apart = Math.abs(now - span0), along = (float) Math.hypot(x - downX, y - downY);
-            if (zoomable && apart > slop * 2 && apart > along * 1.5f) {
-                doing = Doing.ZOOMING;
-            } else if (along > slop && (!zoomable || apart <= along * 1.5f)) {
+            if (apart > slop * 2 && apart > along * 1.5f) {
+                // Without the magnifier the program itself zooms.
+                doing = zoomable ? Doing.ZOOMING : Doing.PINCHING;
+                padPinch = 0;
+                if (!zoomable) press(x, y, 0);
+            } else if (along > slop && apart <= along * 1.5f) {
                 doing = zoom > 1 ? Doing.ZOOMING : Doing.SCROLLING;
                 sideways = Math.abs(x - downX) > Math.abs(y - downY);
                 leftX = leftY = 0;
@@ -796,6 +834,8 @@ final class PanelView extends View {
         }
         if (doing == Doing.SCROLLING) {
             scroll(x - atX, y - atY);
+        } else if (doing == Doing.PINCHING) {
+            pinch(now / Math.max(1, span));
         } else {
             float before = zoom;
             zoom = Math.max(1, Math.min(5, zoom * now / Math.max(1, span)));
@@ -1557,10 +1597,10 @@ final class PanelView extends View {
     }
 
     /** The dock's wheel: dy is how far the finger went down the screen, in view pixels. It turns as a mouse's: pulled down, the page goes on. */
-    void dockWheel(float dy) {
+    void dockWheel(float by, boolean across) {
         if (!mouseMode) return;
-        sideways = false;
-        scroll(0, -dy);
+        sideways = across;
+        scroll(-by, -by);
     }
 
     private void releaseVirtualMouse() {

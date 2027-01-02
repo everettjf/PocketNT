@@ -87,6 +87,7 @@ File::~File() {
             if ((directory && !link ? rmdir(host_path.c_str()) : unlink(host_path.c_str())) != 0)
 #endif
                 PN_TRACE("    %s stays: %s", host_path.c_str(), std::strerror(errno));
+            else if (!directory) image_deleted(host_path);
         }
     }
     if (append_fd >= 0 && append_fd != fd) ::close(append_fd);
@@ -140,13 +141,29 @@ static std::string base_name(const std::string& p) {
 constexpr char kAttributes[] = "user.nt.attributes";
 constexpr u32 kKeptAttributes = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x2000;  // read-only, hidden, system, archive, temporary, not indexed
 
+// The file systems that keep none. The folders of a Mac are in there: each question goes to the Mac and back, and takes as long as the one
+// for everything else that a listing says of a file.
+static std::atomic<dev_t> g_without[8];
+
+static bool kept_attributes(const struct stat& sb, const std::string& path, int fd, u32& a) {
+    const bool known = !S_ISLNK(sb.st_mode) && sb.st_dev;  // of a link this is the file system that it is in, not that of the file
+    if (known)
+        for (const auto& w : g_without)
+            if (w.load(std::memory_order_relaxed) == sb.st_dev) return false;
+    const ssize_t length = fd >= 0 ? fgetxattr(fd, kAttributes, &a, sizeof a)
+                                   : getxattr(path.c_str(), kAttributes, &a, sizeof a);
+    if (length == sizeof a) return true;
+    if (known && errno == EOPNOTSUPP)
+        for (auto& w : g_without)
+            if (dev_t none = 0; w.compare_exchange_strong(none, sb.st_dev) || none == sb.st_dev) break;
+    return false;
+}
+
 static u32 attributes_of(const struct stat& sb, const std::string& path, int fd = -1) {
     if (Link link; disk_link(path, sb, link)) return FILE_ATTRIBUTE_REPARSE_POINT | (link.directory ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE);
     const u32 type = S_ISDIR(sb.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : 0;
     u32 a = 0;
-    const ssize_t length = fd >= 0 ? fgetxattr(fd, kAttributes, &a, sizeof a)
-                                   : getxattr(path.c_str(), kAttributes, &a, sizeof a);
-    if (length == sizeof a) a |= type;
+    if (kept_attributes(sb, path, fd, a)) a |= type;
     else {
         a = type ? type : FILE_ATTRIBUTE_ARCHIVE;
         std::string name = base_name(path);
@@ -422,6 +439,11 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         return s;
     }
     if (replaces) {
+        if (file_has_section(fd)) {
+            PN_TRACE("    open %s: mapped, so it is not emptied", narrow(path).c_str());
+            ::close(fd);
+            return st::USER_MAPPED_FILE;
+        }
         if (ftruncate(fd, 0) != 0) {
             ::close(fd);
             return errno_status(errno);
@@ -1061,6 +1083,12 @@ static NTSTATUS another_name(const std::string& from, const std::string& to) {
 
 #endif
 
+// What the handle allows, not its file: a copy may be for less, and the host's own stdout has no rights of its own.
+static bool may_write_data(u64 handle) {
+    HandleEntry e;
+    return handles().entry(handle, e) && (file_rights(e.access) & 0x2);  // FILE_WRITE_DATA
+}
+
 NTSYS(NtSetInformationFile) {
     NTSTATUS s;
     auto f = file_of(c.arg(0), s);
@@ -1132,23 +1160,33 @@ NTSYS(NtSetInformationFile) {
         case 19: {  // FileAllocationInformation: a smaller size cuts the file. CreateFile sets 0 for TRUNCATE_EXISTING
             if (f->dev != Device::Disk) break;
             if (c.arg32(3) < 8) return st::INFO_LENGTH_MISMATCH;
-            if (!(file_rights(f->access) & 0x2)) return st::ACCESS_DENIED;  // FILE_WRITE_DATA
+            if (!may_write_data(c.arg(0))) return st::ACCESS_DENIED;
             const i64 size = *gp<i64>(buf);
             if (f->directory || size < 0) return st::INVALID_PARAMETER;
             struct stat sb;
             if (fstat(f->fd, &sb) != 0) return errno_status(errno);
             if (size >= sb.st_size) break;
-            if (file_has_section(f->fd)) return 0xC0000243;  // STATUS_USER_MAPPED_FILE
+            if (file_has_section(f->fd)) return st::USER_MAPPED_FILE;
             const i64 end = std::min<i64>(align_up(size, 4096), sb.st_size);  // whole clusters stay, but the file never grows
             if (ftruncate(f->fd, end) != 0) return errno_status(errno);
             f->changed = true;
             break;
         }
-        case 20:   // FileEndOfFileInformation
-            PN_TRACE("    %s: end at %lld", f->host_path.c_str(), (long long)*gp<int64_t>(buf));
-            if (ftruncate(f->fd, *gp<int64_t>(buf)) != 0) return errno_status(errno);
+        case 20: {  // FileEndOfFileInformation
+            if (c.arg32(3) < 8) return st::INFO_LENGTH_MISMATCH;
+            const i64 size = *gp<i64>(buf);
+            PN_TRACE("    %s: end at %lld", f->host_path.c_str(), (long long)size);
+            if (f->dev == Device::Disk) {
+                if (!may_write_data(c.arg(0))) return st::ACCESS_DENIED;
+                if (f->directory || size < 0) return st::INVALID_PARAMETER;
+                struct stat sb;
+                if (fstat(f->fd, &sb) != 0) return errno_status(errno);
+                if (size < sb.st_size && file_has_section(f->fd)) return st::USER_MAPPED_FILE;  // a view would lose what it shows
+            }
+            if (ftruncate(f->fd, size) != 0) return errno_status(errno);
             f->changed = true;
             break;
+        }
         case 10:
         case 65:    // FileRenameInformation(Ex)
         case 11:
@@ -1685,6 +1723,7 @@ NTSYS(NtDeleteFile) {
 #else
     if (unlink(rp.host.c_str()) != 0 && rmdir(rp.host.c_str()) != 0) return errno_status(errno);
 #endif
+    image_deleted(rp.name());
     return st::SUCCESS;
 }
 
@@ -2235,6 +2274,8 @@ NTSYS(NtSetEaFile) { return 0xC00000BB; }
 // Without the replacement, keep the same decoder availability as the stock build.
 static bool decoder_image_allowed(std::u16string_view path, const std::string& host) {
     if (host.ends_with("/pntvideo.dll") || host.ends_with("/pntvideo64.dll")) return true;
+    // pntmpeg.dll is the kernel's alias of the inbox DTV-DVD/MPEG decoder.
+    if (path.ends_with(u"\\PNTMPEG.DLL")) return true;
     return !path.ends_with(u"\\SYSTEM32\\MSMPEG2VDEC.DLL");
 }
 
