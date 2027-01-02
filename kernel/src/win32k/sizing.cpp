@@ -54,6 +54,11 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard) {
     // A program may ask for it when the button is up again, after a tap on the title bar that it draws. Windows does nothing
     // then. Here the window would go along with the pointer, and have the mouse to itself, with no button to end it.
     if (!keyboard && !(q.keys[1] & 0x80)) return;
+    if (!keyboard && display().apart && w->top_level()) {  // the computer's window is what moves
+        display().drag = h | u64(hit) << 32;
+        display().ev.notify_all();
+        return;
+    }
     i32 sx, sy;
     if (keyboard) set_cursor_pos((w->rect().left + w->rect().right) / 2, w->rect().top + dp(12));
     cursor_pos(sx, sy);

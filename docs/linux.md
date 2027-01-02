@@ -39,6 +39,7 @@ downloads and installs Windows with Microsoft Edge.
 ```bash
 ./pocketnt-desktop
 ./pocketnt-desktop setup.exe       # opens a program or a document in it
+./pocketnt-desktop --windows setup.exe   # the same, each window by itself among those of your desktop
 ./pocketnt-desktop --menu          # adds PocketNT to the menu of your desktop; --no-menu removes it
 ```
 
@@ -51,6 +52,16 @@ downloads and installs Windows with Microsoft Edge.
 - **Closing the window** shuts Windows down. Programs with something unsaved ask first.
 
 If something goes wrong, attach `~/.local/state/pocketnt/kernel.log` to your [report](https://github.com/everettjf/PocketNT/issues/new/choose).
+
+### Windows among your own
+
+With `--windows` there is no desktop of Windows: each window of a program is one of your desktop's own, on X11 and on Wayland, and so are its menus and
+dialogs. You move, size, maximize and close it as any other. Without a program it opens File Explorer.
+
+- PocketNT ends some seconds after the last window is closed. A program with an icon in the tray keeps it running; *Quit* in the menu of PocketNT's own icon ends it.
+- It is chosen at the start. If PocketNT runs already, a second start opens its program there, in the way that one shows it.
+- On Wayland a program cannot say where its windows go, nor keep one above all others.
+- Windows have no shadow, and the taskbar and Start are not there.
 
 ### On a server, without a screen
 

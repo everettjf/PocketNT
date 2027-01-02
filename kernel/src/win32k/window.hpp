@@ -672,6 +672,10 @@ struct Display {
     u64 background = 0, background_size = 0;  // the desktop's own pixels
     u32 views = 0;   // how many windows are in views of their own
     u64 front = 0;   // the one that has the input, 0: the desktop
+    // Each window in one of the computer's own (apart.cpp):
+    std::atomic<u32> apart{0};
+    u64 pointed = 0;  // the one that the mouse is over there, 0: whichever is on top here
+    std::atomic<u64> drag{0};  // a window that is to be moved or sized there: its handle, and in the upper half the HT* of the edge
     u32 keyboard_notice = 0;  // KLID to show after a keyboard shortcut, under the user lock
     bool only_keyboard = false;  // Ctrl+Shift found just one keyboard for this language
     std::atomic<u32> reading{0};  // a program looks at the screen's pixels
@@ -723,7 +727,8 @@ struct Display {
 };
 Display& display();
 // Draws the caret; r: the part of the frame being composed.
-void draw_caret(u32* pixels, i32 width, i32 height, const Rect& r);
+// alone: only this window is drawn, and nothing on the screen covers it (compose_alone).
+void draw_caret(u32* pixels, i32 width, i32 height, const Rect& r, const Window* alone = nullptr);
 bool caret_position(Rect& r, Rect* in = nullptr);  // in: the window that has it
 // The caret of a program that draws its own (drawncaret.cpp), found in what a picture's changes look like.
 class DrawnCaret {
@@ -774,6 +779,10 @@ void own_screen(i32 w, i32 h, u32 dpi = 0);  // the screen's own size is this no
 void fill_screen_metrics(u64 psi);  // sysparams.cpp
 void screen_in_monitor();           // shared.cpp
 bool main_window(Window* w);        // one a taskbar would list
+Rect apart_rect(Window* w);         // the part of a window that is seen, without the margins for sizing it
+std::string apart_line(Window* w);  // what the display is told of a window that it shows apart, empty: it is not to
+i32 apart_icons();
+bool apart_command(const std::string& line, std::string& input);  // from the display; input: what is left to do for input_line
 u64 view_of(Window* w);             // the window whose view shows this one, 0: the desktop does
 Window* dialog_of(Window* w);       // the window in a view that this one belongs to and is shown with, null: none
 bool in_front_view(Window* w);      // whether it is where the input goes
@@ -781,6 +790,7 @@ Rect screen_for(Window* w);         // what a maximized window without a caption
 void set_view(Window* w, i32 cx, i32 cy);  // 0, 0: back to the desktop
 void view_gone(Window* w);          // the window is being destroyed
 void bring_to_front(u64 view);      // the input is for this view from now on, 0: the desktop
+void place_later(Window* w, const Rect& r, u32 flags);  // set_window_pos on its own thread
 void fit_later(Window* w);          // has its thread call
 void fit_window(Call& c, Window* w);
 

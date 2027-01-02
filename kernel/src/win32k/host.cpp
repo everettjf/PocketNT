@@ -92,6 +92,7 @@ struct Target {
     u32* pixels = nullptr;
     i32 w = 0, h = 0;
     u64 view = 0;
+    i32 x = 0, y = 0;  // where it begins on the screen; pixels is for 0, 0
 } g_to;
 u32* frame_pixels() { return g_to.pixels; }
 
@@ -125,6 +126,7 @@ std::string hex(const std::vector<u32>& pixels) {
 //   g                               first, that it says so for each d, and then: that part is copied, the picture may change again
 //   o <hwnd>                        asks for a window's icon
 //   x <hwnd>                        asks a window to close
+//   A ...                           each window is one of the computer's own (apart.cpp)
 // It is told, by lines too:
 //   f <width> <height> <bytes a row> <offset>   the picture, with its shared memory
 //   d <x> <y> <width> <height>                  a part of it changed; it stays as it is until the display's g
@@ -139,6 +141,7 @@ std::string hex(const std::vector<u32>& pixels) {
 //   T <hwnd> <id> <size> <hex><TAB>tip                a Windows tray icon, new or changed;  t <hwnd> <id>   it is gone
 //   w <hwnd>                    the window in front, 0 for none;  u <hwnd>   the same, but it has a view
 //   o <hwnd> <size> <hex>       an icon, BGRA
+//   W, V, U, G                   windows that are shown apart (apart.cpp)
 //   h 1                         the shell is there, with its taskbar
 //   n <windows>, p <text>, N <title><TAB><body>, a 1 (a program records), y <0|1> (the screen has to stay on), s <verb> <path>, x <1 to start again>
 
@@ -147,6 +150,9 @@ struct Client {
     bool known = false, gone = false, fresh = false;
     bool rgba = false;  // client requested pre-swizzled R8G8B8A8 shared frame
     u64 view = 0;
+    bool apart = false;  // the desktop's, which nobody sees: each window has a connection of its own
+    u64 alone = 0;       // such a window. It is not `known`, and none of the rest is for it
+    Rect alone_at;
     i32 w = 0, h = 0;  // what it asks for
     std::atomic<u32> new_dpi{0};
     std::atomic<bool> hidden{false};
@@ -341,7 +347,7 @@ std::vector<std::shared_ptr<Client>> clients() {
 // Whether its picture has to stay as it is: one that changes while it is copied shows a window that moves in two places at
 // once. A display that never says when it has copied is not waited for, nor one that has stopped.
 bool copying(Client& c) {
-    if (c.gone || !c.known || c.hidden || !c.copied) return false;
+    if (c.gone || !(c.known || c.alone) || c.hidden || !c.copied) return false;
     if (c.copied == c.told) c.late = false;
     else if (now_ms() - c.told_at >= 1000) c.late = true;
     return c.copied != c.told && !c.late;
@@ -406,7 +412,8 @@ void show_glass(Window* w, const Rect& r0) {
     for (const Rect& s : glass_region(w)) {
         Rect r = intersect(intersect(r0, s), Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
         if (r.empty()) continue;
-        Painter p(frame_pixels(), g_to.w, g_to.h, r);
+        Painter p(frame_pixels() + i64(g_to.y) * g_to.w + g_to.x, g_to.w, g_to.h, offset(r, -g_to.x, -g_to.y));
+        p.d.top_x = g_to.x, p.d.top_y = g_to.y;
         draw_glass(p, w);
         r = intersect(r, w->client());
         for (i32 y = r.top; y < r.bottom; ++y) {
@@ -620,10 +627,13 @@ float frame_distance(const Rect& b, int x, int y, int radius) {
     return std::sqrt((dx - 0.5f) * (dx - 0.5f) + (dy - 0.5f) * (dy - 0.5f)) - radius;
 }
 
+int frame_radius(const Rect& b) { return std::min({dp(8), b.width() / 2, b.height() / 2}); }
+u32 frame_line(bool active) { return active ? 0x737373 : 0xA8A8A8; }
+
 template<class Paint>
 void compose_frame(bool active, const Rect& b, const Rect& clip, Paint paint) {
-    const int radius = std::min({dp(8), b.width() / 2, b.height() / 2}), drop = dp(5), reach = dp(20);
-    const u32 line = active ? 0x737373 : 0xA8A8A8;
+    const int radius = frame_radius(b), drop = dp(5), reach = dp(20);
+    const u32 line = frame_line(active);
     const int strength = active ? 66 : 35;
     const Rect body = intersect(b, clip);
     const Rect center{b.left + radius, b.top + radius, b.right - radius, b.bottom - radius};
@@ -1085,6 +1095,8 @@ struct Outside {
     bool records = false, camera_perm = false, shell = false;
     std::map<u64, Known> windows;
     std::map<std::pair<u64, u32>, u32> trays;
+    std::map<u64, std::string> apart;
+    i32 icons = 0;
     void look(std::vector<std::string>& out) {
         if (!ready()) return;
         if (session_has(SLOT_CLIPBOARD) && clipboard_sequence() != clip) {
@@ -1112,6 +1124,21 @@ struct Outside {
         for (auto& [h, k] : windows)
             if (!now.contains(h)) out.push_back(numbers('-', {static_cast<i32>(h)}));
         windows = std::move(now);
+        if (display().apart) {
+            std::map<u64, std::string> shown;
+            for (bool popups : {false, true})  // after what they belong to
+                for (Window* w = desktop()->first_child(); w; w = w->next()) {
+                    std::string line = apart_line(w);
+                    if (line.empty() || (std::strtoul(line.c_str() + line.rfind(' ', line.find('\t')), nullptr, 10) & 1) != popups) continue;
+                    if (auto old = apart.find(w->hwnd); old == apart.end() || old->second != line) out.push_back(line);
+                    shown.emplace(w->hwnd, std::move(line));
+                }
+            for (auto& [h, line] : apart)
+                if (!shown.contains(h)) out.push_back("V " + std::to_string(h));
+            apart = std::move(shown);
+            if (const i32 has = apart_icons(); has != icons) out.push_back(numbers('U', {icons = has}));
+            if (const u64 drag = display().drag.exchange(0)) out.push_back("G " + std::to_string(drag & 0xFFFFFFFF) + " " + std::to_string(drag >> 32));
+        }
         if (n != count) {
             count = n;
             out.push_back(numbers('n', {n}));
@@ -1169,6 +1196,24 @@ struct Outside {
         }
     }
 };
+
+// The icon that it asked for.
+void give_icon(Client& c, std::vector<std::string>& out) {
+    std::string asked;
+    {
+        std::lock_guard lk(g_clients_mu);
+        std::swap(asked, c.pending);
+    }
+    if (asked.empty()) return;
+    const u64 h = std::strtoull(asked.c_str(), nullptr, 10);
+    std::vector<u32> px;
+    i32 size = 0;
+    if (Window* w = window(h))
+        for (u64 icon : {w->icon, w->cls ? w->cls->icon : 0, w->icon_small, w->cls ? w->cls->icon_small : 0})
+            if (icon && !size) size = icon_pixels(icon, px);
+    if (!size) return;
+    out.push_back(numbers('o', {static_cast<i32>(h), size}) + " " + hex(px));
+}
 
 // What each connection is told of its own part.
 void look_at(Client& c, std::vector<std::string>& out) {
@@ -1230,20 +1275,7 @@ void look_at(Client& c, std::vector<std::string>& out) {
         c.seen_buttons = now.buttons;
         out.push_back(numbers('c', {now.x, now.y, static_cast<i32>(now.buttons)}));
     }
-    std::string asked;
-    {
-        std::lock_guard lk(g_clients_mu);
-        std::swap(asked, c.pending);
-    }
-    if (asked.empty()) return;
-    const u64 h = std::strtoull(asked.c_str(), nullptr, 10);
-    std::vector<u32> px;
-    i32 size = 0;
-    if (Window* w = window(h))
-        for (u64 icon : {w->icon, w->cls ? w->cls->icon : 0, w->icon_small, w->cls ? w->cls->icon_small : 0})
-            if (icon && !size) size = icon_pixels(icon, px);
-    if (!size) return;
-    out.push_back(numbers('o', {static_cast<i32>(h), size}) + " " + hex(px));
+    give_icon(c, out);
 }
 
 bool send_frame(Client& c, int memory, i32 w, i32 h);
@@ -1272,6 +1304,99 @@ bool ensure_client_frame(Client& c, i32 w, i32 h, const char* name) {
     if (c.view && c.rgba) c.compose_buf.assign(size_t(w) * h, 0);
     else c.compose_buf.clear();
     return true;
+}
+
+// ---- a window by itself (apart.cpp) ---------------------------------------------------------
+
+// The outline and the round corners that compose_frame gives a window on the desktop, in a picture with alpha. whole: how solid the window is.
+void frame_alone(bool active, const Rect& b, const Rect& part, u32 whole) {
+    const int radius = frame_radius(b);
+    const u32 line = mix(frame_line(active), 0, whole) | whole << 24;
+    const auto between = [](u32 s, u32 d, float k) {
+        const u32 a = u32(255 * std::clamp(k, 0.f, 1.f) + 0.5f);
+        return mix(s & 0xFFFFFF, d & 0xFFFFFF, a) | ((s >> 24) * a + (d >> 24) * (255 - a) + 127) / 255 << 24;
+    };
+    for (i32 y = part.top; y < part.bottom; ++y) {
+        u32* row = frame_pixels() + i64(y) * g_to.w;
+        const bool end = y == b.top || y == b.bottom - 1, round = y < b.top + radius || y >= b.bottom - radius;
+        for (i32 x = part.left; x < part.right; ++x) {
+            if (round && (x < b.left + radius || x >= b.right - radius)) {
+                const float d = frame_distance(b, x, y, radius);
+                row[x] = between(between(row[x], line, -0.5f - d), 0, 0.5f - d);
+            } else if (end || x == b.left || x == b.right - 1) row[x] = line;
+            else x = std::max(x, (round ? b.right - radius : b.right - 1) - 1);  // what is between them stays
+        }
+    }
+}
+
+// Composes part of it, with alpha: what is not solid lets the computer's other windows through.
+void compose_alone(Client& c, Window* w, const Rect& part) {
+    const Rect& at = c.alone_at;
+    u32* const begin = reinterpret_cast<u32*>(c.frame + kFrameHeader);
+    g_to = {begin - (i64(at.top) * c.frame_w + at.left), c.frame_w, c.frame_h, 0, at.left, at.top};
+    const auto row = [&](i32 y) { return begin + size_t(y - at.top) * c.frame_w - at.left; };
+    for (i32 y = part.top; y < part.bottom; ++y) std::fill(row(y) + part.left, row(y) + part.right, 0u);
+    Rects mine{part};
+    if (w->has_shape) mine = intersect_all(mine, shifted(Rects(w->shape.begin(), w->shape.end()), w->rect().left, w->rect().top));
+    const bool clear = see_through(w), visuals = visuals_alone(w), layers = has_layers(w);
+    const bool mixed = (w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || clear || w->by_alpha();
+    for (const Rect& r0 : mine) {
+        const Rect r = intersect(r0, w->rect());
+        if (r.empty()) continue;
+        if (layers) show_layers(w, r);
+        else if (mixed || visuals) {
+            if (!visuals) blend_window(w, r);
+            if (w->overlays) lay_over(w, r);
+        } else opaque_window(w, r);
+        draw_caret(frame_pixels(), g_to.w, g_to.h, r, w);
+        const u32 whole = w->layered & 2 ? w->alpha : 255;
+        const Rect has = intersect(r, Rect{w->rect().left, w->rect().top, w->rect().left + w->surf_w, w->rect().top + w->surf_h}), in = w->client();
+        for (i32 y = r.top; y < r.bottom; ++y) {
+            u32* to = row(y);
+            if (!mixed || layers || w->overlays) {
+                for (i32 x = r.left; x < r.right; ++x) to[x] |= 0xFF000000;
+                continue;
+            }
+            if (y < has.top || y >= has.bottom) continue;
+            const u32* from = w->surf + size_t(y - w->rect().top) * w->surf_w - w->rect().left;
+            for (i32 x = has.left; x < has.right; ++x) {
+                u32 a = whole;
+                if (w->layered & 1 && (from[x] & 0xFFFFFF) == w->colorkey) a = 0;
+                else if (w->layered & 4) a = (from[x] >> 24) * w->alpha / 255;
+                else if (clear) a = from[x] >> 24;
+                else if (w->by_alpha() && y >= in.top && y < in.bottom && x >= in.left && x < in.right) a = from[x] == kUndrawn ? 0 : from[x] >> 24;
+                to[x] = (to[x] & 0xFFFFFF) | a << 24;
+            }
+        }
+    }
+    if (const Rect b = visible_frame(w); !b.empty()) frame_alone(w->nc_active, b, intersect(part, b), w->layered ? w->alpha : 255);
+    g_to = {};
+}
+
+// dirty: what changed on the screen, and beside it. True while the picture has to wait, as the display still copies.
+bool show_alone(Client& c, const Rect& dirty, bool blank, std::vector<std::string>& out) {
+    Window* w = ready() ? window(c.alone) : nullptr;
+    if (!w || w->destroying || !w->visible() || !w->surf || (w->style() & WS_MINIMIZE)) return false;
+    give_icon(c, out);
+    Rect at = apart_rect(w);
+    at.right = std::min(at.right, at.left + kScreenMost), at.bottom = std::min(at.bottom, at.top + kScreenMost);
+    if (at.empty()) return false;
+    const Rect all{0, 0, at.width(), at.height()};
+    if (!c.frame || c.frame_w != all.right || c.frame_h != all.bottom) {
+        // The display shows nothing of it before the first d.
+        if (!ensure_client_frame(c, all.right, all.bottom, "pocketnt-window")) return false;
+        send_frame(c, c.memory, all.right, all.bottom);
+        c.unseen = all;
+    }
+    if (std::memcmp(&at, &c.alone_at, sizeof at) != 0) c.unseen = all;
+    c.alone_at = at;
+    if (const Rect part = intersect(dirty, at); !part.empty()) c.unseen = unite(c.unseen, offset(part, -at.left, -at.top));
+    if (hold(c, c.unseen)) return true;
+    if (blank || c.unseen.empty()) return false;
+    const Rect part = intersect(std::exchange(c.unseen, Rect{}), all);
+    compose_alone(c, w, offset(part, at.left, at.top));
+    out.push_back(changed(c, part));
+    return false;
 }
 
 // Gives the screen and the views the sizes they are to have.
@@ -1612,6 +1737,8 @@ bool show_direct(std::vector<std::shared_ptr<Client>>& all, u32& last) {
                 std::swap(dirty, display().dirty);
                 display().scroll_by = 0;
             }
+            for (auto& c : all)
+                if (c->alone && show_alone(*c, dirty, blank != 0, own[c.get()])) held = true;
             dirty = intersect(dirty, Rect{0, 0, g_w, g_h});
             // Views first, then the screen: it is not composed while nobody looks.
             for (auto& c : all) {
@@ -1645,7 +1772,7 @@ bool show_direct(std::vector<std::shared_ptr<Client>>& all, u32& last) {
                     if (c.get() != desk) outside = Outside{}, awake = -1;
                     desk = c.get();
                     drawn = &c->drawn;
-                    seen_by_nobody = c->hidden;
+                    seen_by_nobody = c->hidden || c->apart;
                     outside.look(lines);
                     // The user brought a window up that has a view.
                     if (ready()) {
@@ -1885,6 +2012,25 @@ void take_line(const std::string& line, Client* from = nullptr) {
         run_program(line);
         return;
     }
+    if (from && line[0] == 'A') {
+        unsigned long long hwnd = 0;
+        if (line == "A on") {
+            from->apart = true;
+            display().apart = 1;
+        } else if (std::sscanf(line.c_str(), "A show %llu", &hwnd) == 1) {
+            std::lock_guard lk(g_clients_mu);
+            from->alone = hwnd;
+        } else if (ready()) {
+            std::string input;
+            {
+                UserGuard g;
+                apart_command(line, input);
+            }
+            if (!input.empty()) input_line(input);
+        }
+        display().ev.notify_all();
+        return;
+    }
     if (line[0] == 'z' || line[0] == 'v') {
         unsigned long long hwnd = 0;
         i32 w = 0, h = 0;
@@ -2107,6 +2253,15 @@ void accept_all(int listener) {
 }
 
 }  // namespace
+
+Rect apart_rect(Window* w) {
+    if (const Rect r = visible_frame(w); !r.empty()) return r;
+    Rect r = w->rect();
+    // The frame of a maximized window is beside the screen.
+    if (const i32 b = (w->style() & WS_MAXIMIZE) && (w->style() & WS_THICKFRAME) ? frame_width(w) : 0; r.width() > 2 * b && r.height() > 2 * b)
+        r = Rect{r.left + b, r.top + b, r.right - b, r.bottom - b};
+    return r;
+}
 
 // POCKETNT_SHARED: a folder whose files the computer around this Linux has in its memory as well (macos/).
 int frame_memory() {

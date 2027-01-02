@@ -30,6 +30,9 @@
 #include <vector>
 
 #include "../../driver/sound/device.hpp"
+#include "apart.hpp"
+#include "pull.hpp"
+#include "session.hpp"
 #include "setup.hpp"
 #include "status.hpp"
 #include "text.hpp"
@@ -40,8 +43,6 @@ namespace {
 
 constexpr int kMost = 3840;  // pixels each way that Windows' screen can have (kScreenMost in kernel/src/win32k/host.hpp)
 constexpr int kShift = 0x10, kControl = 0x11, kAlt = 0x12, kStart = 0x5B;
-
-using Lines = std::vector<std::string>;
 
 // ---- keys ----
 
@@ -117,124 +118,6 @@ int key_of(SDL_Scancode s) {
     return c >= 'a' && c <= 'z' ? static_cast<int>(c) - 'a' + 'A' : k;
 }
 
-// ---- the session ----
-
-struct Picture {
-    unsigned char* memory = nullptr;
-    size_t size = 0;
-    int w = 0, h = 0, stride = 0, start = 0;
-};
-
-Uint32 g_event;  // code: see kinds; data1: what comes with it, to be deleted
-enum Kind { kLine, kFrame, kEnded };
-void post(Kind kind, int which, void* what) {
-    SDL_Event e{};
-    e.type = g_event, e.user.code = kind, e.user.windowID = static_cast<Uint32>(which), e.user.data1 = what;
-    SDL_PushEvent(&e);
-}
-
-struct Session {
-    int number = 0, fd = -1;
-    pid_t kernel = -1;
-
-    // The kernel's process, and a thread that hears it.
-    bool begin(const std::string& home, const std::string& root, const std::string& log, int dpi) {
-        static int count;
-        number = ++count;
-        const std::string name = "pocketnt.desktop." + std::to_string(getpid()) + "." + std::to_string(number);
-        const std::string program = home + "/pocketnt", scale = std::to_string(dpi);
-        const pid_t parent = getpid();
-        kernel = fork();
-        if (kernel < 0) return false;
-        if (kernel == 0) {
-            prctl(PR_SET_PDEATHSIG, SIGTERM);
-            if (getppid() != parent) _exit(1);
-            setpgid(0, 0);  // Ctrl+C in the terminal is for this program, which then ends Windows
-            setenv("POCKETNT_DPI", scale.c_str(), 1);
-            setenv("POCKETNT_DESKTOP_HOST", "1", 1);  // it shows icons of the tray, notifications and files
-            dup2(open("/dev/null", O_RDONLY), 0);
-            std::vector<const char*> v{program.c_str(), "--root", root.c_str(), "--no-console", "--log", log.c_str(), "--session", name.c_str()};
-            if (getenv("POCKETNT_VERBOSE")) v.push_back("-v");
-            v.push_back(nullptr);
-            execv(v[0], const_cast<char**>(v.data()));
-            _exit(127);
-        }
-        sockaddr_un a{};
-        a.sun_family = AF_UNIX;
-        name.copy(a.sun_path + 1, sizeof a.sun_path - 2);
-        for (int i = 0; i < 3000 && fd < 0; ++i) {
-            fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-            if (connect(fd, reinterpret_cast<sockaddr*>(&a), static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + 1 + name.size())) == 0) break;
-            close(fd), fd = -1;
-            if (waitpid(kernel, nullptr, WNOHANG) == kernel) return kernel = -1, false;
-            usleep(10000);
-        }
-        if (fd < 0) return false;
-        std::thread([this, fd = fd, number = number] { follow(fd, number); }).detach();
-        return true;
-    }
-
-    void send(const std::string& line) const {
-        const std::string s = line + "\n";
-        for (size_t at = 0; fd >= 0 && at < s.size();) {
-            const ssize_t n = ::send(fd, s.data() + at, s.size() - at, MSG_NOSIGNAL);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) return;
-            at += static_cast<size_t>(n);
-        }
-    }
-    void run(const Lines& program) const {
-        std::string s = "r";
-        for (auto& p : program) s += "\t" + p;
-        send(s);
-    }
-    void end() {
-        if (fd >= 0) shutdown(fd, SHUT_RDWR), close(fd), fd = -1;
-        if (kernel <= 0) return;
-        kill(kernel, SIGTERM);
-        for (int i = 0; i < 300 && waitpid(kernel, nullptr, WNOHANG) == 0; ++i) usleep(10000);
-        if (kill(kernel, 0) == 0) kill(kernel, SIGKILL), waitpid(kernel, nullptr, 0);
-        kernel = -1;
-    }
-
-private:
-    static void follow(int fd, int number) {
-        std::string line;
-        int memory = -1;
-        static char b[1 << 16];
-        for (;;) {
-            alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))];
-            iovec io{b, sizeof b};
-            msghdr m{};
-            m.msg_iov = &io, m.msg_iovlen = 1, m.msg_control = control, m.msg_controllen = sizeof control;
-            const ssize_t n = recvmsg(fd, &m, MSG_CMSG_CLOEXEC);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            if (const cmsghdr* c = CMSG_FIRSTHDR(&m); c && c->cmsg_type == SCM_RIGHTS) {
-                if (memory >= 0) close(memory);
-                std::memcpy(&memory, CMSG_DATA(c), sizeof memory);
-            }
-            for (const char *p = b, *end = b + n; p < end;) {
-                const char* e = static_cast<const char*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
-                line.append(p, e ? e : end);
-                if (!e) break;
-                p = e + 1;
-                Picture q;
-                if (std::sscanf(line.c_str(), "f %d %d %d %d", &q.w, &q.h, &q.stride, &q.start) == 4 && memory >= 0) {
-                    struct stat st{};
-                    fstat(memory, &st);
-                    q.size = static_cast<size_t>(st.st_size);
-                    void* at = q.size ? mmap(nullptr, q.size, PROT_READ, MAP_SHARED, memory, 0) : MAP_FAILED;
-                    if (at != MAP_FAILED) q.memory = static_cast<unsigned char*>(at), post(kFrame, number, new Picture(q));
-                } else post(kLine, number, new std::string(std::move(line)));
-                line.clear();
-            }
-        }
-        if (memory >= 0) close(memory);
-        post(kEnded, number, nullptr);
-    }
-};
-
 // ---- the app ----
 
 struct App {
@@ -243,6 +126,9 @@ struct App {
     SDL_Renderer* to = nullptr;
     SDL_Texture* texture = nullptr;
     std::unique_ptr<Session> session;
+    std::unique_ptr<Apart> apart;  // with --windows: `window` is hidden then
+    Uint64 alone_since = 0;        // since when there has been none of them
+    int icons = 0;                 // of programs in the tray
     Picture picture;
     bool test = std::getenv("POCKETNT_APP_TEST") != nullptr;
     std::vector<Lines> later;  // programs to start once the shell is there
@@ -333,6 +219,7 @@ struct App {
         return std::min(1.0, static_cast<double>(kMost) / std::max({pw, ph, 1}));
     }
     std::string size() {
+        if (apart) return Apart::screen(dpi());
         int pw = 0, ph = 0, ww = 0, wh = 0;
         SDL_GetWindowSizeInPixels(window, &pw, &ph), SDL_GetWindowSize(window, &ww, &wh);
         w = static_cast<int>(pw * fit()), h = static_cast<int>(ph * fit());
@@ -356,13 +243,19 @@ struct App {
             session->end();
             return fail("Windows does not start. " + log + " has the kernel's log.");
         }
+        if (apart) apart->begin(*session), alone_since = 0, icons = 0;
         send(size()), send(std::string("g"));
         session->run({"pntshell.exe"});
         return true;
     }
+    // To the front, as the user has asked for it.
+    void come() {
+        if (apart) apart->raise_next();
+        else SDL_ShowWindow(window), SDL_RaiseWindow(window);
+    }
     bool fail(const std::string& why) {
         if (test) std::fprintf(stderr, "failed: %s\n", why.c_str());
-        else SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "PocketNT", why.c_str(), window);
+        else SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "PocketNT", why.c_str(), apart ? nullptr : window);
         leaving = true;
         return false;
     }
@@ -380,6 +273,13 @@ struct App {
     void close_window() {
         if (!there) {
             leaving = true;
+            return;
+        }
+        if (asked && SDL_GetTicks() - asked < 15000 && apart) {
+            const SDL_MessageBoxButtonData b[] = {{SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Cancel"}, {0, 1, "Turn Off"}};
+            const SDL_MessageBoxData d{SDL_MESSAGEBOX_WARNING, nullptr, "PocketNT", "Turn off Windows at once?\n\nWhat is not saved in its programs is lost.", 2, b, nullptr};
+            int which = 0;
+            if (SDL_ShowMessageBox(&d, &which) && which == 1) leaving = true;
             return;
         }
         if (asked && SDL_GetTicks() - asked < 15000) {
@@ -411,7 +311,7 @@ struct App {
         return {x0, std::max(kMenuEdge * k, h - high - 60 * k) + static_cast<float>(row) * kMenuRow * k, kMenuWide * k, kMenuRow * k};  // above the taskbar
     }
     void open_menu() {
-        if (asking) return;
+        if (asking || apart) return;
         listing = dirty = true, pointed = {};
         let_go(), SDL_SetCursor(SDL_GetDefaultCursor()), SDL_ShowCursor();
     }
@@ -480,6 +380,7 @@ struct App {
         }
     }
     void hold(bool now) {
+        if (apart) return apart->hold(now);
         if (now == held) return;
         held = now, moved[0] = moved[1] = 0;
         SDL_SetWindowRelativeMouseMode(window, now);
@@ -508,6 +409,7 @@ struct App {
             return send(std::string("g"));  // it has been copied: the next one may be drawn
         }
         if (test) std::printf("< %.300s\n", l), std::fflush(stdout);
+        if (apart && (std::sscanf(l, "U %d", &icons) == 1 || apart->says(s))) return;
         if (std::sscanf(l, "q %d", &a) == 1) {
             if (!a) SDL_HideCursor();
             else {
@@ -517,6 +419,7 @@ struct App {
             }
         } else if (std::sscanf(l, "m %d", &a) == 1) hold(a && focused);
         else if (std::sscanf(l, "i %d %d %d %d", &a, &b, &c, &d) == 4) {
+            if (apart) return apart->caret(a, b, c, d);
             caret = {a, b, c, d};
             const SDL_Rect r{static_cast<int>(a / by), static_cast<int>(b / by), std::max(1, static_cast<int>(c / by)), std::max(1, static_cast<int>(d / by))};
             SDL_SetTextInputArea(window, &r, 0);
@@ -712,7 +615,21 @@ struct App {
             at = end + 1;
         }
     }
-    void full_screen() { SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); }
+    // With windows apart nothing is left to be seen once the last one is closed, unless a program has an icon in the tray. Some take their
+    // time from one window to the next, as installers do.
+    void tick() {
+        if (!apart || !there) return;
+        apart->tick(), apart->draw();
+        if (!apart->empty() || icons) alone_since = 0;
+        else if (!alone_since) alone_since = SDL_GetTicks();
+        else if (!asked && SDL_GetTicks() - alone_since > (test ? 5000 : 20000)) close_window();
+    }
+    void full_screen() {
+        if (apart) {
+            if (SDL_Window* w = apart->front()) SDL_SetWindowFullscreen(w, !(SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN));
+            return;
+        }
+         SDL_SetWindowFullscreen(window, !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)); }
     void key(const SDL_KeyboardEvent& e) {
         const bool plain = !(e.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI | SDL_KMOD_LALT));
         // Full screen, where all keys are for Windows, also those that the system has for itself.
@@ -749,6 +666,7 @@ struct App {
     void let_go() {
         for (int& k : down) if (k) press(k, false), k = 0;
         hold(false);
+        if (apart) apart->release(), apart->mark("");
         if (buttons) buttons = 0, mouse();
         marked.clear(), dirty = true;
     }
@@ -789,7 +707,7 @@ struct App {
     // ---- events ----
 
     void take(const SDL_Event& e) {
-        if (answered(e) || chosen(e)) return;
+        if (apart ? apart->take(e) : answered(e) || chosen(e)) return;
         switch (e.type) {
             case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED: if (e.type == SDL_EVENT_QUIT && SDL_HasEvent(SDL_EVENT_WINDOW_CLOSE_REQUESTED)) break; close_window(); break;
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
@@ -801,7 +719,10 @@ struct App {
             case SDL_EVENT_WINDOW_EXPOSED: case SDL_EVENT_WINDOW_RESTORED: case SDL_EVENT_WINDOW_SHOWN: if (!test) see(true); dirty = true; break;
             case SDL_EVENT_WINDOW_ENTER_FULLSCREEN: SDL_SetWindowKeyboardGrab(window, true); break;
             case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN: SDL_SetWindowKeyboardGrab(window, false); break;
-            case SDL_EVENT_WINDOW_FOCUS_GAINED: focused = true, give_clipboard(), send(std::string("f")); break;
+            case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                focused = true, give_clipboard();
+                if (!apart) send(std::string("f"));
+                break;
             case SDL_EVENT_WINDOW_FOCUS_LOST: focused = false, let_go(); break;
             case SDL_EVENT_CLIPBOARD_UPDATE: if (!e.clipboard.owner && focused) give_clipboard(); break;
             case SDL_EVENT_MOUSE_MOTION: at(e.motion.x, e.motion.y), mouse(static_cast<double>(e.motion.xrel), static_cast<double>(e.motion.yrel)); break;
@@ -822,8 +743,14 @@ struct App {
                 break;
             }
             case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: key(e.key); break;
-            case SDL_EVENT_TEXT_INPUT: marked.clear(), dirty = true, letters(e.text.text); break;
-            case SDL_EVENT_TEXT_EDITING: marked = e.edit.text ? e.edit.text : "", dirty = true; break;
+            case SDL_EVENT_TEXT_INPUT:
+                marked.clear(), dirty = true;
+                if (apart) apart->mark("");
+                letters(e.text.text);
+                break;
+            case SDL_EVENT_TEXT_EDITING: marked = e.edit.text ? e.edit.text : "", dirty = true;
+                if (apart) apart->mark(marked);
+                break;
             case SDL_EVENT_DROP_FILE: if (e.drop.data) open(e.drop.data); break;
             case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_REMOVED: case SDL_EVENT_GAMEPAD_AXIS_MOTION: case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
                 pad_event(e);
@@ -841,6 +768,7 @@ struct App {
                     const std::unique_ptr<Picture> p(static_cast<Picture*>(e.user.data1));
                     frame(*p);
                 } else {
+                    if (apart) apart->clear();
                     session->end();
                     if (again) begin();
                     else if (ended || asked) leaving = true;
@@ -851,6 +779,7 @@ struct App {
 
     void draw() {
         dirty = false;
+        if (apart) return;
         SDL_SetRenderDrawColor(to, 0, 0, 0, 255), SDL_RenderClear(to);
         int pw = 0, ph = 0;
         SDL_GetRenderOutputSize(to, &pw, &ph);
@@ -909,7 +838,8 @@ struct App {
         const std::string verb = line.substr(0, space), rest = space == line.npos ? "" : line.substr(space + 1);
         int a = 0, b = 0, c = 0;
         std::sscanf(rest.c_str(), "%d %d %d", &a, &b, &c);
-        if (verb == "send") send(rest);
+        if (apart && apart->test_line(verb, rest)) { /* done */ }
+        else if (verb == "send") send(rest);
         else if (verb == "run") {
             Lines p;
             for (size_t at = 0; at <= rest.size();) {
@@ -1023,15 +953,18 @@ int main(int argc, char** argv) {
     const char* chosen = std::getenv("POCKETNT_ROOT");
     app.root = chosen && *chosen ? chosen : app.home + "/rootfs";
     Lines files;
+    bool windows = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--root" && i + 1 < argc) app.root = argv[++i];
+        else if (a == "--windows") windows = true;
         else if (a == "--menu") return menu(app.home, true);
         else if (a == "--no-menu") return menu(app.home, false);
         else if (a == "--updates" || a == "--no-updates") return updates::turn(state_folder(), a == "--updates"), 0;
         else if (a == "--version") return std::printf("PocketNT %s\n", updates::mine().c_str()), 0;
         else if (a.starts_with("-")) {
-            std::printf("usage: pocketnt-desktop [--root DIR] [FILE...]\n  FILE         a program or a document to open in Windows\n"
+            std::printf("usage: pocketnt-desktop [--windows] [--root DIR] [FILE...]\n  FILE         a program or a document to open in Windows\n"
+                        "  --windows    shows each window of Windows by itself, among those of your desktop\n"
                         "  --root DIR   the Windows to use (default: POCKETNT_ROOT, or rootfs beside this program)\n"
                         "  --menu       adds PocketNT to the menu of your desktop, --no-menu removes it\n"
                         "  --no-updates does not ask GitHub once a day for a new version, --updates does again\n"
@@ -1057,15 +990,18 @@ int main(int argc, char** argv) {
     SDL_SetAppMetadata("PocketNT", nullptr, "com.pocketnt.linux");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+    if (windows) SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
     if (!SDL_Init(SDL_INIT_VIDEO)) return std::fprintf(stderr, "pocketnt-desktop: there is no screen: %s\n", SDL_GetError()), 1;
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     const std::string state = state_folder();
     app.log = state + "/kernel.log";
     g_event = SDL_RegisterEvents(2);
 
+    struct stat st{};
+    const bool there_is = stat(app.root.c_str(), &st) == 0;  // else it is asked for in the window
     SDL_Rect room{0, 0, 1280, 800};
     SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &room);
-    app.window = SDL_CreateWindow("PocketNT", std::min(1280, room.w * 9 / 10), std::min(800, room.h * 9 / 10), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    app.window = SDL_CreateWindow("PocketNT", std::min(1280, room.w * 9 / 10), std::min(800, room.h * 9 / 10), SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (windows && there_is ? SDL_WINDOW_HIDDEN : 0));
     app.to = app.window ? SDL_CreateRenderer(app.window, nullptr) : nullptr;
     if (!app.to) return app.fail(std::string("The window cannot be made: ") + SDL_GetError()), 1;
     SDL_SetWindowMinimumSize(app.window, 640, 400);
@@ -1081,8 +1017,8 @@ int main(int argc, char** argv) {
                 e.type = g_event + 1, e.user.code = static_cast<Sint32>(reinterpret_cast<intptr_t>(p));
                 SDL_PushEvent(&e);
             };
-            if ((tray_toggle = SDL_InsertTrayEntryAt(tm, -1, "Hide", SDL_TRAYENTRY_BUTTON))) SDL_SetTrayEntryCallback(tray_toggle, push, reinterpret_cast<void*>(3));
-            if (SDL_TrayEntry* f = SDL_InsertTrayEntryAt(tm, -1, "Full screen (Ctrl+Alt+Enter)", SDL_TRAYENTRY_BUTTON)) SDL_SetTrayEntryCallback(f, push, reinterpret_cast<void*>(6));
+            if (!windows && (tray_toggle = SDL_InsertTrayEntryAt(tm, -1, "Hide", SDL_TRAYENTRY_BUTTON))) SDL_SetTrayEntryCallback(tray_toggle, push, reinterpret_cast<void*>(3));
+            if (SDL_TrayEntry* f = windows ? nullptr : SDL_InsertTrayEntryAt(tm, -1, "Full screen (Ctrl+Alt+Enter)", SDL_TRAYENTRY_BUTTON)) SDL_SetTrayEntryCallback(f, push, reinterpret_cast<void*>(6));
             SDL_InsertTrayEntryAt(tm, -1, nullptr, SDL_TRAYENTRY_BUTTON);
             if (SDL_TrayEntry* q = SDL_InsertTrayEntryAt(tm, -1, "Quit", SDL_TRAYENTRY_BUTTON)) SDL_SetTrayEntryCallback(q, push, reinterpret_cast<void*>(4));
         }
@@ -1090,9 +1026,14 @@ int main(int argc, char** argv) {
     if (icon) SDL_DestroySurface(icon);
     app.focused = SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS;
 
-    struct stat st{};
-    if (stat(app.root.c_str(), &st) != 0 && !setup::install(app.window, app.to, app.home, app.root)) return SDL_Quit(), app.test ? 1 : 0;
+    if (!there_is && !setup::install(app.window, app.to, app.home, app.root)) return SDL_Quit(), app.test ? 1 : 0;
     if (!setup::update(app.home, app.root)) return app.fail("The Windows that is installed did not get the drivers of this version."), 1;
+    if (windows) {
+        app.apart = std::make_unique<Apart>(app.test);
+        SDL_HideWindow(app.window);
+        pull::start();
+        if (files.empty() && !app.test) app.run({"explorer.exe"});
+    }
     for (auto& f : files) app.open(f);
     if (door >= 0) std::thread([door] {
         for (int c; (c = accept4(door, nullptr, nullptr, SOCK_CLOEXEC)) >= 0; close(c)) {
@@ -1119,7 +1060,7 @@ int main(int argc, char** argv) {
         e.user.data1 = new std::string("T " + std::to_string(hwnd) + " " + std::to_string(id) + " " + std::to_string(action));
         SDL_PushEvent(&e);
     });
-    SDL_StartTextInput(app.window);
+    if (!windows) SDL_StartTextInput(app.window);
     app.begin();
     if (!app.test || std::getenv("POCKETNT_PRETEND_LATEST")) updates::look(state, [](const std::string& version) {
         SDL_Event e{};
@@ -1128,7 +1069,7 @@ int main(int argc, char** argv) {
     });
     while (!app.leaving) {
         SDL_Event e;
-        const int most = app.resize_at ? std::max<int>(1, static_cast<int>(app.resize_at) - static_cast<int>(SDL_GetTicks())) : 1000;
+        const int most = app.resize_at ? std::max<int>(1, static_cast<int>(app.resize_at) - static_cast<int>(SDL_GetTicks())) : windows ? 50 : 1000;
         if (!app.dirty && !SDL_WaitEventTimeout(nullptr, most)) { /* the time has come */ }
         while (!app.leaving && SDL_PollEvent(&e)) {
             if (e.type != g_event + 1) {
@@ -1138,11 +1079,11 @@ int main(int argc, char** argv) {
             const std::unique_ptr<std::string> s(static_cast<std::string*>(e.user.data1));
             if (e.user.code == 2) {
                 if (app.test) std::printf("new version %s\n", s->c_str()), std::fflush(stdout);
-                else updates::offer(app.window, state, *s);
+                else updates::offer(windows ? nullptr : app.window, state, *s);
                 continue;
             }
             if (e.user.code == 5) {  // the icon of a program in the tray
-                SDL_ShowWindow(app.window), SDL_RaiseWindow(app.window);
+                app.come();
                 if (tray_toggle) SDL_SetTrayEntryLabel(tray_toggle, "Hide");
                 app.send(*s);
                 continue;
@@ -1153,7 +1094,7 @@ int main(int argc, char** argv) {
             }
             if (e.user.code == 3) {
                 if (SDL_GetWindowFlags(app.window) & SDL_WINDOW_HIDDEN) {
-                    SDL_ShowWindow(app.window), SDL_RaiseWindow(app.window);
+                    app.come();
                     if (tray_toggle) SDL_SetTrayEntryLabel(tray_toggle, "Hide");
                 } else {
                     SDL_HideWindow(app.window);
@@ -1162,13 +1103,13 @@ int main(int argc, char** argv) {
                 continue;
             }
             if (e.user.code == 6) {
-                SDL_ShowWindow(app.window), SDL_RaiseWindow(app.window);
+                app.come();
                 if (tray_toggle) SDL_SetTrayEntryLabel(tray_toggle, "Hide");
                 app.full_screen();
                 continue;
             }
             if (e.user.code == 4) {
-                if (SDL_GetWindowFlags(app.window) & SDL_WINDOW_HIDDEN) SDL_ShowWindow(app.window), SDL_RaiseWindow(app.window);
+                if (!windows && SDL_GetWindowFlags(app.window) & SDL_WINDOW_HIDDEN) app.come();
                 app.close_window();
                 continue;
             }
@@ -1177,13 +1118,16 @@ int main(int argc, char** argv) {
                 if (end > at) app.open(s->substr(at, end - at));
                 at = end + 1;
             }
-            SDL_ShowWindow(app.window), SDL_RaiseWindow(app.window);
+            app.come();
+            if (windows && s->find_first_not_of('\n') == s->npos) app.apart->empty() ? app.run({"explorer.exe"}) : app.apart->raise_any();
             if (tray_toggle) SDL_SetTrayEntryLabel(tray_toggle, "Hide");
         }
         if (app.resize_at && SDL_GetTicks() >= app.resize_at) app.resize_at = 0, app.send(app.size());
         if (!app.test && app.there && app.status_at && SDL_GetTicks() >= app.status_at) app.push_status(false);
         if (app.dirty && !app.leaving) app.draw();
+        app.tick();
     }
+    app.apart.reset();
     if (app.session) app.session->end();
     if (tray) SDL_DestroyTray(tray);
     tray::stop();
