@@ -1,3 +1,4 @@
+#include "casefold.hpp"
 #include "fs.hpp"
 #include "image.hpp"
 #include "log.hpp"
@@ -153,6 +154,7 @@ struct Listing {
 static std::mutex g_listings_mu;
 static std::unordered_map<std::string, Listing> g_listings;
 static std::unordered_map<int, std::string> g_watched;  // the directory of each watch
+static CasefoldCache g_casefold;
 static int g_watcher = -1;
 constexpr size_t kLarge = 300;  // names, from which on a directory is watched
 
@@ -415,7 +417,10 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, struct 
                 have_parent = stat(dir.empty() ? "/" : dir.c_str(), &parent) == 0;
             }
             std::string real;
-            if (!have_parent || !find_entry(dir, parent, name, real)) {
+            const char* dir_path = dir.empty() ? "/" : dir.c_str();
+            // When the parent directory itself has Linux FS_CASEFOLD_FL, the preceding lstat()
+            // already did a case-insensitive lookup; skip opendir/readdir/inotify scans.
+            if (!have_parent || g_casefold.is_casefold(dir_path, parent) || !find_entry(dir, parent, name, real)) {
                 out.host = std::move(cur);
                 out.parent_exists = k + 1 == comps.size();
                 // Not "not found": of a name with * cmd's copy looks for the files only after this answer.
