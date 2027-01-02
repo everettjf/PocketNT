@@ -401,7 +401,7 @@ into an overlay of its window (`dcomp.cpp`). This happens on a thread of its own
 window, as in Chromium, whose GPU process draws for the browser's windows.
 
 `Windows.UI.Composition`, with which Office draws its pages, makes the same visuals and more: brushes with colours and pictures,
-clips, and expressions that move one thing by another. What a program scrolls is an `InteractionTracker`, and the window manager
+clips, also by a shape out of lines and curves, and expressions that move one thing by another. What a program scrolls is an `InteractionTracker`, and the window manager
 tells it where that is. `pntui.dll` (`driver/ui`) does so instead: programs get it for this one class, and it passes all else on to Windows' own.
 Shadows, effects and animations by key frames are not drawn.
 
