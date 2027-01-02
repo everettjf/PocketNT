@@ -13,6 +13,7 @@
 
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 
 #include "../log.hpp"
@@ -303,6 +304,26 @@ std::shared_ptr<Crossing> map_crossing(int fd, u64 size) {
     return c;
 }
 
+int texture_storage() {
+#ifdef __OHOS__
+    // Another app child cannot inspect the sender's memfd. Descriptors to regular
+    // files created in the common app sandbox retain their normal sharing semantics.
+    const char* directory = std::getenv("POCKETNT_TEXTURE_DIR");
+    if (!directory) return -1;
+    int fd = ::open(directory, O_RDWR | O_TMPFILE | O_CLOEXEC, 0600);
+    if (fd >= 0) return fd;
+    std::string name = std::string(directory) + "/.pnt-texture.XXXXXX";
+    fd = mkostemp(name.data(), O_CLOEXEC);
+    if (fd >= 0 && unlink(name.c_str()) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    return fd;
+#else
+    return int(syscall(SYS_memfd_create, "pnt-texture", 1 /*MFD_CLOEXEC*/));
+#endif
+}
+
 }  // namespace
 
 namespace dxgk {
@@ -340,7 +361,7 @@ int texture_to_send(const pn::Object& handle) {
     static_assert(sizeof x.what == sizeof a.what);
     std::memcpy(x.what, &a.what, sizeof x.what);
     x.version = 2;
-    const int fd = int(syscall(SYS_memfd_create, "pnt-texture", 1 /*MFD_CLOEXEC*/));
+    const int fd = texture_storage();
     auto c = fd >= 0 && ftruncate(fd, x.size) == 0 ? map_crossing(fd, x.size) : nullptr;
     if (!c) return fd >= 0 ? ::close(fd) : 0, -1;
     c->fd = fd;

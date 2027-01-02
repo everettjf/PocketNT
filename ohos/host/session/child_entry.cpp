@@ -107,6 +107,7 @@ pid_t test_process = 0;  // The process running a guest test's kernel, for __wra
 // guest tests (PntOhosTest) run with the same settings, so the tests see what the shipping configuration does.
 void kernel_environment(const std::string& home)
 {
+    setenv("POCKETNT_TEXTURE_DIR", home.c_str(), 1);
     if (trace_enabled(home, "trace.latency")) {
         setenv("POCKETNT_LOGTIME", "1", 1);
         setenv("POCKETNT_SLOW", "150", 1);
