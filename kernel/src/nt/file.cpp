@@ -1806,6 +1806,8 @@ NTSYS(NtSetEaFile) { return 0xC00000BB; }
 // Without the replacement, keep the same decoder availability as the stock build.
 static bool decoder_image_allowed(std::u16string_view path, const std::string& host) {
     if (host.ends_with("/pntvideo.dll") || host.ends_with("/pntvideo64.dll")) return true;
+    // pntmpeg.dll is the kernel's alias of the inbox DTV-DVD/MPEG decoder.
+    if (path.ends_with(u"\\PNTMPEG.DLL")) return true;
     return !path.ends_with(u"\\SYSTEM32\\MSMPEG2VDEC.DLL");
 }
 

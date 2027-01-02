@@ -1603,6 +1603,23 @@ static void fix_software_classes() {
     // name of the type.
     RegNode* classes = machine;
     for (const char16_t* k : {u"SOFTWARE", u"Classes"}) classes = &ensure(*classes, k, false);
+
+    // COM's "treat as" alias from DirectShow's legacy "MPEG Video Decoder"
+    // class to the inbox DTV-DVD decoder. Both take MPEG-1 packet/payload
+    // input; the DTV-DVD decoder also handles MPEG-2. The H.264 class in the
+    // same module is still served by pntvideo.
+    auto use_mpeg_decoder = [](RegNode& root, const char16_t* directory) {
+        ResolvedPath file;
+        if (!nt_success(resolve_nt_path(u"\\??\\C:\\Windows\\" + std::u16string(directory) + u"\\pntmpeg.dll", file)) ||
+            !file.exists) return;
+        RegNode* clsid = reg_child(root, u"CLSID");
+        RegNode* legacy = clsid ? reg_child(*clsid, u"{FEB50740-7BEF-11CE-9BD9-0000E202599C}") : nullptr;
+        if (!legacy) return;
+        RegNode& treat_as = ensure(*legacy, u"TreatAs", false);
+        set_sz(treat_as, u"", u"{212690FB-83E5-4526-8FD7-74478B7939CD}");
+    };
+    use_mpeg_decoder(*classes, u"System32");
+    if (RegNode* wow = reg_child(*classes, u"Wow6432Node")) use_mpeg_decoder(*wow, u"SysWOW64");
     RegNode& fresh = ensure(ensure(*classes, u".txt", false), u"ShellNew", false);
     set_sz(fresh, u"ItemName", u"@%SystemRoot%\\system32\\notepad.exe,-470", reg::REG_EXPAND_SZ);
     set_sz(fresh, u"NullFile", u"");
