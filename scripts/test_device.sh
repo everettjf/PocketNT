@@ -98,6 +98,7 @@ if command -v zig >/dev/null; then
     guest debug -lntdll
     guest suspend -luser32
     guest portcount -luser32
+    guest wmidata
     guest keys -luser32
     guest layouts -luser32
     guest substitute -luser32
