@@ -185,6 +185,9 @@ if command -v zig >/dev/null; then
     guest menulook -luser32 -lgdi32
     guest openmenu -luser32 -lgdi32
     guest darkmenu -luser32 -lgdi32
+    guest breakpoint
+    guest linkagain -lntdll
+    guest videomemory -ldxgi
     guest darkbar -luser32 -lgdi32 -ldwmapi
     guest links -luser32
     guest sparse
