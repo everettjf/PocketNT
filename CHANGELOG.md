@@ -17,8 +17,8 @@
   by ibnii, [#1518](https://github.com/everettjf/PocketNT/pull/1518).
 - **Files as on Windows**: programs that append to one file at the same time lose no lines, [#1494](https://github.com/everettjf/PocketNT/pull/1494), and a file that is mapped is not cut, [#1454](https://github.com/everettjf/PocketNT/pull/1454), both by ibnii. A file is mapped only for what it
   was opened for, which fonts in many newer programs need, and a write of no bytes succeeds, which the sync of VS Code's settings needs ([#1595](https://github.com/everettjf/PocketNT/issues/1595)).
-- **Sound**: the sound settings list the speakers and the microphone, [#1573](https://github.com/everettjf/PocketNT/pull/1573), and the volume mixer shows the other programs that play, [#1587](https://github.com/everettjf/PocketNT/pull/1587), by sinyuryuu. MPEG-1 films play in ARM64 and x64
-  programs that use DirectShow, by bread390831-dot, [#1476](https://github.com/everettjf/PocketNT/pull/1476).
+- **Sound**: the sound settings list the speakers and the microphone, [#1573](https://github.com/everettjf/PocketNT/pull/1573), and the volume mixer shows the other programs that play, [#1587](https://github.com/everettjf/PocketNT/pull/1587), by sinyuryuu. On phones MPEG-1 films play in ARM64
+  and x64 programs that use DirectShow, by bread390831-dot, [#1476](https://github.com/everettjf/PocketNT/pull/1476).
 - **Drawing**: paths, [#1592](https://github.com/everettjf/PocketNT/pull/1592), arcs, pies and a fill up to a colour, [#1542](https://github.com/everettjf/PocketNT/pull/1542), letters that stand where the font wants them, [#1622](https://github.com/everettjf/PocketNT/pull/1622) and [#1525](https://github.com/everettjf/PocketNT/pull/1525), all by sinyuryuu. Older programs on a Chinese, Japanese or Korean Windows
   no longer show mojibake in Western fonts ([#1588](https://github.com/everettjf/PocketNT/issues/1588)).
 - **Newer programs' windows**: brushes with a transform, nine-grid borders, masks and matrices are drawn right, and programs made with WinUI get further, by JamieJiami, in eighteen pull requests for
