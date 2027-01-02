@@ -558,6 +558,16 @@ bool in_window(Window* w, i32 x, i32 y) {
     return in;
 }
 
+// Whether w, or a window in it, has a picture there for a target on top of the children (lay_over): of those, or only of the others.
+static bool has_picture(Window* w, i32 x, i32 y, bool topmost) {
+    const Rect& at = w->client();
+    if (!w->visible() || w->destroying || x < at.left || y < at.top || x >= at.right || y >= at.bottom) return false;
+    if (w->over && w->over_top == topmost && x < at.left + w->over_w && y < at.top + w->over_h) return true;
+    for (Window* k = w->first_child(); k; k = k->next())
+        if (has_picture(k, x, y, topmost)) return true;
+    return false;
+}
+
 Window* window_from_point(i32 x, i32 y, bool all) {
     auto inside = [&](const Rect& r) { return x >= r.left && y >= r.top && x < r.right && y < r.bottom; };
     Window* found = nullptr;
@@ -575,6 +585,13 @@ Window* window_from_point(i32 x, i32 y, bool all) {
             break;
         }
         if (!hit) break;
+        // The mouse is for what is seen there, which may be a sibling behind it.
+        if (level != desktop() && level->top()->overlays && has_picture(hit, x, y, false) && !has_picture(hit, x, y, true))
+            for (Window* k = hit->next(); k; k = k->next())
+                if ((all || !(k->style() & WS_DISABLED)) && (k->exstyle() & 0x80020) != 0x80020 && has_picture(k, x, y, true)) {
+                    hit = k;
+                    break;
+                }
         found = hit;
         if (!inside(hit->client())) break;
         level = hit;

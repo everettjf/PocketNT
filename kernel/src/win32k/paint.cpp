@@ -464,26 +464,33 @@ NTSYS(NtUserUpdateWindow) {
     return 1;
 }
 
-static void lay_over_rect(Window* w, const Rect& r0, u32* to, i32 pitch, i32 left, i32 top) {
+// The pictures that DirectComposition made for w and the windows in it. Those for targets on top of the children lie on all others, also
+// on those of a sibling that is in front: OneDrive shows its page to sign in like that, a browser's window behind one with its own picture.
+static void lay_over(Window* w, const Rect& r, u32* to, i32 pitch, i32 left, i32 top, bool topmost);
+
+static void lay_over_rect(Window* w, const Rect& r0, u32* to, i32 pitch, i32 left, i32 top, bool topmost) {
     const Rect at = w->client(), r = intersect(r0, at);
     if (r.empty() || !w->visible()) return;
-    if (w->over && r.left < at.left + w->over_w)
+    if (w->over && w->over_top == topmost && r.left < at.left + w->over_w)
         for (i32 y = r.top; y < std::min(r.bottom, at.top + w->over_h); ++y) {
             const u32* from = w->over + size_t(y - at.top) * w->over_w + (r.left - at.left);
             over_row(to + size_t(y - top) * pitch + (r.left - left), from, std::min(r.right, at.left + w->over_w) - r.left);
         }
     std::vector<Window*> kids;
     for (Window* k = w->first_child(); k; k = k->next()) kids.push_back(k);
-    for (size_t i = kids.size(); i-- > 0;) lay_over(kids[i], r, to, pitch, left, top);
+    for (size_t i = kids.size(); i-- > 0;) lay_over(kids[i], r, to, pitch, left, top, topmost);
 }
 
 // Clip the whole subtree, including child visuals, to the window's visible pieces.
-void lay_over(Window* w, const Rect& r, u32* to, i32 pitch, i32 left, i32 top) {
-    if (!w->has_shape) return lay_over_rect(w, r, to, pitch, left, top);
+static void lay_over(Window* w, const Rect& r, u32* to, i32 pitch, i32 left, i32 top, bool topmost) {
+    if (!w->has_shape) return lay_over_rect(w, r, to, pitch, left, top, topmost);
     for (const Rect& piece : window_extent(w)) {
         const Rect part = intersect(r, piece);
-        if (!part.empty()) lay_over_rect(w, part, to, pitch, left, top);
+        if (!part.empty()) lay_over_rect(w, part, to, pitch, left, top, topmost);
     }
+}
+void lay_over(Window* w, const Rect& r, u32* to, i32 pitch, i32 left, i32 top) {
+    for (bool topmost : {false, true}) lay_over(w, r, to, pitch, left, top, topmost);
 }
 
 // The program of w, which may be another one, paints all of it again, and the windows in it; this waits for that, however long it takes.

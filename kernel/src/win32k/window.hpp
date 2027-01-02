@@ -135,6 +135,7 @@ struct Window {
     u32* over = nullptr;
     i32 over_w = 0, over_h = 0;
     u64 over_by = 0;  // the channel that drew it (dcomp.cpp)
+    bool over_top = false;  // it is for a target that lies on the window's children, not behind them
     bool overlays = false;     // of a top-level window: it or a child has that
     u32 flips = 0;             // how many frames came from a swap chain that flips; they are not the program's to paint again
     svector<Rect> shape;       // SetWindowRgn, relative to the window; empty: a rectangle
