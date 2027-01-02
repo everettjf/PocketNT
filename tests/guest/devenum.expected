@@ -1,0 +1,5 @@
+system device enum: 00000000
+  Test Camera
+video capture: 00000000, devices: 1
+audio capture answered: 1
+[exit 0]
