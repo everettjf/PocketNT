@@ -83,6 +83,7 @@ jobs:
     timeout-minutes: 30
     env:
       POCKETNT_REQUIRE_ARM64EC: 1
+      POCKETNT_APP_ID: com.pocketnt.app.test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
