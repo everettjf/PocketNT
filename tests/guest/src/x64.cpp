@@ -342,6 +342,37 @@ static int dump_of_child(const char* ready) {
     return 0;
 }
 
+// Most DLLs for x64 ask for the same address. One that can be moved leaves it to one that cannot, whichever came first, as what loads mods
+// into games may be such a one (#1784).
+static void beside_fixed() {
+    HMODULE first = LoadLibraryW(L"C:\\t\\x64a.dll");
+    HANDLE f = CreateFileW(L"C:\\t\\x64b.dll", GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    const DWORD size = GetFileSize(f, nullptr);
+    auto *data = static_cast<BYTE *>(malloc(size));
+    DWORD done = 0;
+    ReadFile(f, data, size, &done, nullptr);
+    CloseHandle(f);
+    auto *nt = reinterpret_cast<IMAGE_NT_HEADERS64 *>(data + reinterpret_cast<IMAGE_DOS_HEADER *>(data)->e_lfanew);
+    nt->FileHeader.Characteristics |= IMAGE_FILE_RELOCS_STRIPPED;
+    nt->OptionalHeader.DllCharacteristics &= ~(IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE | IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA);
+    nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_BASERELOC] = {};
+    wchar_t path[MAX_PATH];
+    GetTempPathW(MAX_PATH, path);
+    wcscat(path, L"pnt-fixed.dll");
+    f = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    WriteFile(f, data, size, &done, nullptr);
+    CloseHandle(f);
+    HMODULE fixed = LoadLibraryW(path);
+    const DWORD error = fixed ? 0 : GetLastError();
+    auto *answer = fixed ? reinterpret_cast<int (*)(int)>(GetProcAddress(fixed, "answer")) : nullptr;
+    printf("a library that cannot be moved, beside another one: %d (%lu), where it asks %d, %d\n", first != nullptr, error,
+           reinterpret_cast<ULONGLONG>(fixed) == nt->OptionalHeader.ImageBase, answer ? answer(5) : 0);
+    if (fixed) FreeLibrary(fixed);
+    if (first) FreeLibrary(first);
+    DeleteFileW(path);
+    free(data);
+}
+
 // What an x64 program starts: a program with two views has the one for x64. One for ARM64 alone keeps its code for itself: no thread of it
 // begins with x64 code, and where the first one goes on is not changed. Overlays of games try both (#1758).
 static void others() {
@@ -477,6 +508,7 @@ int main(int count, char **argv) {
         FreeLibrary(m);
     }
     printf("libraries at one place %d: %d %d %d %d\n", same, answers[0], answers[1], answers[2], answers[3]);
+    beside_fixed();
 
     // Values at addresses that are not aligned, across two cache lines too.
     alignas(64) static uint8_t bytes[128];
