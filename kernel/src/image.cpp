@@ -890,10 +890,13 @@ static NTSTATUS map_image_impl(const std::shared_ptr<Section>& sec, u64& base, u
     // A 32-bit DLL that can be anywhere goes to the upper end of what programs have, as on Windows. Most say they would like to be at
     // 10000000, and so do old ones that can be nowhere else: these found kernel32.dll there, and their programs did not start.
     const bool aside = !base && img.x86() && img.reloc_rva && img.dll_characteristics & 0x40 && img.characteristics & 0x2000;
-    u64 at = base ? base : img.image_base;
+    // Nearly all DLLs for x64 would like to be at 180000000. One that can be anywhere leaves it to one that can be nowhere else, as on Windows:
+    // what loads mods takes the place of a DLL of the system and is such a one, and UnityPlayer.dll was there before it (#1784).
+    const bool elsewhere = !base && ec_view() && img.wide && img.reloc_rva && img.dll_characteristics & 0x40 && img.characteristics & 0x2000;
+    u64 at = base ? base : elsewhere ? 0 : img.image_base;
     if (aside && nt_success(as.map_view(at = 0, img.size_of_image, MEM_IMAGE | MEM_TOP_DOWN, PAGE_READWRITE, -1, 0, false, sec, 0x7FFFFFFF, 0, behind)))
         base = at;
-    else at = base ? base : img.image_base;
+    else at = base ? base : elsewhere ? 0 : img.image_base;
     NTSTATUS s = base && aside ? st::SUCCESS
                  : !base && (!at || (below && at + img.size_of_image > below))
                      ? st::CONFLICTING_ADDRESSES

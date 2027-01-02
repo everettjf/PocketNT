@@ -1,5 +1,5 @@
 // A screen that gets smaller moves windows to where they can be seen. Once it has its size again, they are where they were, but for one that
-// was moved in between.
+// was moved in between. (Windows then moves that one again, in proportion to the screen; here it stays.)
 #include <windows.h>
 
 #include <cstdio>
@@ -35,7 +35,7 @@ int main() {
     HWND stays = make(L"stays", w - 340, h - 300, WS_OVERLAPPEDWINDOW), moved = make(L"moved", w - 360, h - 320, WS_OVERLAPPEDWINDOW),
          fixed = make(L"fixed", w - 380, h - 340, WS_CAPTION | WS_SYSMENU), inside = make(L"inside", 20, 30, WS_OVERLAPPEDWINDOW);
     pump();
-    const RECT a = place(stays), b = place(fixed), i = place(inside);
+    const RECT a = place(stays), b = place(fixed), i = place(inside), o = place(moved);
     for (int round = 1; round <= 2; ++round) {
         DEVMODEW d{};
         d.dmSize = sizeof d;
@@ -48,6 +48,6 @@ int main() {
         ChangeDisplaySettingsW(nullptr, 0);
         pump();
         const RECT a2 = place(stays), b2 = place(fixed), i2 = place(inside), m = place(moved);
-        printf("as before: %d %d %d, moved to %ld,%ld\n", EqualRect(&a, &a2), EqualRect(&b, &b2), EqualRect(&i, &i2), m.left, m.top);
+        printf("as before: %d %d %d, and the one that was moved: %d\n", EqualRect(&a, &a2), EqualRect(&b, &b2), EqualRect(&i, &i2), EqualRect(&o, &m));
     }
 }
