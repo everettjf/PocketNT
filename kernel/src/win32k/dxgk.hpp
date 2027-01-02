@@ -80,6 +80,7 @@ u64 crossing_of(u32 allocation);  // the address of its Exchange, or 0
 
 // DirectDraw with a palette has written to the surface that is shown, and says so: it is seen now. False if there is none.
 bool show_palette_surface(Call& c);
+void vidpn_gone(u32 pid);
 
 bool is_adapter(u32 h);  // does this handle name one?
 // A texture of desktop duplication (dxgk_dupl.cpp).

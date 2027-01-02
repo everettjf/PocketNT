@@ -43,6 +43,8 @@ struct Frame {
 bool show_frame(u64 surface, std::shared_ptr<Frame> f, const Rect& changed);
 std::shared_ptr<Semaphore> frame_slot_of(u64 surface);  // what the swap chain of this surface waits for before the next one
 std::shared_ptr<Frame> shown_frame(u64 surface);  // the last one, or null
+bool surface_shown(u64 surface);                  // whether any live visual tree or shown window presents this surface
+u64 surface_id_of(u64 surface);                   // stable id of this surface, or 0
 // The display's pictures go by the clock, at refresh_rate(): there is no other sign of the real one here (dxgk.cpp).
 inline u64 display_clock() { return u64(std::chrono::steady_clock::now().time_since_epoch().count()); }  // in nanoseconds
 

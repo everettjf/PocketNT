@@ -658,15 +658,98 @@ NTSYS(NtGdiDdDDIGetDisplayModeList) {
     return st::SUCCESS;
 }
 
-// Who has the screen for itself: there is one, and it is shown as any window. D3DKMT_SETVIDPNSOURCEOWNER {hDevice, types*@8, sources*, count@0x18}
-static std::atomic<bool> g_has_screen{false};
+// Who has the screen for itself: shared in Display::vidpn_owner as (u64(type) << 32) | pid.
+// D3DKMT_SETVIDPNSOURCEOWNER {hDevice, types*@8, sources*, count@0x18}
+static u32 g_vidpn_owner_dev = 0;  // guarded by g_mu
 static std::atomic<u32> g_put_there{0};
+
+static std::pair<u32, u32> vidpn_owner_state() {
+    auto& disp = display();
+    u64 v = disp.vidpn_owner.load(std::memory_order_acquire);
+    const u32 pid = static_cast<u32>(v);
+    if (pid && pid != current_pid() && !process_alive(pid) &&
+        disp.vidpn_owner.compare_exchange_strong(v, 0, std::memory_order_acq_rel))
+        v = 0;
+    return {static_cast<u32>(v >> 32), static_cast<u32>(v)};
+}
+
+static bool vidpn_has_screen() {
+    const auto [type, pid] = vidpn_owner_state();
+    return type >= 2 && pid == current_pid();
+}
+
+void dxgk::vidpn_gone(u32 pid) {
+    if (!pid || !session_has(SLOT_DISPLAY)) return;
+    auto& disp = display();
+    u64 cur = disp.vidpn_owner.load(std::memory_order_acquire);
+    while (static_cast<u32>(cur) == pid && !disp.vidpn_owner.compare_exchange_weak(cur, 0, std::memory_order_acq_rel)) {}
+}
+
 NTSYS(NtGdiDdDDISetVidPnSourceOwner) {
-    const u64 p = c.arg(0), types = p ? *gp<u64>(p + 8) : 0;
-    const u32 n = types ? *gp<u32>(p + 0x18) : 0;
-    const bool has = n && *gp<u32>(types) >= 2;  // exclusive, for GDI, or emulated, which is Direct3D 9's; not shared
-    PN_TRACE("    %u owners, the first %u", n, n ? *gp<u32>(types) : 0);
-    if (g_has_screen.exchange(has) != has) g_put_there = 0;  // Direct3D 9 says so before every frame
+    const u64 p = c.arg(0);
+    if (!p) return st::INVALID_PARAMETER;
+    const u32 hdev = *gp<u32>(p);
+    const u64 types = *gp<u64>(p + 8);
+    const u32 n = *gp<u32>(p + 0x18);
+    if (n && !types) return st::INVALID_PARAMETER;
+    const u32 type = n ? *gp<u32>(types) : 0;
+    const bool has = n && type >= 2;  // exclusive, for GDI, or emulated, which is Direct3D 9's; not shared
+    PN_TRACE("    %u owners, the first %u", n, type);
+    Display& disp = display();
+    std::lock_guard lk(g_mu);
+    auto it = g_objects.find(hdev);
+    if (it == g_objects.end() || it->second->type != Object::Device) return st::INVALID_PARAMETER;
+    const u32 pid = current_pid();
+    if (has) {
+        const u64 prev = disp.vidpn_owner.exchange((u64{type} << 32) | pid, std::memory_order_acq_rel);
+        const bool was_has = g_vidpn_owner_dev != 0 && (prev >> 32) >= 2 && static_cast<u32>(prev) == pid;
+        g_vidpn_owner_dev = hdev;
+        if (!was_has) g_put_there = 0;  // Direct3D 9 says so before every frame
+    } else if (g_vidpn_owner_dev == hdev) {
+        g_vidpn_owner_dev = 0;
+        u64 cur = disp.vidpn_owner.load(std::memory_order_acquire);
+        while (static_cast<u32>(cur) == pid && !disp.vidpn_owner.compare_exchange_weak(cur, 0, std::memory_order_acq_rel)) {}
+        g_put_there = 0;
+    }
+    return st::SUCCESS;
+}
+
+// D3DKMT_QUERYVIDPNEXCLUSIVEOWNERSHIP {hProcess@0, hWindow@8, VidPnSourceId@0x10 out, AdapterLuid@0x14 out, OwnerType@0x1C out}
+NTSYS(NtGdiDdDDIQueryVidPnExclusiveOwnership) {
+    const u64 p = c.arg(0);
+    if (!p) return st::INVALID_PARAMETER;
+    const u64 hproc = *gp<u64>(p + 0x00), hwnd = *gp<u64>(p + 0x08);
+    if (!hproc) return st::INVALID_HANDLE;
+    u32 query_pid = 0;
+    if (hproc == kCurrentProcess) {
+        query_pid = current_pid();
+    } else {
+        NTSTATUS s = st::SUCCESS;
+        auto proc = ref_as<pn::Process>(hproc, pn::ObjType::Process, s);
+        if (!proc) return s;
+        {
+            std::unique_lock lk(wait_mutex());
+            if (proc->status() != st::PENDING) return st::PROCESS_IS_TERMINATING;
+        }
+        query_pid = static_cast<u32>(proc->pid);
+    }
+    if (!hwnd) return st::SUCCESS;
+    {
+        UserGuard lock;
+        if (!window(hwnd)) return st::SUCCESS;
+    }
+    const auto [owner_type, owner_pid] = vidpn_owner_state();
+    if (owner_type && owner_pid == query_pid) {
+        *gp<u32>(p + 0x10) = 0;
+        *gp<u32>(p + 0x14) = display_luid();
+        *gp<i32>(p + 0x18) = kLuidHigh;
+        *gp<u32>(p + 0x1C) = owner_type;
+    } else {
+        *gp<u32>(p + 0x10) = ~0u;
+        *gp<u32>(p + 0x14) = 0;
+        *gp<i32>(p + 0x18) = 0;
+        *gp<u32>(p + 0x1C) = 0;
+    }
     return st::SUCCESS;
 }
 
@@ -674,7 +757,7 @@ NTSYS(NtGdiDdDDISetVidPnSourceOwner) {
 // desktop was, before it changes the resolution. Here the window goes where they are to be seen. Not again and again, if the program objects.
 static void put_on_screen(Call& c, Window* w) {
     const Rect& r = w->rect();
-    if (!g_has_screen || !w->top_level() || !w->visible() || (w->style() & WS_MINIMIZE) || (!r.left && !r.top)) return;
+    if (!vidpn_has_screen() || !w->top_level() || !w->visible() || (w->style() & WS_MINIMIZE) || (!r.left && !r.top)) return;
     if (r.width() < screen_w() || r.height() < screen_h() || (w->style() & WS_CAPTION) == WS_CAPTION || ++g_put_there > 10) return;
     set_window_pos(c, w, 0, 0, 0, 0, 0, 0x15 | SWP_ASYNCWINDOWPOS);  // no size, order, activation
 }
@@ -751,7 +834,28 @@ NTSYS(NtGdiDdDDICreateDevice) {
     *gp<u32>(p + 0xC) = add(o);
     return st::SUCCESS;
 }
-NTSYS(NtGdiDdDDIDestroyDevice) { return c.arg(0) && drop(*gp<u32>(c.arg(0))) ? st::SUCCESS : st::INVALID_PARAMETER; }
+NTSYS(NtGdiDdDDIDestroyDevice) {
+    const u64 p = c.arg(0);
+    if (!p) return st::INVALID_PARAMETER;
+    const u32 hdev = *gp<u32>(p);
+    Display& disp = display();
+    std::shared_ptr<Object> doomed;
+    {
+        std::lock_guard lk(g_mu);
+        auto it = g_objects.find(hdev);
+        if (it == g_objects.end() || it->second->type != Object::Device) return st::INVALID_PARAMETER;
+        doomed = std::move(it->second);
+        g_objects.erase(it);
+        if (g_vidpn_owner_dev == hdev) {
+            g_vidpn_owner_dev = 0;
+            const u32 pid = current_pid();
+            u64 cur = disp.vidpn_owner.load(std::memory_order_acquire);
+            while (static_cast<u32>(cur) == pid && !disp.vidpn_owner.compare_exchange_weak(cur, 0, std::memory_order_acq_rel)) {}
+            g_put_there = 0;
+        }
+    }
+    return st::SUCCESS;
+}
 
 // D3DKMT_CREATECONTEXT {hDevice, node, engine, flags, data*, size, hint, hContext@0x20 out, ...}
 NTSYS(NtGdiDdDDICreateContext) {
@@ -964,7 +1068,7 @@ std::shared_ptr<pn::Object> handle_for(std::vector<Entry> all) {
 // keeps of the window, and then whether there is a DWM at all. Direct3D 8 with the screen for itself goes on only if there is
 // one: that this window has no surface there, and that its frames are shown without one, is what ERROR_INVALID_FUNCTION says.
 NTSYS(NtUserHwndQueryRedirectionInfo) {
-    if (g_has_screen) set_last_error(c, 1);
+    if (vidpn_has_screen()) set_last_error(c, 1);
     else show_composition(false);
     return 0;
 }
@@ -1052,7 +1156,10 @@ static u64 frame_done(u64 p) {
     if (interval > 4) interval = 0;
     // One without a window is known by its surface, for which it can have a handle with each buffer.
     u64 whose = *gp<u64>(p + 8);
-    if (auto f = !whose && chain ? shown_frame(*gp<u64>(p + 0x180)) : nullptr) whose = 1ull << 63 | f->surface;
+    if (!whose && chain) {
+        if (auto f = shown_frame(*gp<u64>(p + 0x180))) whose = 1ull << 63 | f->surface;
+        else if (u64 id = surface_id_of(*gp<u64>(p + 0x180))) whose = 1ull << 63 | id;
+    }
     const u64 seen = give_back(std::move(places), whose, interval);
     // The object of a chain may be there and the program not wait for it: then it has more under way than there are places.
     return interval ? seen - std::min(seen, (waited ? kMostFrames : kFrames - 1) * interval * picture_time()) : 0;
@@ -1311,15 +1418,38 @@ bool frame_coming(Call& c, const char* service) {
     return false;
 }
 
-// The window of this process that has the whole screen: the one in front of its others that covers it.
+// The window of this process that has the whole screen: skip transparent FSO proxy windows and prefer covering/fullscreen windows.
 static Window* whole_screen_window() {
-    const Rect all{0, 0, screen_w(), screen_h()};
+    const i32 sw = screen_w(), sh = screen_h();
+    const u32 pid = current_pid();
+    Window *sized = nullptr, *any = nullptr;
+    i64 best = 0;
+    bool has_minimized = false;
     for (Window* w = desktop() ? desktop()->first_child() : nullptr; w; w = w->next()) {
-        const Queue* q = w->tid && w->visible() ? find_queue(w->tid) : nullptr;
+        if (w->server_proc || w->destroying || !w->visible()) continue;
+        const Queue* q = w->tid ? find_queue(w->tid) : nullptr;
+        if (!q || q->pid != pid) continue;
+        if ((w->layered && !(w->layered & 8)) || w->no_bitmap()) continue;
+        if (w->style() & WS_MINIMIZE) {
+            const Rect& mr = w->have_normal ? w->normal : w->rect();
+            if (w->was_maximized || (mr.width() >= sw && mr.height() >= sh)) has_minimized = true;
+            continue;
+        }
         const Rect& r = w->rect();
-        if (q && q->pid == current_pid() && r.left <= 0 && r.top <= 0 && r.right >= all.right && r.bottom >= all.bottom) return w;
+        if (r.left <= 0 && r.top <= 0 && r.right >= sw && r.bottom >= sh) return w;
+        if (!sized && r.width() >= sw && r.height() >= sh) sized = w;
+        if (!(w->exstyle() & 0x80 /*WS_EX_TOOLWINDOW*/)) {
+            const Rect cr = w->client();
+            const i64 area = i64(std::max(0, cr.width())) * std::max(0, cr.height());
+            if (area > best) {
+                best = area;
+                any = w;
+            }
+        }
     }
-    return nullptr;
+    if (sized) return sized;
+    if (has_minimized) return nullptr;
+    return any;
 }
 
 // The surfaces of 8 bits that DirectDraw has for a screen with a palette: the one that is shown, or the newest of those behind it.
@@ -1388,8 +1518,11 @@ NTSYS(NtGdiDdDDIPresent) {
         if (!g_work_done.wait_for(lk, std::chrono::milliseconds(500), [&] { return ctx->pending == 0 && ctx->work.empty(); }))
             PN_INFO("[dxgk] a frame is not ready after 500 ms");
     }
-    // A flip without a window and without a token is of a program that has the whole screen for itself.
-    const bool whole = (flags & 4) && !*gp<u64>(p + 8) && !*gp<u32>(p + 0x168);
+    // A flip without a window and without a token (or an FSO emulated flip to an unshown surface) goes to the whole-screen window.
+    const auto [owner_type, owner_pid] = vidpn_owner_state();
+    const bool fso_whole = owner_type == 4 && owner_pid == current_pid() && !(flags & 1) && !*gp<u64>(p + 8) &&
+                           *gp<u32>(p + 0x168) == 2 && !surface_shown(*gp<u64>(p + 0x180));
+    const bool whole = ((flags & 4) && !*gp<u64>(p + 8) && !*gp<u32>(p + 0x168)) || fso_whole;
     // The driver has not waited for the GPU. A flip into a window whose frame is still drawn goes there later (show_later).
     // All else waits here as the driver did: a Blt, over which the program may draw with GDI next, what DirectComposition
     // reads when it commits, formats that are converted, and any frame while an earlier one is under way. Only a frame in
@@ -1423,7 +1556,7 @@ NTSYS(NtGdiDdDDIPresent) {
     if (!w && !whole) return st::INVALID_PARAMETER;
     auto done = [&] {
         u64 until = flags & 1 ? 0 : frame_done(p);
-        if (g_has_screen && *gp<u64>(p + 8) && (flags & 0x10001) == 0x10001) {
+        if (vidpn_has_screen() && *gp<u64>(p + 8) && (flags & 0x10001) == 0x10001) {
             const u64 hwnd = *gp<u64>(p + 8);
             // Two that leave the pace to DWM when they have the screen for themselves. Direct3D 9, which numbers its frames, waits up to
             // 30 ms for this event, unless the program wants no pace. Direct3D 8 has none, whatever the program asks for: old games
@@ -1448,13 +1581,15 @@ NTSYS(NtGdiDdDDIPresent) {
         return st::SUCCESS;
     };
     if (!w) return done();  // minimized: nobody sees it
-    if (!whole) {
-        const u64 hwnd = w->hwnd;
-        put_on_screen(c, w);
-        if (!(w = window(hwnd))) return done();
-    }
+    const u64 hwnd = w->hwnd;
+    put_on_screen(c, w);
+    if (!(w = window(hwnd))) return done();
     if (!(flags & 0x40)) to = Rect{0, 0, w->client().width(), w->client().height()};  // DstRectValid
     if (!(flags & 0x80)) from = Rect{0, 0, static_cast<i32>(a.width), static_cast<i32>(a.height)};  // SrcRectValid
+    if (fso_whole) {
+        if (to.empty()) to = Rect{0, 0, w->client().width(), w->client().height()};
+        if (from.empty()) from = Rect{0, 0, static_cast<i32>(a.width), static_cast<i32>(a.height)};
+    }
     // The token of a swap chain that flips: the colour beside the frame {r, g, b, a}@0x1E4, which is there only where the frame
     // is not stretched to the window, the part of the texture that is the frame@0x444, and how large to show it@0x454.
     Rect beside{};
