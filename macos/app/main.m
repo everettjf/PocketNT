@@ -9,6 +9,7 @@
 #import "desk.h"
 #import "session.h"
 #import "setup.h"
+#import "status.h"
 
 @interface App : NSObject <NSApplicationDelegate, NSWindowDelegate, NSDraggingDestination, SessionWatcher>
 @end
@@ -40,6 +41,8 @@
     NSTimeInterval _since;
     bool _held, _dropped;     // Windows has them in its hand; the user has let go
     NSDragOperation _effect;  // of the window under the pointer
+    NSTimer* _statusTimer;
+    NSString *_lastBattery, *_lastStatus;
 }
 
 // Tests (scripts/test_macos_app.sh) must not disturb who works at this Mac meanwhile: they have a clipboard of their own, and a window that
@@ -157,6 +160,20 @@ static NSString* on_z(NSString* path) { return [@"Z:" stringByAppendingString:[p
 - (void)pictureWidth:(int)w height:(int)h stride:(int)stride start:(int)start { [_desk pictureWidth:w height:h stride:stride start:start]; }
 - (void)pictureChanged:(NSRect)part { [_desk pictureChanged:part]; }
 
+- (void)pushHostStatus:(BOOL)force {
+    if (g_test || !_there || !_session) return;
+    NSString* bat = @"B 0", *st = @"";
+    host_status_query(&bat, &st);
+    if (force || ![bat isEqual:_lastBattery]) {
+        _lastBattery = bat;
+        [_session send:bat];
+    }
+    if (force || ![st isEqual:_lastStatus]) {
+        _lastStatus = st;
+        [_session send:st];
+    }
+}
+
 - (void)sessionSays:(NSString*)line {
     if (g_test) printf("< %s\n", [line substringToIndex:MIN(line.length, 300)].UTF8String), fflush(stdout);
     if ([_desk says:line]) return;
@@ -164,6 +181,14 @@ static NSString* on_z(NSString* path) { return [@"Z:" stringByAppendingString:[p
         _there = true;
         [self say:nil];
         [self giveClipboard];
+        [self pushHostStatus:YES];
+        if (!g_test && !_statusTimer) {
+            __weak App* weakSelf = self;
+            _statusTimer = [NSTimer scheduledTimerWithTimeInterval:5.0 repeats:YES block:^(NSTimer* t) {
+                (void)t;
+                [weakSelf pushHostStatus:NO];
+            }];
+        }
         for (NSArray* p in _later) [_session run:p];
         [_later removeAllObjects];
     } else if ([line hasPrefix:@"p "]) {
@@ -194,6 +219,8 @@ static NSString* on_z(NSString* path) { return [@"Z:" stringByAppendingString:[p
     } else if ([line hasPrefix:@"s menu"]) {
         // Not from here: the menu stays until something is chosen, and the session has to be read meanwhile.
         if (!g_test) [self performSelector:@selector(openMenu) withObject:nil afterDelay:0];
+    } else if ([line hasPrefix:@"s status"]) {
+        [self pushHostStatus:YES];
     } else if ([line hasPrefix:@"s open http://"] || [line hasPrefix:@"s open https://"]) {
         NSURL* u = [NSURL URLWithString:[line substringFromIndex:7]];
         if (u) [NSWorkspace.sharedWorkspace openURL:u];
