@@ -4,7 +4,9 @@
 
 #include <windowsx.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 
@@ -115,21 +117,48 @@ void Canvas::symbol(wchar_t c, RECT r, COLORREF color, int size) {
     DrawTextW(dc, s, 1, &r, DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX | DT_NOCLIP);
 }
 
+static uint32_t premul_frosted(uint32_t rgb, COLORREF base_bg, int bg_alpha) {
+    const int r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255;
+    int a = 255;
+    if (bg_alpha < 255) {
+        const int dr = std::abs(r - static_cast<int>(GetRValue(base_bg)));
+        const int dg = std::abs(g - static_cast<int>(GetGValue(base_bg)));
+        const int db = std::abs(b - static_cast<int>(GetBValue(base_bg)));
+        const int diff = std::max(dr, std::max(dg, db));
+        a = diff >= 88 ? 255 : (bg_alpha + (255 - bg_alpha) * diff / 88);
+    }
+    if (a >= 255) return 0xFF000000u | (rgb & 0xFFFFFFu);
+    const uint32_t pr = static_cast<uint32_t>(r * a / 255);
+    const uint32_t pg = static_cast<uint32_t>(g * a / 255);
+    const uint32_t pb = static_cast<uint32_t>(b * a / 255);
+    return (static_cast<uint32_t>(a) << 24) | (pr << 16) | (pg << 8) | pb;
+}
+
+static int default_glass_alpha(COLORREF base_bg) {
+    if (!ui::transparency_enabled()) return 255;
+    const bool light = GetRValue(base_bg) > 128;
+    return light ? 196 : 184;
+}
+
 void Canvas::panel(int radius, COLORREF border) {
     GdiFlush();
     if (!pixels_) return;
+    const int bg_alpha = default_glass_alpha(ui::kPanel);
     const RECT all{0, 0, width, height}, inner{1, 1, width - 1, height - 1};
     for (int y = 0; y < height; y++) {
         const bool ends = y <= radius || y >= height - 1 - radius;
         for (int x = 0; x < width; x++) {
             uint32_t &p = pixels_[y * width + x];
             if (!ends && x > 0 && x < width - 1) {
-                p |= 0xFF000000;
+                p = premul_frosted(p, ui::kPanel, bg_alpha);
                 continue;
             }
             float out = coverage(x, y, all, radius), in = coverage(x, y, inner, radius - 1);
             uint32_t c = mix(pixel(border), p & 0xFFFFFF, in);
-            p = static_cast<uint32_t>(out * 255 + .5f) << 24 | mix(0, c, out);  // multiplied by alpha
+            const uint32_t pf = premul_frosted(c, ui::kPanel, bg_alpha);
+            const float a = ((pf >> 24) / 255.f) * out;
+            const uint32_t aa = static_cast<uint32_t>(a * 255.f + .5f);
+            p = (aa << 24) | mix(0, c, a);
         }
     }
 }
@@ -146,10 +175,11 @@ void Canvas::insert(const Canvas &from, int x, int y) {
     GdiFlush();
     if (!pixels_ || !from.pixels_) return;
     if (from_right) x = width - x - from.width;
+    const int bg_alpha = default_glass_alpha(ui::kPanel);
     for (int row = 0; row < from.height; row++) {
         const uint32_t *in = from.pixels_ + static_cast<size_t>(row) * from.width;
         uint32_t *out = pixels_ + static_cast<size_t>(y + row) * width + x;
-        for (int i = 0; i < from.width; i++) out[i] = in[i] | 0xFF000000;
+        for (int i = 0; i < from.width; i++) out[i] = premul_frosted(in[i], ui::kPanel, bg_alpha);
     }
 }
 
@@ -157,8 +187,18 @@ void Canvas::opaque(RECT r) {
     GdiFlush();
     r = turned(r);
     if (!pixels_) return;
+    const int bg_alpha = default_glass_alpha(ui::kPanel);
     for (int y = r.top; y < r.bottom; y++)
-        for (int x = r.left; x < r.right; x++) pixels_[static_cast<size_t>(y) * width + x] |= 0xFF000000;
+        for (int x = r.left; x < r.right; x++)
+            pixels_[static_cast<size_t>(y) * width + x] = premul_frosted(pixels_[static_cast<size_t>(y) * width + x], ui::kPanel, bg_alpha);
+}
+
+void Canvas::frosted(COLORREF base_bg, int bg_alpha) {
+    GdiFlush();
+    if (!pixels_) return;
+    if (bg_alpha < 0) bg_alpha = default_glass_alpha(base_bg);
+    const size_t n = static_cast<size_t>(width) * height;
+    for (size_t i = 0; i < n; i++) pixels_[i] = premul_frosted(pixels_[i], base_bg, bg_alpha);
 }
 
 void Canvas::show(HWND window, int x, int y, int alpha) const {
@@ -166,4 +206,11 @@ void Canvas::show(HWND window, int x, int y, int alpha) const {
     SIZE size{width, height};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, static_cast<BYTE>(alpha), AC_SRC_ALPHA};
     UpdateLayeredWindow(window, nullptr, &to, &size, dc, &from, 0, &blend, ULW_ALPHA);
+}
+
+void Canvas::show_here(HWND window, int alpha) const {
+    POINT from{0, 0};
+    SIZE size{width, height};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, static_cast<BYTE>(alpha), AC_SRC_ALPHA};
+    UpdateLayeredWindow(window, nullptr, nullptr, &size, dc, &from, 0, &blend, ULW_ALPHA);
 }

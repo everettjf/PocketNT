@@ -30,10 +30,19 @@ u32 dwm_request(u64 data, u32 len) {
             damage(w);
             return 0;
         }
-        case 0x40000022: {  // DwmEnableBlurBehindWindow {function, hwnd:64, DWM_BB_ flags, on, ...}. Nothing is blurred: Windows 8 ended that.
+        case 0x40000022: {  // DwmEnableBlurBehindWindow {function, hwnd:64, DWM_BB_ flags, on, ...}
             Window* w = len >= 0x14 ? window(*gp<u64>(data + 4)) : nullptr;
             if (!w) return kInvalid;
-            if (*gp<u32>(data + 0x0C) & 1 /*DWM_BB_ENABLE*/) w->sheer = *gp<u32>(data + 0x10) != 0;
+            if (*gp<u32>(data + 0x0C) & 1 /*DWM_BB_ENABLE*/) {
+                const bool on = *gp<u32>(data + 0x10) != 0;
+                w->sheer = on;
+                if (on) {
+                    w->backdrop = 2;
+                    w->backdrop_tint = 0;
+                } else if (w->backdrop == 2 && w->backdrop_tint == 0) {
+                    w->backdrop = 0;
+                }
+            }
             damage(w);
             return 0;
         }

@@ -3,6 +3,7 @@
 #include "taskbar.hpp"
 #include "files.hpp"
 #include "programs.hpp"
+#include "snap.hpp"
 #include "start.hpp"
 #include "status.hpp"
 #include "switcher.hpp"
@@ -1138,15 +1139,15 @@ static int settings_width() {
 }
 static int settings_height() {
     const RECT work = ui::work_area();
-    return std::min<int>(px(392), work.bottom - work.top - 2 * px(8));
+    return std::min<int>(px(472), work.bottom - work.top - 2 * px(8));
 }
-static int down(int v) { return MulDiv(v, settings_height(), 392); }
+static int down(int v) { return MulDiv(v, settings_height(), 472); }
 
 static RECT settings_row_rect(int row) {
     const int w = settings_width();
     if (row == 0) return {w - px(42), down(8), w - px(12), down(40)};  // close X
-    if (row >= 1 && row <= 5) return {px(12), down(48 + (row - 1) * 40), w - px(12), down(48 + (row - 1) * 40 + 36)};
-    if (row >= 6 && row <= 8) return {px(12), down(284 + (row - 6) * 32), w - px(12), down(284 + (row - 6) * 32 + 30)};
+    if (row >= 1 && row <= 7) return {px(12), down(48 + (row - 1) * 40), w - px(12), down(48 + (row - 1) * 40 + 36)};
+    if (row >= 8 && row <= 10) return {px(12), down(364 + (row - 8) * 32), w - px(12), down(364 + (row - 8) * 32 + 30)};
     return {};
 }
 
@@ -1176,14 +1177,16 @@ static void draw_settings() {
 
     // Toggle rows
     struct ToggleRow { const wchar_t *label; bool on; };
-    const ToggleRow rows[5] = {
+    const ToggleRow rows[7] = {
         {text_of(Text::SearchBox), g_search_box},
         {text_of(Text::Middle), g_middle},
         {text_of(Text::SmallTaskbar), g_small},
         {text_of(Text::PeekDesktop), g_peek_enabled},
         {text_of(Text::StartOnBar), g_start_on_bar},
+        {text_of(Text::Transparency), ui::transparency_enabled()},
+        {text_of(Text::SnapLayouts), snap::enabled()},
     };
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 7; ++i) {
         RECT rr = settings_row_rect(i + 1);
         if (g_settings_hover == i + 1) c.round(rr, px(6), ui::kHover);
         c.text(rows[i].label, {rr.left + px(10), rr.top, rr.right - px(60), rr.bottom}, ui::kText, ui::font(12));
@@ -1191,8 +1194,8 @@ static void draw_settings() {
     }
 
     // Divider + Combine taskbar buttons section
-    c.fill({px(14), down(252), w - px(14), down(252) + 1}, ui::kBorder);
-    c.text(text_of(Text::CombineButtons), {px(20), down(256), w - px(20), down(282)}, ui::kFaint, ui::font(11, true));
+    c.fill({px(14), down(332), w - px(14), down(332) + 1}, ui::kBorder);
+    c.text(text_of(Text::CombineButtons), {px(20), down(336), w - px(20), down(362)}, ui::kFaint, ui::font(11, true));
 
     const wchar_t *combines[3] = {
         text_of(Text::CombineAlways),
@@ -1200,9 +1203,9 @@ static void draw_settings() {
         text_of(Text::CombineNever),
     };
     for (int i = 0; i < 3; ++i) {
-        RECT rr = settings_row_rect(6 + i);
+        RECT rr = settings_row_rect(8 + i);
         const bool sel = static_cast<int>(g_combine) == i;
-        if (g_settings_hover == 6 + i) c.round(rr, px(6), ui::kHover);
+        if (g_settings_hover == 8 + i) c.round(rr, px(6), ui::kHover);
         else if (sel) c.round(rr, px(6), ui::kActive, 140);
         int dot = px(14), dx = rr.left + px(10), dy = (rr.top + rr.bottom - dot) / 2;
         c.round({dx, dy, dx + dot, dy + dot}, dot / 2, sel ? ui::kAccent : ui::kBorder);
@@ -1233,6 +1236,8 @@ static void show_settings() {
     SetForegroundWindow(g_settings);
 }
 
+static void fit_popups();
+
 static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     const POINT p = Canvas::pointer(w, lp);
     switch (msg) {
@@ -1244,7 +1249,7 @@ static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_MOUSEMOVE: {
             int hov = -1;
-            for (int r = 0; r <= 8; ++r) {
+            for (int r = 0; r <= 10; ++r) {
                 RECT rr = settings_row_rect(r);
                 if (PtInRect(&rr, p)) { hov = r; break; }
             }
@@ -1263,7 +1268,7 @@ static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_LBUTTONUP: {
-            for (int r = 0; r <= 8; ++r) {
+            for (int r = 0; r <= 10; ++r) {
                 RECT rr = settings_row_rect(r);
                 if (!PtInRect(&rr, p)) continue;
                 if (r == 0) {
@@ -1301,8 +1306,17 @@ static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                     RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kStartOnBar, REG_DWORD, &v, sizeof v);
                     read_align();
                     draw_settings();
-                } else if (r >= 6 && r <= 8) {
-                    const DWORD v = static_cast<DWORD>(r - 6);
+                } else if (r == 6) {
+                    ui::set_transparency_enabled(!ui::transparency_enabled());
+                    ui::set_acrylic(g_window, ui::transparency_enabled());
+                    fit_popups();
+                    changed();
+                    draw_settings();
+                } else if (r == 7) {
+                    snap::set_enabled(!snap::enabled());
+                    draw_settings();
+                } else if (r >= 8 && r <= 10) {
+                    const DWORD v = static_cast<DWORD>(r - 8);
                     RegSetKeyValueW(HKEY_CURRENT_USER, kAdvanced, kGlom, REG_DWORD, &v, sizeof v);
                     read_align();
                     hide_preview();
@@ -1558,6 +1572,8 @@ static void fit_popups() {
     switcher::fit();
     tray::fit();
     status::fit();
+    snap::fit();
+    ui::set_acrylic(g_window, ui::transparency_enabled());
     hide_preview();
     draw_settings();
 }
@@ -1769,10 +1785,12 @@ static DWORD WINAPI run(void *) {
         g_preview = ui::popup(L"PntPreview", preview_proc, WS_EX_NOACTIVATE);
         g_settings = ui::popup(L"PntTaskbarSettings", settings_proc);
         place();
+        ui::set_acrylic(g_window, ui::transparency_enabled());
         tray::init();
         status::init();
         switcher::init();
         start::init();
+        snap::init();
         g_shell_hook = RegisterWindowMessageW(L"SHELLHOOK");
         RegisterShellHookWindow(g_window);
         for (int i = 0; i < static_cast<int>(ARRAYSIZE(kKeys)); i++)

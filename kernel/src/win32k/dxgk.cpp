@@ -1413,7 +1413,7 @@ NTSYS(NtGdiDdDDIPresent) {
         if (*gp<float>(p + 0x1F0) > 0 && cx > 0 && cy > 0) beside = to, to = Rect{0, 0, cx, cy};
     }
     const bool direct_ok = gpu && has_win && !other_bits && beside.empty() &&
-                           gpu_direct_supported() && !w->layered && !w->top()->sheer && !w->overlays && w->visible() &&
+                           gpu_direct_supported() && !w->layered && !w->top()->sheer && !w->top()->backdrop && !w->overlays && w->visible() &&
                            !wanted(w->hwnd) && gpu_direct_turn(w->hwnd) &&
                            to.left == 0 && to.top == 0 &&
                            to.width() == w->client().width() && to.height() == w->client().height() &&

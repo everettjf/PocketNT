@@ -10,20 +10,76 @@
 #include <mutex>
 #include <string>
 #include <tuple>
+#include <vector>
 
 #include "switcher.hpp"
 #include "texts.hpp"
 
 namespace ui {
 
+void slide_panel_to(const Canvas &panel, HWND window, int x, int y, int edge, ULONGLONG opened) {
+    const float t = std::min<float>(1.0f, static_cast<float>(GetTickCount64() - opened) / kSlideTime);
+    const float left = 1.0f - t;
+    const float ease = left * left * left;  // smooth cubic ease-out like WinUI
+    const int dist = static_cast<int>(ease * px(22));
+    int ox = x, oy = y;
+    if (edge == 1) oy -= dist;       // Top: slide down
+    else if (edge == 2) ox -= dist;  // Left: slide right
+    else if (edge == 3) ox += dist;  // Right: slide left
+    else oy += dist;                 // Bottom: slide up
+    const BYTE alpha = static_cast<BYTE>(255 - static_cast<int>(left * left * 185));
+    panel.show(window, ox, oy, alpha);
+}
+
 void slide_panel(const Canvas &panel, HWND window, int x, int bottom, ULONGLONG opened) {
-    const float left = 1 - std::min<float>(1, static_cast<float>(GetTickCount64() - opened) / kSlideTime);
-    panel.show(window, x, bottom - px(12) - panel.height + static_cast<int>(left * left * px(24)),
-               255 - static_cast<int>(left * 150));
+    slide_panel_to(panel, window, x, bottom - px(12) - panel.height, 0, opened);
 }
 
 static std::atomic<int> g_dpi{96};
 static LOGFONTW g_base;
+static bool g_transparency = false;
+static std::vector<HWND> g_acrylic_windows;
+
+static constexpr wchar_t kPersonalizeKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+static constexpr wchar_t kTransparencyVal[] = L"Transparency";
+
+static void apply_acrylic_now(HWND w, bool on) {
+    if (!w || !IsWindow(w)) return;
+    struct AccentPolicy { DWORD state, flags, gradient, anim; };
+    struct WinCompAttrData { DWORD attr; void *data; ULONG size; };
+    using SetWcaFn = BOOL(WINAPI *)(HWND, const WinCompAttrData *);
+    static auto fn = reinterpret_cast<SetWcaFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
+    if (!fn) return;
+    AccentPolicy pol{on ? 4u : 0u, 0, 0, 0};  // ACCENT_ENABLE_ACRYLICBLURBEHIND (4) or ACCENT_DISABLED (0)
+    WinCompAttrData d{19u /*WCA_ACCENT_POLICY*/, &pol, sizeof pol};
+    fn(w, &d);
+}
+
+bool transparency_enabled() { return g_transparency; }
+
+void set_acrylic(HWND window, bool on) {
+    if (!window) return;
+    if (std::find(g_acrylic_windows.begin(), g_acrylic_windows.end(), window) == g_acrylic_windows.end())
+        g_acrylic_windows.push_back(window);
+    apply_acrylic_now(window, on && g_transparency);
+}
+
+void set_transparency_enabled(bool on) {
+    g_transparency = on;
+    const DWORD v = on ? 1u : 0u;
+    RegSetKeyValueW(HKEY_CURRENT_USER, kKey, kTransparencyVal, REG_DWORD, &v, sizeof v);
+    RegSetKeyValueW(HKEY_CURRENT_USER, kPersonalizeKey, L"EnableTransparency", REG_DWORD, &v, sizeof v);
+    std::erase_if(g_acrylic_windows, [](HWND w) { return !IsWindow(w); });
+    for (HWND w : g_acrylic_windows) apply_acrylic_now(w, on);
+}
+
+static void load_transparency() {
+    DWORD v = 0, sz = sizeof v;
+    if (RegGetValueW(HKEY_CURRENT_USER, kKey, kTransparencyVal, RRF_RT_REG_DWORD, nullptr, &v, &sz) == ERROR_SUCCESS)
+        g_transparency = v != 0;
+    else
+        g_transparency = false;  // default OFF unless explicitly enabled by user
+}
 
 COLORREF kBar, kPanel, kBorder, kHover, kActive, kField, kText, kFaint, kAccent, kAlert;
 
@@ -56,6 +112,9 @@ void load_theme() {
         kActive = RGB(66, 66, 66), kField = RGB(28, 28, 28), kText = RGB(242, 242, 242);
         kFaint = RGB(160, 160, 160), kAccent = RGB(76, 194, 255), kAlert = RGB(120, 66, 24);
     }
+    load_transparency();
+    std::erase_if(g_acrylic_windows, [](HWND w) { return !IsWindow(w); });
+    for (HWND w : g_acrylic_windows) apply_acrylic_now(w, g_transparency);
 }
 
 HMENU popup_menu() {
@@ -170,8 +229,10 @@ HWND popup(const wchar_t *name, WNDPROC proc, DWORD more_ex) {
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     cls.lpszClassName = name;
     RegisterClassExW(&cls);
-    return CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | more_ex, name, L"", WS_POPUP, 0, 0, 0, 0,
-                           nullptr, nullptr, cls.hInstance, nullptr);
+    HWND w = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | more_ex, name, L"", WS_POPUP, 0, 0, 0, 0,
+                             nullptr, nullptr, cls.hInstance, nullptr);
+    if (w && !(more_ex & WS_EX_TRANSPARENT)) set_acrylic(w, g_transparency);
+    return w;
 }
 
 RECT work_area() {

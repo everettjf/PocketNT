@@ -398,15 +398,198 @@ void copy_window(Window* w, const Rect& r0) {
                     size_t(r.width()) * 4);
 }
 
+// ---- Mica (cached blurred wallpaper) & Acrylic (fast live behind-window blur) ----
+
+static std::vector<u32> g_mica_bg;
+static i32 g_mica_w = 0, g_mica_h = 0;
+static u64 g_mica_hash = 0;
+
+static void box_blur_sep(std::vector<u32>& buf, std::vector<u32>& tmp, i32 w, i32 h, i32 rad, int passes) {
+    if (w <= 0 || h <= 0 || rad <= 0) return;
+    tmp.resize(size_t(w) * h);
+    const i32 span = rad * 2 + 1;
+    for (int pass = 0; pass < passes; ++pass) {
+        // Horizontal sliding sum
+        for (i32 y = 0; y < h; ++y) {
+            const u32* src = buf.data() + size_t(y) * w;
+            u32* dst = tmp.data() + size_t(y) * w;
+            u32 sr = 0, sg = 0, sb = 0;
+            for (i32 k = -rad; k <= rad; ++k) {
+                u32 c = src[std::clamp(k, 0, w - 1)];
+                sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255;
+            }
+            for (i32 x = 0; x < w; ++x) {
+                dst[x] = ((sr / span) << 16) | ((sg / span) << 8) | (sb / span);
+                u32 add = src[std::min(x + rad + 1, w - 1)];
+                u32 rem = src[std::max(x - rad, 0)];
+                sr += ((add >> 16) & 255) - ((rem >> 16) & 255);
+                sg += ((add >> 8) & 255) - ((rem >> 8) & 255);
+                sb += (add & 255) - (rem & 255);
+            }
+        }
+        // Vertical sliding sum
+        for (i32 x = 0; x < w; ++x) {
+            u32 sr = 0, sg = 0, sb = 0;
+            for (i32 k = -rad; k <= rad; ++k) {
+                u32 c = tmp[size_t(std::clamp(k, 0, h - 1)) * w + x];
+                sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255;
+            }
+            for (i32 y = 0; y < h; ++y) {
+                buf[size_t(y) * w + x] = ((sr / span) << 16) | ((sg / span) << 8) | (sb / span);
+                u32 add = tmp[size_t(std::min(y + rad + 1, h - 1)) * w + x];
+                u32 rem = tmp[size_t(std::max(y - rad, 0)) * w + x];
+                sr += ((add >> 16) & 255) - ((rem >> 16) & 255);
+                sg += ((add >> 8) & 255) - ((rem >> 8) & 255);
+                sb += (add & 255) - (rem & 255);
+            }
+        }
+    }
+}
+
+static bool ensure_mica_bg() {
+    if (g_to.view || g_to.w <= 0 || g_to.h <= 0) return false;
+    const u32* bg = reinterpret_cast<const u32*>(display().background);
+    if (!bg) return false;
+    // Fast sampled fingerprint so wallpaper changes refresh the cached Mica surface immediately.
+    const size_t total = size_t(g_to.w) * g_to.h;
+    const size_t step = std::max<size_t>(1, total / 257);
+    u64 h = 1469598103934665603ULL ^ (u64(g_to.w) << 32) ^ u64(g_to.h);
+    for (size_t i = 0; i < total; i += step) h = (h ^ bg[i]) * 1099511628211ULL;
+    if (g_mica_w == g_to.w && g_mica_h == g_to.h && g_mica_hash == h && g_mica_bg.size() == total) return true;
+
+    const i32 dw = std::max(1, (g_to.w + 7) / 8), dh = std::max(1, (g_to.h + 7) / 8);
+    std::vector<u32> ds(size_t(dw) * dh), tmp;
+    for (i32 y = 0; y < dh; ++y) {
+        const i32 y0 = y * 8, y1 = std::min(g_to.h, y0 + 8);
+        for (i32 x = 0; x < dw; ++x) {
+            const i32 x0 = x * 8, x1 = std::min(g_to.w, x0 + 8);
+            u32 sr = 0, sg = 0, sb = 0, cnt = 0;
+            for (i32 sy = y0; sy < y1; sy += 2) {
+                const u32* row = bg + size_t(sy) * g_to.w;
+                for (i32 sx = x0; sx < x1; sx += 2) {
+                    u32 c = row[sx];
+                    sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255;
+                    ++cnt;
+                }
+            }
+            ds[size_t(y) * dw + x] = cnt ? (((sr / cnt) << 16) | ((sg / cnt) << 8) | (sb / cnt)) : 0x202020u;
+        }
+    }
+    box_blur_sep(ds, tmp, dw, dh, 3, 3);
+
+    g_mica_bg.resize(total);
+    for (i32 y = 0; y < g_to.h; ++y) {
+        const i32 fy = (y * 256) / 8;
+        const i32 y0 = std::min(fy >> 8, dh - 1), y1 = std::min(y0 + 1, dh - 1), wy = fy & 255;
+        const u32* r0 = ds.data() + size_t(y0) * dw;
+        const u32* r1 = ds.data() + size_t(y1) * dw;
+        u32* out = g_mica_bg.data() + size_t(y) * g_to.w;
+        for (i32 x = 0; x < g_to.w; ++x) {
+            const i32 fx = (x * 256) / 8;
+            const i32 x0 = std::min(fx >> 8, dw - 1), x1 = std::min(x0 + 1, dw - 1), wx = fx & 255;
+            out[x] = mix(mix(r1[x1], r1[x0], wx), mix(r0[x1], r0[x0], wx), wy);
+        }
+    }
+    g_mica_w = g_to.w;
+    g_mica_h = g_to.h;
+    g_mica_hash = h;
+    return true;
+}
+
+static inline u32 mica_color(i32 x, i32 y, bool dark, bool alt, bool active) {
+    const u32 tint = dark ? (active ? 0x202020u : 0x272727u) : (active ? 0xF3F3F3u : 0xF8F8F8u);
+    const u32 a = active ? (dark ? (alt ? 188u : 206u) : (alt ? 194u : 212u)) : 238u;
+    const u32 bg = g_mica_bg[size_t(y) * g_to.w + x];
+    return mix(tint, bg, a);
+}
+
+static inline u32 abgr_to_rgb(u32 abgr) {
+    return ((abgr & 0xFFu) << 16) | (abgr & 0xFF00u) | ((abgr >> 16) & 0xFFu);
+}
+
+static void blur_behind_into(const Rect& r, std::vector<u32>& out_blur) {
+    static std::vector<u32> ds, tmp;
+    const i32 rw = r.width(), rh = r.height();
+    out_blur.resize(size_t(rw) * rh);
+    if (rw <= 0 || rh <= 0 || g_to.w <= 0 || g_to.h <= 0) return;
+
+    constexpr i32 kPad = 16;
+    const i32 sx0 = std::max(0, r.left - kPad), sy0 = std::max(0, r.top - kPad);
+    const i32 sx1 = std::min(g_to.w, r.right + kPad), sy1 = std::min(g_to.h, r.bottom + kPad);
+    const i32 sw = sx1 - sx0, sh = sy1 - sy0;
+    const i32 dw = std::max(1, (sw + 3) / 4), dh = std::max(1, (sh + 3) / 4);
+    ds.resize(size_t(dw) * dh);
+    const u32* fb = frame_pixels();
+    for (i32 y = 0; y < dh; ++y) {
+        const i32 y0 = sy0 + y * 4, y1 = std::min(sy1, y0 + 4);
+        for (i32 x = 0; x < dw; ++x) {
+            const i32 x0 = sx0 + x * 4, x1 = std::min(sx1, x0 + 4);
+            u32 sr = 0, sg = 0, sb = 0, cnt = 0;
+            for (i32 py = y0; py < y1; py += 2) {
+                const u32* row = fb + size_t(py) * g_to.w;
+                for (i32 px = x0; px < x1; px += 2) {
+                    u32 c = row[px];
+                    sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255;
+                    ++cnt;
+                }
+            }
+            ds[size_t(y) * dw + x] = cnt ? (((sr / cnt) << 16) | ((sg / cnt) << 8) | (sb / cnt)) : 0x202020u;
+        }
+    }
+    box_blur_sep(ds, tmp, dw, dh, 2, 2);
+
+    for (i32 y = 0; y < rh; ++y) {
+        const i32 fy = ((r.top + y - sy0) * 256) / 4;
+        const i32 y0 = std::clamp(fy >> 8, 0, dh - 1), y1 = std::min(y0 + 1, dh - 1), wy = fy & 255;
+        const u32* r0 = ds.data() + size_t(y0) * dw;
+        const u32* r1 = ds.data() + size_t(y1) * dw;
+        u32* dst = out_blur.data() + size_t(y) * rw;
+        for (i32 x = 0; x < rw; ++x) {
+            const i32 fx = ((r.left + x - sx0) * 256) / 4;
+            const i32 x0 = std::clamp(fx >> 8, 0, dw - 1), x1 = std::min(x0 + 1, dw - 1), wx = fx & 255;
+            dst[x] = mix(mix(r1[x1], r1[x0], wx), mix(r0[x1], r0[x0], wx), wy);
+        }
+    }
+}
+
 // Where a window's frame extends into its client area it is behind what the program drew, whose
 // colours are multiplied by alpha.
 void show_glass(Window* w, const Rect& r0) {
     const Rect wr = w->rect();
+    const bool use_acrylic = w->backdrop == 2 && !g_to.view;
+    const bool use_mica = !use_acrylic && !g_to.view && (w->backdrop == 1 || w->backdrop == 3 || w->top_level()) && ensure_mica_bg();
+    static std::vector<u32> blur_buf;
     for (const Rect& s : glass_region(w)) {
         Rect r = intersect(intersect(r0, s), Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
         if (r.empty()) continue;
-        Painter p(frame_pixels(), g_to.w, g_to.h, r);
-        draw_glass(p, w);
+        const bool need_chrome = w->client().top <= wr.top && (w->style() & WS_THICKFRAME);
+        if (need_chrome) {
+            Painter p(frame_pixels(), g_to.w, g_to.h, r);
+            draw_glass(p, w);
+        }
+        const u32 flat = w->dark ? 0x202020u : 0xFFFFFFu;
+        if (use_acrylic) {
+            blur_behind_into(r, blur_buf);
+            const u32 tint = w->backdrop_tint ? abgr_to_rgb(w->backdrop_tint) : (w->dark ? 0x202020u : 0xF3F3F3u);
+            const u32 ta = w->backdrop_tint ? (w->backdrop_tint >> 24) : (w->dark ? 186u : 196u);
+            const i32 rw = r.width();
+            for (i32 y = r.top; y < r.bottom; ++y) {
+                u32* to = frame_pixels() + size_t(y) * g_to.w;
+                const u32* br = blur_buf.data() + size_t(y - r.top) * rw;
+                for (i32 x = r.left; x < r.right; ++x)
+                    if (!need_chrome || (to[x] & 0xFFFFFFu) == flat) to[x] = mix(tint, br[x - r.left], ta);
+            }
+        } else if (use_mica) {
+            const bool alt = w->backdrop == 3;
+            for (i32 y = r.top; y < r.bottom; ++y) {
+                u32* to = frame_pixels() + size_t(y) * g_to.w;
+                for (i32 x = r.left; x < r.right; ++x)
+                    if (!need_chrome || (to[x] & 0xFFFFFFu) == flat) to[x] = mica_color(x, y, w->dark, alt, w->nc_active);
+            }
+        } else if (!need_chrome) {
+            Painter p(frame_pixels(), g_to.w, g_to.h, r);
+            draw_glass(p, w);
+        }
         r = intersect(r, w->client());
         for (i32 y = r.top; y < r.bottom; ++y) {
             const u32* from = w->surf + size_t(y - wr.top) * w->surf_w - wr.left;
@@ -459,6 +642,42 @@ void blend_window(Window* w, const Rect& r0) {
     // The desktop's icons are drawn with alpha. Any other layer is as solid as it was made.
     const bool premul = (w->layered & 4) || see_through(w) || (w->layer() && shells_own(w)) || w->by_alpha();
     const u32 alpha = w->layered ? w->alpha : 255;
+    if (w->backdrop == 2 && !g_to.view && !colorkey && premul) {
+        static std::vector<u32> blur_buf;
+        blur_behind_into(r, blur_buf);
+        const i32 rw = r.width();
+        const bool has_tint = w->backdrop_tint != 0 && (w->backdrop_tint >> 24) > 0;
+        const u32 tint_rgb = has_tint ? abgr_to_rgb(w->backdrop_tint) : 0;
+        const u32 tint_a = has_tint ? (w->backdrop_tint >> 24) : 0;
+        std::vector<u32> row(w->by_alpha() ? size_t(rw) : 0);
+        for (i32 y = r.top; y < r.bottom; ++y) {
+            const u32* from = w->surf + size_t(y - wr.top) * w->surf_w - wr.left;
+            u32* to = out + size_t(y) * g_to.w;
+            const u32* br = blur_buf.data() + size_t(y - r.top) * rw;
+            if (!row.empty()) {
+                const Rect& c = w->client();
+                const bool inside = y >= c.top && y < c.bottom;
+                for (i32 i = r.left; i < r.right; ++i)
+                    row[size_t(i - r.left)] = !inside || i < c.left || i >= c.right ? from[i] | 0xFF000000 : from[i] == kUndrawn ? 0 : from[i];
+                from = row.data() - r.left;
+            }
+            for (i32 x = r.left; x < r.right; ++x) {
+                const u32 s = from[x], sa = s >> 24;
+                if (sa == 0) continue;  // outside rounded corners: leave sharp background untouched
+                const u32 a = sa * alpha / 255;
+                u32 bpx = br[x - r.left];
+                if (has_tint) bpx = mix(tint_rgb, bpx, tint_a);
+                // Smoothly blend rounded-corner edge pixels from sharp desktop to blurred Acrylic glass.
+                const u32 mask = sa >= 160 ? 255u : (sa * 255u / 160u);
+                const u32 base = mask == 255 ? bpx : mix(bpx, to[x], mask);
+                auto ch = [&](int sh) {
+                    return std::min<u32>(255, (s >> sh & 0xFF) * alpha / 255 + (base >> sh & 0xFF) * (255 - a) / 255) << sh;
+                };
+                to[x] = ch(16) | ch(8) | ch(0);
+            }
+        }
+        return;
+    }
     std::vector<u32> row(w->by_alpha() ? size_t(r.width()) : 0);
     for (i32 y = r.top; y < r.bottom; ++y) {
         const u32* from = w->surf + size_t(y - wr.top) * w->surf_w - wr.left;
@@ -570,17 +789,70 @@ Rect visible_frame(Window* w) {
 }
 
 void opaque_window(Window* w, const Rect& r) {
-    if (w->by_alpha()) blend_window(w, r);
-    else copy_window(w, r);
+    static std::vector<u32> blur_buf;
+    if (w->by_alpha()) {
+        blend_window(w, r);
+    } else if (w->backdrop == 2 && !g_to.view && !w->over && !w->glass) {
+        blur_behind_into(r, blur_buf);
+        const Rect wr = w->rect();
+        const Rect k = intersect(r, Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
+        if (!k.empty()) {
+            const u32 ta = (w->backdrop_tint && (w->backdrop_tint >> 24) >= 64) ? (w->backdrop_tint >> 24) : 204u;
+            const i32 rw = r.width();
+            for (i32 y = k.top; y < k.bottom; ++y) {
+                const u32* from = w->surf + size_t(y - wr.top) * w->surf_w - wr.left;
+                const u32* br = blur_buf.data() + size_t(y - r.top) * rw - r.left;
+                u32* to = frame_pixels() + size_t(y) * g_to.w;
+                for (i32 x = k.left; x < k.right; ++x) to[x] = mix(from[x], br[x], ta);
+            }
+        }
+    } else {
+        copy_window(w, r);
+        // Subtle Windows 11 Mica titlebar translucency for standard framed windows.
+        const u32 st = w->style();
+        if (!g_to.view && !w->child() && (st & WS_CAPTION) == WS_CAPTION && !(st & WS_MINIMIZE) &&
+            w->opaque_frame() && w->client().top > w->rect().top && ensure_mica_bg()) {
+            const Rect cap = intersect(r, Rect{w->rect().left + 1, w->rect().top + 1, w->rect().right - 1, w->client().top});
+            if (!cap.empty()) {
+                const u32 face = w->dark ? (w->nc_active ? 0x202020u : 0x2B2B2Bu) : (w->nc_active ? 0xF3F4F6u : 0xF7F7F7u);
+                const bool alt = w->backdrop == 3;
+                for (i32 y = cap.top; y < cap.bottom; ++y) {
+                    u32* to = frame_pixels() + size_t(y) * g_to.w;
+                    for (i32 x = cap.left; x < cap.right; ++x)
+                        if ((to[x] & 0xFFFFFFu) == face) to[x] = mica_color(x, y, w->dark, alt, w->nc_active);
+                }
+            }
+        }
+    }
     show_glass(w, r);
     // A WS_EX_NOREDIRECTIONBITMAP window with a DirectComposition overlay has no GDI redirection
-    // bitmap; use DWM's backdrop colour (matching draw_glass) so transparent swapchain pixels never
-    // expose stale or white kUndrawn / WM_ERASEBKGND regions on resize, move, or restore.
+    // bitmap; use its Acrylic/Mica backdrop (or DWM's solid fallback) so transparent swapchain pixels
+    // show real material instead of stale or white kUndrawn / WM_ERASEBKGND regions.
     if (w->over && (w->exstyle() & 0x200000)) {
         const Rect c = intersect(r, w->client());
-        const u32 back = w->dark ? 0x202020u : 0xFFFFFFu;
-        for (i32 y = c.top; y < c.bottom; ++y)
-            std::fill_n(frame_pixels() + size_t(y) * g_to.w + c.left, c.width(), back);
+        if (!c.empty()) {
+            if (w->backdrop == 2 && !g_to.view) {
+                blur_behind_into(c, blur_buf);
+                const u32 tint = w->backdrop_tint ? abgr_to_rgb(w->backdrop_tint) : (w->dark ? 0x202020u : 0xF3F3F3u);
+                const u32 ta = w->backdrop_tint ? (w->backdrop_tint >> 24) : (w->dark ? 186u : 196u);
+                const i32 cw = c.width();
+                for (i32 y = c.top; y < c.bottom; ++y) {
+                    u32* to = frame_pixels() + size_t(y) * g_to.w;
+                    const u32* br = blur_buf.data() + size_t(y - c.top) * cw;
+                    for (i32 x = c.left; x < c.right; ++x) to[x] = mix(tint, br[x - c.left], ta);
+                }
+            } else if ((w->backdrop == 1 || w->backdrop == 3) && !g_to.view && ensure_mica_bg()) {
+                const bool alt = w->backdrop == 3;
+                for (i32 y = c.top; y < c.bottom; ++y) {
+                    u32* to = frame_pixels() + size_t(y) * g_to.w;
+                    for (i32 x = c.left; x < c.right; ++x) to[x] = mica_color(x, y, w->dark, alt, w->nc_active);
+                }
+            } else {
+                const u32 back = w->dark ? 0x202020u : 0xFFFFFFu;
+                for (i32 y = c.top; y < c.bottom; ++y)
+                    std::fill_n(frame_pixels() + size_t(y) * g_to.w + c.left, c.width(), back);
+            }
+        }
     }
     if (w->overlays) lay_over(w, r);
 }
@@ -704,11 +976,11 @@ float progress(Motion kind, u64 elapsed, bool dropdown) {
         return kind == Motion::Close ? sample(90, {0, .08f, .28f, .58f, 1})
                                      : sample(140, {0, .3f, .55f, .74f, .88f, .97f, 1});
     switch (kind) {
-    case Motion::Open: return sample(200, {0, .34f, .57f, .74f, .85f, .93f, .97f, .99f, 1});
-    case Motion::Close: return sample(100, {0, .08f, .24f, .52f, 1});
-    case Motion::Resize: return sample(300, {0, .004f, .014f, .035f, .08f, .19f, .62f, .84f, .92f, .96f, .985f, .996f, 1});
-    case Motion::Minimize: return sample(200, {0, .002f, .01f, .027f, .06f, .13f, .25f, .43f, .68f, 1});
-    case Motion::Restore: return sample(180, {0, .38f, .60f, .74f, .84f, .91f, .96f, .99f, 1});
+    case Motion::Open: return sample(170, {0, .34f, .57f, .74f, .85f, .93f, .97f, .99f, 1});
+    case Motion::Close: return sample(110, {0, .14f, .34f, .60f, .84f, 1});
+    case Motion::Resize: return sample(165, {0, .12f, .30f, .52f, .72f, .86f, .94f, .98f, 1});
+    case Motion::Minimize: return sample(155, {0, .10f, .24f, .42f, .60f, .77f, .90f, .97f, 1});
+    case Motion::Restore: return sample(155, {0, .32f, .56f, .74f, .86f, .93f, .97f, .99f, 1});
     default: return 1;
     }
 }
@@ -729,7 +1001,7 @@ Rect task_icon(Window* w, Rect b) {
             y = std::clamp(int(it->second >> 16 & 65535), 0, g_to.h);
         }
     }
-    int dx = dp(8), dy = std::max(1, dx * b.height() / std::max(1, b.width()));
+    int dx = std::max(dp(24), b.width() / 8), dy = std::max(dp(16), dx * b.height() / std::max(1, b.width()));
     return {x - dx, y - dy, x + dx, y + dy};
 }
 
@@ -740,6 +1012,7 @@ struct Picture {
     std::vector<u32> pixels;
     Motion kind = Motion::Still;
     u64 start = 0, below = 0;
+    u8 opacity = 255;
     bool minimized = false, maximized = false, active = false, seen = false;
 
     bool dropdown = false, above = false;
@@ -761,7 +1034,21 @@ struct Picture {
         float p = progress(kind, now - start, dropdown);
         auto at = [p](int a, int b) { return int(std::lround(a + (b - a) * p)); };
         box = {at(from.left, to.left), at(from.top, to.top), at(from.right, to.right), at(from.bottom, to.bottom)};
-        if (p >= 1) kind = Motion::Still;
+        if (dropdown) opacity = 255;
+        else if (kind == Motion::Open) opacity = u8(std::clamp(int(36 + 219 * p), 0, 255));
+        else if (kind == Motion::Close) opacity = u8(std::clamp(int(255 * (1.f - p)), 0, 255));
+        else if (kind == Motion::Minimize) {
+            // Smoothly dissolve before reaching the smallest downscale frames (eliminates jagged pop).
+            const float fade = std::clamp(1.f - p * 1.15f, 0.f, 1.f);
+            opacity = u8(std::clamp(int(255 * fade * fade), 0, 255));
+        } else if (kind == Motion::Restore) {
+            const float fade = std::clamp(p * 1.35f, 0.f, 1.f);
+            opacity = u8(std::clamp(int(255 * fade), 0, 255));
+        } else opacity = 255;
+        if (p >= 1) {
+            kind = Motion::Still;
+            opacity = 255;
+        }
     }
 
     void draw(Rect clip) const {
@@ -776,23 +1063,47 @@ struct Picture {
                             size_t(clip.width()) * 4);
             return;
         }
-        // Pixel-centred bilinear sampling keeps text stable during small changes in scale.
+        if (opacity == 0) return;
+        // Pixel-centred bilinear sampling for normal scale, and 2x2 supersampled area filtering when shrinking >2x
+        // to eliminate shimmering/aliasing during minimize/restore.
         auto coord = [](int i, int src, int dst) {
             return std::clamp(int((2LL * i + 1) * src * 128 / dst) - 128, 0, (src - 1) * 256);
         };
-        int width = source.width(), height = source.height();
+        const int width = source.width(), height = source.height();
+        const int bw = std::max(1, box.width()), bh = std::max(1, box.height());
+        const bool heavy_down = width > bw * 2 || height > bh * 2;
+        if (heavy_down) {
+            const int step_x = std::max(1, width / (bw * 2));
+            const int step_y = std::max(1, height / (bh * 2));
+            for (int y = clip.top; y < clip.bottom; ++y) {
+                const int sy0 = std::clamp(int((2LL * (y - box.top) + 1) * height / (2 * bh)) - step_y / 2, 0, height - 1);
+                const int sy1 = std::min(height - 1, sy0 + step_y);
+                const u32* r0 = pixels.data() + size_t(sy0) * width;
+                const u32* r1 = pixels.data() + size_t(sy1) * width;
+                u32* out = frame_pixels() + size_t(y) * g_to.w;
+                for (int x = clip.left; x < clip.right; ++x) {
+                    const int sx0 = std::clamp(int((2LL * (x - box.left) + 1) * width / (2 * bw)) - step_x / 2, 0, width - 1);
+                    const int sx1 = std::min(width - 1, sx0 + step_x);
+                    const u32 c00 = r0[sx0], c01 = r0[sx1], c10 = r1[sx0], c11 = r1[sx1];
+                    const u32 col = mix(mix(c00, c01, 128), mix(c10, c11, 128), 128);
+                    out[x] = opacity < 255 ? mix(out[x], col, opacity) : col;
+                }
+            }
+            return;
+        }
         std::vector<int> columns(size_t(clip.width()));
         for (int x = clip.left; x < clip.right; ++x)
-            columns[x - clip.left] = coord(x - box.left, width, box.width());
+            columns[x - clip.left] = coord(x - box.left, width, bw);
         for (int y = clip.top; y < clip.bottom; ++y) {
-            int v = coord(y - box.top, height, box.height());
+            int v = coord(y - box.top, height, bh);
             auto a = pixels.data() + size_t(v >> 8) * width;
             auto b = (v >> 8) + 1 < height ? a + width : a;
             u32* out = frame_pixels() + size_t(y) * g_to.w;
             for (int x = clip.left; x < clip.right; ++x) {
                 int u = columns[x - clip.left];
                 int i = u >> 8, j = std::min(i + 1, width - 1);
-                out[x] = mix(mix(b[j], b[i], u & 255), mix(a[j], a[i], u & 255), v & 255);
+                const u32 col = mix(mix(b[j], b[i], u & 255), mix(a[j], a[i], u & 255), v & 255);
+                out[x] = opacity < 255 ? mix(out[x], col, opacity) : col;
             }
         }
     }
@@ -855,6 +1166,17 @@ void update_motion(Rect& dirty) {
         bool first = p.source.empty();
         bool moved = first || p.source.left != b.left || p.source.top != b.top ||
                      p.source.right != b.right || p.source.bottom != b.bottom;
+        bool snap_anim = false;
+        if (moved && !first) {
+            u16 satom;
+            if (nt_success(atom_find(global_atoms(), u"PocketNT.SnapAnim", satom))) {
+                auto sit = w->props.find(satom);
+                if (sit != w->props.end()) {
+                    snap_anim = sit->second != 0;
+                    w->props.erase(sit);
+                }
+            }
+        }
         p.dropdown = list;
         if (resized || (!first && p.pixels.empty() && !p.minimized)) p.box = b;
         else if (list && (first || p.kind == Motion::Close)) {
@@ -869,7 +1191,7 @@ void update_motion(Rect& dirty) {
             p.begin(Motion::Restore, p.box, b, now);
         else if (p.minimized) p.begin(Motion::Restore, task_icon(w, b), b, now);
         else if (first) p.begin(Motion::Open, inset_picture(b, 12), b, now);
-        else if (maxi != p.maximized) p.begin(Motion::Resize, p.box, b, now);
+        else if (maxi != p.maximized || snap_anim) p.begin(Motion::Resize, p.box, b, now);
         else if (moved && p.kind == Motion::Resize) p.to = b;
         else if (moved) {
             dirty = unite(dirty, shadow_bounds(p.box));
@@ -879,8 +1201,9 @@ void update_motion(Rect& dirty) {
         p.minimized = false;
         p.maximized = maxi;
         // Render through the normal glass and overlay paths in screen coordinates.
-        // Refresh only damaged pixels, never copy the desktop or an occluding window.
-        Rect part = moved || p.pixels.empty() ? b : intersect(changed, b);
+        // Skip redundant full-window snapshot copies during pure drag translation (same size, pixels unchanged).
+        const bool same_size = !first && p.source.width() == b.width() && p.source.height() == b.height() && !p.pixels.empty();
+        Rect part = !same_size ? b : (moved ? Rect{} : intersect(changed, b));
         if (!part.empty()) {
             const u32* src = w->surf + size_t(part.top - wr.top) * w->surf_w + (part.left - wr.left);
             int stride = w->surf_w;
@@ -969,11 +1292,11 @@ void compose(const Rect& dirty) {
                 Rects area = intersect_with(left, shadow_bounds(b));
                 if (area.empty()) continue;
                 later.push_back({w, std::move(area), b});
-                // Leave the background available beneath the corners and shadow.
-                if (!w->by_alpha()) subtract(left, Rect{b.left, b.top + dp(8), b.right, b.bottom - dp(8)});
+                // Leave the background available beneath the corners and shadow (and behind Acrylic/translucent windows).
+                if (!w->needs_behind()) subtract(left, Rect{b.left, b.top + dp(8), b.right, b.bottom - dp(8)});
                 continue;
             }
-            if (!w->layered && !see_through(w) && !w->by_alpha() && !g_to.view)
+            if (!w->layered && !see_through(w) && !w->needs_behind() && !g_to.view)
                 for (int side : {0, 1})
                     if (const Rect beside = beside_maximized(w, side); !beside.empty())
                         for (const Rect& r : intersect_with(left, beside)) {
@@ -983,7 +1306,7 @@ void compose(const Rect& dirty) {
             Rects mine = intersect_with(left, w->rect());
             if (mine.empty()) continue;
             if (w->has_shape) mine = intersect_all(mine, shifted(Rects(w->shape.begin(), w->shape.end()), w->rect().left, w->rect().top));
-            if ((w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || see_through(w) || visuals_alone(w) || w->by_alpha()) {
+            if ((w->layered & ~0x88 && !((w->layered & 7) == 2 && w->alpha == 255)) || see_through(w) || visuals_alone(w) || w->needs_behind()) {
                 later.push_back({w, mine, {}});
                 continue;
             }
@@ -1017,8 +1340,12 @@ void compose(const Rect& dirty) {
                 show_layers(later[i].w, r);
                 continue;
             }
-            if (!visuals_alone(later[i].w)) blend_window(later[i].w, r);
-            if (later[i].w->overlays) lay_over(later[i].w, r);
+            if (!visuals_alone(later[i].w)) {
+                if (later[i].w->backdrop == 2 && !later[i].w->layered && !later[i].w->by_alpha()) opaque_window(later[i].w, r);
+                else blend_window(later[i].w, r);
+            }
+            if (later[i].w->overlays && !(later[i].w->backdrop == 2 && !later[i].w->layered && !later[i].w->by_alpha()))
+                lay_over(later[i].w, r);
         }
     if (ready()) draw_caret(frame_pixels(), g_to.w, g_to.h, dirty);
 }

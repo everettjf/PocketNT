@@ -37,8 +37,12 @@ public:
     // Another picture, over a part of a panel that has no corner in it.
     void insert(const Canvas &from, int x, int y);
     void opaque(RECT r);
+    // Turns base_bg pixels translucent frosted glass while keeping contrasting text/icons opaque (premultiplied).
+    void frosted(COLORREF base_bg, int bg_alpha = -1);
     // Shows it as the content of a layered window.
     void show(HWND window, int x, int y, int alpha = 255) const;
+    // Updates the content of a layered window without moving it.
+    void show_here(HWND window, int alpha = 255) const;
 
     HDC dc = nullptr;
     int width, height;

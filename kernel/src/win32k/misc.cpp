@@ -1041,6 +1041,42 @@ NTSYS(NtUserSetWindowCompositionAttribute) {
         redraw_title(w);
         damage(w);
     }
+    if (what == 19 && data && size >= 16) {  // WCA_ACCENT_POLICY {state, flags, gradient_color, anim_id}
+        const u32 state = *gp<u32>(data);
+        const u32 grad = *gp<u32>(data + 8);
+        u8 next = 0;
+        u32 next_tint = 0;
+        if (state == 3 /*ACCENT_ENABLE_BLURBEHIND*/ || state == 5 /*ACCENT_ENABLE_HOSTBACKDROP*/) {
+            next = 2;
+        } else if (state == 4 /*ACCENT_ENABLE_ACRYLICBLURBEHIND*/ || state == 2 /*ACCENT_ENABLE_TRANSPARENTGRADIENT*/) {
+            next = 2;
+            next_tint = grad;
+        }
+        if (w->backdrop != next || w->backdrop_tint != next_tint) {
+            w->backdrop = next;
+            w->backdrop_tint = next_tint;
+            damage(w);
+        }
+    }
+    if (what == 30 && data && size >= 4) {  // DWMWA_SYSTEMBACKDROP_TYPE (38 -> WCA 30)
+        const u32 sbt = *gp<u32>(data);
+        const u8 next = sbt == 2 ? 1 : sbt == 3 ? 2 : sbt == 4 ? 3 : 0;
+        if (w->backdrop != next || w->backdrop_tint != 0) {
+            w->backdrop = next;
+            w->backdrop_tint = 0;
+            redraw_title(w);
+            damage(w);
+        }
+    }
+    if (what == 29 && data && size >= 4) {  // DWMWA_MICA_EFFECT (legacy Win11 Mica toggle)
+        const u8 next = *gp<u32>(data) ? 1 : 0;
+        if (w->backdrop != next || w->backdrop_tint != 0) {
+            w->backdrop = next;
+            w->backdrop_tint = 0;
+            redraw_title(w);
+            damage(w);
+        }
+    }
     return 1;
 }
 // NtUserGetWindowCompositionAttribute(hwnd, {u32 attribute; void* data@8; u32 size@0x10, with anything behind it}): 1 is whether
@@ -1060,6 +1096,9 @@ NTSYS(NtUserGetWindowCompositionAttribute) {
         if (!all.empty()) *gp<Rect>(data) = offset(all, -w->rect().left, -w->rect().top);
     }
     if (what == 8 && size >= sizeof(Rect)) *gp<Rect>(data) = w->rect();
+    if (what == 30 && size >= 4) {
+        *gp<u32>(data) = w->backdrop == 1 ? 2u : w->backdrop == 2 ? 3u : w->backdrop == 3 ? 4u : 0u;
+    }
     return 1;
 }
 

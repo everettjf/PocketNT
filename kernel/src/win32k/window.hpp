@@ -103,6 +103,11 @@ struct Window {
     // through the frame, and not where it has glass.
     bool sheer = false;
     bool by_alpha() const { return sheer && !glass; }
+    // System backdrop material (WCA_ACCENT_POLICY 19, DWMWA_SYSTEMBACKDROP_TYPE -> WCA 30, DWMWA_MICA_EFFECT -> WCA 29).
+    // 0: none, 1: Mica (blurred wallpaper), 2: Acrylic (live blurred behind-window), 3: Mica Alt.
+    u8 backdrop = 0;
+    u32 backdrop_tint = 0;  // ABGR (ACCENT_POLICY.GradientColor); 0 uses theme default
+    bool needs_behind() const { return backdrop == 2 || by_alpha(); }
     u64 menu = 0;              // HMENU of a top-level window
     u64 sysmenu = 0;           // its copy of the system menu, once asked for
     bool has_sysmenu = false;  // it was made with WS_SYSMENU: the menu stays when the style goes, and says whether it can be closed
