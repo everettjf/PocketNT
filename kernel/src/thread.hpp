@@ -87,7 +87,7 @@ struct Thread : Object {
     std::atomic<bool> hidden{false};  // ThreadHideFromDebugger: once set, it stays
     bool alerted = false;        // NtAlertThread
     u32 execution_state = 0;     // SetThreadExecutionState's flags that last
-    bool id_alert = false;       // NtAlertThreadByThreadId
+    std::atomic<u32> id_alert{0};  // NtAlertThreadByThreadId futex: 0=none, 1=alerted, 2=waiting
     std::u16string name;         // ThreadNameInformation (Set/GetThreadDescription), guarded by wait_mutex()
     std::deque<Apc> apcs;  // user APCs, guarded by wait_mutex()
     bool waits_for_mail = false;  // in nt/alpc.cpp, where an APC ends the wait. The same.
