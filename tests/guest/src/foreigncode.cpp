@@ -5,10 +5,12 @@
 
 #include <cstdio>
 
+static const char* g_line;
 static PROCESS_INFORMATION start() {
     STARTUPINFOA si{sizeof si};
     PROCESS_INFORMATION p{};
-    char line[] = "C:\\Windows\\System32\\cmd.exe /c exit 5";
+    char line[300];
+    lstrcpyA(line, g_line);
     if (!CreateProcessA(nullptr, line, nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &si, &p)) printf("not started %lu\n", GetLastError());
     return p;
 }
@@ -31,8 +33,29 @@ static void* put(PROCESS_INFORMATION& p, const unsigned char* code, SIZE_T n) {
     return at;
 }
 
-int main() {
+static void machine(const char* line) {
+    g_line = line;
+    PROCESS_INFORMATION p = start();
+    PROCESS_MACHINE_INFORMATION mi{};
+    GetProcessInformation(p.hProcess, ProcessMachineTypeInfo, &mi, sizeof mi);
+    printf("%s: %x\n", line, mi.ProcessMachine);
+    TerminateProcess(p.hProcess, 0);
+}
+
+int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
+    printf("this one is %d bits, %s\n", (int)sizeof(void*) * 8, sizeof(void*) == 4 ? "x86" :
+#ifdef __aarch64__
+           "ARM64"
+#else
+           "x64"
+#endif
+    );
+    for (const char* l : {"C:\\Windows\\System32\\cmd.exe", "C:\\Windows\\System32\\rundll32.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "C:\\Windows\\explorer.exe", "C:\\Windows\\Sysnative\\cmd.exe"}) machine(l);
+#ifndef __x86_64__
+    return 0;
+#else
+    g_line = argv[1];
     static const unsigned char ret[] = {0x31, 0xC0, 0xC3};  // xor eax, eax; ret
     PROCESS_INFORMATION p = start();
     USHORT machine = 1, native = 1;
@@ -75,4 +98,5 @@ int main() {
     g = SetThreadContext(p.hThread, &c);
     printf("  set %d (%lu)\n", g, g ? 0 : GetLastError());
     end("another place to begin", p);
+#endif
 }
