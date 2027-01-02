@@ -20,6 +20,7 @@ final class Newest {
         {"vlc", "Extras", "vlc", "https://download.videolan.org/"},
         {"notepadpp", "Extras", "notepadplusplus", "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/"},
         {"everything", "Extras", "everything", "https://www.voidtools.com/"},
+        {"dosbox", "Extras", "dosbox-x", "https://github.com/joncampbell123/dosbox-x/releases/download/"},
     };
 
     /** The second is for networks that do not reach the first. */

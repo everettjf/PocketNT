@@ -30,7 +30,7 @@ def newest():
     """The versions in Scoop's lists. An entry that the app would not take has an address that is not there."""
     text = (APP / "Newest.java").read_text(encoding="utf-8")
     server = re.search(r'"(https://raw[^"]+)"', text)[1]
-    found = re.findall(r'\{"\w+", "(\w+)", "(\w+)", "(https://[^"]+)"\}', text)
+    found = re.findall(r'\{"\w+", "(\w+)", "([\w-]+)", "(https://[^"]+)"\}', text)
     if not found:
         sys.exit("Newest.java is not as this script expects it")
     for bucket, name, maker in found:

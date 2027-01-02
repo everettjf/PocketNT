@@ -230,6 +230,10 @@
     <string name="program_there">đã cài đặt</string>
     <string name="program_size">%1$d MB</string>
     <string name="program_about">Chương trình được tải xuống từ %1$s (khoảng %2$d MB) rồi cài đặt vào Windows. Quá trình cài đặt cần tối đa %3$d MB dung lượng trống; một phần sẽ được giải phóng sau đó.</string>
+    <string name="programs_old">Chương trình cũ</string>
+    <string name="program_dos">Chạy chương trình MS-DOS</string>
+    <string name="program_win16">Chạy chương trình cho Windows 16-bit, như 3.1</string>
+    <string name="program_runtime">Chương trình này cần thư viện Visual C++ của Microsoft, được tải từ Microsoft (khoảng %1$d MB). Sau đó trình cài đặt của Microsoft sẽ mở ra và hỏi bạn có đồng ý với điều khoản của Microsoft không.</string>
     <string name="program_get">Cài đặt</string>
     <string name="program_again">Cài đặt lại</string>
     <string name="program_loading">Đang tải xuống…</string>
