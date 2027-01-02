@@ -12,5 +12,5 @@ machine_anycpu32bitpreferred.exe anycpu32bitpreferred
 start /b /wait /machine x86 machine_anycpu32bitpreferred.exe "anycpu32bitpreferred as x86"
 machine_x64.exe x64
 start /b /wait /machine amd64 machine_x64.exe "x64 as amd64"
-for %%s in (anycpu x64) do machine_%%s.exe %%s machine_anycpu.exe "anycpu from %%s"
+for %%s in (anycpu x64) do machine_%%s.exe %%s machine_anycpu.exe anycpu_from_%%s
 for %%s in (anycpu x64) do machine_%%s.exe %%s cmd.exe "/c echo cmd from %%s: %%PROCESSOR_ARCHITECTURE%%"
