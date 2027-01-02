@@ -1,10 +1,17 @@
-// MsgWaitForMultipleObjectsEx and a message that another thread sends: it ends the wait if the program asks for QS_SENDMESSAGE.
+// MsgWaitForMultipleObjectsEx: a message that another thread sends ends the wait if the program asks for QS_SENDMESSAGE,
+// and MWMO_WAITALL sleeps while waiting for objects even when a timer is due.
 #include <windows.h>
 #include <stdio.h>
 
 static HWND g_window;
 static int g_handled;
 static HANDLE g_event;
+
+static ULONGLONG used() {  // of the processor, in ms
+    FILETIME a, b, k, u;
+    GetThreadTimes(GetCurrentThread(), &a, &b, &k, &u);
+    return (k.dwLowDateTime + ULONGLONG{u.dwLowDateTime}) / 10000;
+}
 
 static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp) { return m == WM_APP ? ++g_handled : DefWindowProcW(w, m, wp, lp); }
 
@@ -32,6 +39,25 @@ static void wait(const char *name, int what, DWORD handles, DWORD mask, DWORD fl
     CloseHandle(t);
 }
 
+static void wait_all(const char *name, int what, DWORD flags) {
+    MSG m;
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+    ResetEvent(g_event);
+    g_handled = 0;
+    SetTimer(g_window, 1, 30, nullptr);
+    Sleep(100);
+    if (flags & MWMO_INPUTAVAILABLE) GetQueueStatus(QS_ALLINPUT);
+    HANDLE t = what ? CreateThread(nullptr, 0, other, reinterpret_cast<void *>(static_cast<INT_PTR>(what)), 0, nullptr) : nullptr;
+    const ULONGLONG before = used();
+    const DWORD r = MsgWaitForMultipleObjectsEx(1, &g_event, 1500, QS_ALLINPUT, flags);
+    const ULONGLONG took = used() - before;
+    KillTimer(g_window, 1);
+    while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+    printf("%s: %lu, handled %d, sleeps %d\n", name, r, g_handled, took < 100);
+    fflush(stdout);
+    if (t) { WaitForSingleObject(t, 5000); CloseHandle(t); }
+}
+
 int main() {
     WNDCLASSW c{};
     c.lpfnWndProc = proc;
@@ -49,4 +75,7 @@ int main() {
     wait("posted", 3, 1, QS_ALLINPUT, 0);
     wait("the object", 4, 1, QS_ALLINPUT, 0);
     wait("nothing", 0, 1, QS_ALLINPUT, 0);
+    wait_all("wait all, timer due, sent", 1, MWMO_WAITALL);
+    wait_all("wait all, timer due, input available", 0, MWMO_WAITALL | MWMO_INPUTAVAILABLE);
+    wait_all("wait all, timer due, the object", 4, MWMO_WAITALL);
 }

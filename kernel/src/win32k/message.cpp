@@ -1355,7 +1355,8 @@ NTSYS(NtUserMsgWaitForMultipleObjectsEx) {
         u64 t = now_ms();
         if (t >= end) return one ? one->end(258) : 258;
         u64 wait = std::min<u64>(end - t, 1000);
-        if (mask & QS_TIMER) wait = timer_wait(q, wait, (flags & 4) ? 0 : q.timers_seen);
+        // With MWMO_WAITALL it goes on when there is input already. That can be a timer that has run out, which leaves no time to sleep.
+        if ((mask & QS_TIMER) && !input) wait = timer_wait(q, wait, (flags & 4) ? 0 : q.timers_seen);
         u32 depth = user_unlock_all();
         if (wait) q.ev.wait(seen, wait);
         user_relock(depth);
