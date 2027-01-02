@@ -913,7 +913,9 @@ void paint(Canvas& cv, const Resource& b, float w, float h, const Matrix& m, con
         // The mask's alpha multiplies the premultiplied source; its RGB does not affect the output.
         const auto source = b.ref(0), mask = b.ref(1);
         float rgba[4];
-        if (!source || source->type != kColourBrush || !source->vector(colour::Rgba, rgba) || !mask || mask->type != kSurfaceBrush) return;
+        if (!source || source->type != kColourBrush || !source->vector(colour::Rgba, rgba) || !mask) return;
+        const auto cut = mask->type == kNineGrid ? mask->ref(nine::Source) : mask;  // a picture, also one with corners that stay as they are
+        if (!cut || cut->type != kSurfaceBrush) return;
         const u32 tint = premultiply(rgba);
         if (!(tint >> 24)) return;
         const size_t first = cv.all.size();

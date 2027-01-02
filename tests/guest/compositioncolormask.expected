@@ -1,4 +1,5 @@
 Windows.UI.Composition: client area 320x240
 red through coverage: PASS
 green through coverage: PASS
+green through nine parts: PASS
 [exit 0]

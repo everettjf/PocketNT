@@ -527,6 +527,12 @@ static int compositor(const char* mode = nullptr) {
         };
         bool ok = sample("red through coverage", {255,255,0,0});
         ok &= sample("green through coverage", {255,0,255,0});
+        // The same picture cut into nine: its first 10 pixels are empty, and stay 10 of the 60.
+        CK(call(masked, 7, as(nine(picture(mask_surface, 1), 0), kBrush)));  // Mask
+        const bool committed = !strcmp(commit(), "complete");
+        const bool cut = committed && at(5) == RGB(0,0,255) && at(12) != RGB(0,0,255) && at(45) == RGB(0,255,0) && at(55) == RGB(0,255,0);
+        printf("green through nine parts: %s\n", cut ? "PASS" : "FAIL");
+        ok &= cut;
         ReleaseDC(0, screen);
         DestroyWindow(h);
         return !ok;
