@@ -1,0 +1,5 @@
+Windows.UI.Composition: client area 320x240
+two windows in one: client area 320x240
+one on top, behind: PASS
+both behind their children: PASS
+[exit 0]

@@ -497,6 +497,39 @@ static int compositor(const char* mode = nullptr) {
         DestroyWindow(h);
         return !ok;
     }
+    if (only("--on-top")) {
+        // Two windows in one, each with a picture of its own: the one in front for a target behind its children, the other for one on top.
+        bool ok = true;
+        HWND top = make("two windows in one");
+        for (BOOL topmost = TRUE; topmost >= FALSE; --topmost) {
+            HWND front = CreateWindowA("graphics", "", WS_CHILD | WS_VISIBLE, 0, 0, 200, 200, top, 0, 0, 0);
+            HWND back = CreateWindowA("graphics", "", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 100, 0, 200, 200, top, 0, 0, 0);
+            void* targets[2];
+            for (int i = 0; i < 2; ++i) {
+                void *root, *in;
+                CK(call(as(c, kDesktopInterop), 3, i ? back : front, i ? topmost : FALSE, &targets[i]));
+                CK(call(c1, 9, &root));
+                CK(call(as(root, kVisual2), 11, V2{1, 1}));
+                CK(call(as(targets[i], kTarget), 7, as(root, kVisual)));
+                CK(call(as(root, kContainer), 6, &in));
+                CK(call(as(sprite(colour({255, BYTE(i ? 0 : 255), 0, BYTE(i ? 255 : 0)}), in), kVisual2), 11, V2{1, 1}));
+            }
+            commit();
+            POINT at{150, 100};
+            ClientToScreen(top, &at);
+            HDC screen = GetDC(0);
+            const COLORREF seen = GetPixel(screen, at.x, at.y), left = GetPixel(screen, at.x - 100, at.y);
+            ReleaseDC(0, screen);
+            const HWND under = WindowFromPoint(at);
+            const bool pass = left == RGB(255, 0, 0) && (topmost ? seen == RGB(0, 0, 255) && under == back : seen == RGB(255, 0, 0) && under == front);
+            printf("%s: %s\n", topmost ? "one on top, behind" : "both behind their children", pass ? "PASS" : "FAIL");
+            ok &= pass;
+            for (void* t : targets) static_cast<IUnknown*>(t)->Release();
+            DestroyWindow(front), DestroyWindow(back);
+        }
+        DestroyWindow(top), DestroyWindow(h);
+        return !ok;
+    }
     if (only("--solid-mask")) {
         // Paint on blue with a mask whose RGB bytes differ but whose right two stripes have the same alpha.
         void *mask_surface = nullptr, *masked = nullptr;

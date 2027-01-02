@@ -1398,6 +1398,7 @@ NTSYS(NtUserCreateDCompositionHwndTarget) {
     if (!window(c.arg(0)) || !c.arg(2)) return 0;
     auto t = std::make_shared<Target>();
     t->hwnd = c.arg(0);
+    window(t->hwnd)->over_top = c.arg32(1) != 0;
     put_word(c.arg(2), handles().insert(t, 0x1F0003));
     return 1;
 }
