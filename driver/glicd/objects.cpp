@@ -137,14 +137,26 @@ void APIENTRY DeleteBuffers(GLsizei n, const GLuint* names) {
 GLboolean APIENTRY IsBuffer(GLuint n) { NEED(c) 0; auto i = c->share->buffers.find(n); return i != c->share->buffers.end() && i->second; }
 std::shared_ptr<Buffer> named(Context& c, GLuint n) {
     if (!n) return nullptr;
-    auto& b = c.share->buffers[n];
+    // GenBuffers reserves a name with a null entry. Only a compatibility context may bind an absent name.
+    auto i = c.share->buffers.find(n);
+    if (i == c.share->buffers.end()) {
+        if (c.core) return c.fail(GL_INVALID_OPERATION), nullptr;
+        i = c.share->buffers.emplace(n, nullptr).first;
+    }
+    auto& b = i->second;
     if (!b) b = std::make_shared<Buffer>(), c.share->next = std::max(c.share->next, n + 1);
     return b;
 }
-void APIENTRY BindBuffer(GLenum target, GLuint n) { NEED(c); *place(*c, target) = named(*c, n); }
+void APIENTRY BindBuffer(GLenum target, GLuint n) {
+    NEED(c);
+    const auto b = named(*c, n);
+    if (n && !b) return;
+    *place(*c, target) = b;
+}
 void APIENTRY BindBufferRange(GLenum target, GLuint index, GLuint n, GLintptr offset, GLsizeiptr size) {
     NEED(c);
     const auto b = named(*c, n);
+    if (n && !b) return;
     c->bound[target] = b;
     if (target == GL_TRANSFORM_FEEDBACK_BUFFER) return index < 4 && !c->feedback.on ? void(c->feedback_ranges[index] = {b, size_t(offset), size_t(size)}) : c->fail(index < 4 ? GL_INVALID_OPERATION : GL_INVALID_VALUE);
     if (target == GL_SHADER_STORAGE_BUFFER) return index < 36 ? void(c->storage_ranges[index] = {b, size_t(offset), size_t(size)}) : c->fail(GL_INVALID_VALUE);
