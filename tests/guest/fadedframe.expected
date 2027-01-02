@@ -1,0 +1,7 @@
+opacity -1: ok
+opacity 255: ok
+opacity 254: ok
+opacity 128: ok
+opacity 40: ok
+opacity 255: ok
+[exit 0]

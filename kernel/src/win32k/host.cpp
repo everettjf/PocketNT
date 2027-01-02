@@ -451,7 +451,8 @@ bool has_layers(Window* w) {
     return false;
 }
 
-void blend_window(Window* w, const Rect& r0) {
+// whole: as if it was not faded; who asks does that.
+void blend_window(Window* w, const Rect& r0, bool whole = false) {
     const Rect wr = w->rect();
     Rect r = intersect(r0, Rect{wr.left, wr.top, wr.left + w->surf_w, wr.top + w->surf_h});
     if (r.empty()) return;
@@ -459,7 +460,7 @@ void blend_window(Window* w, const Rect& r0) {
     const bool colorkey = (w->layered & 1) != 0;
     // The desktop's icons are drawn with alpha. Any other layer is as solid as it was made.
     const bool premul = (w->layered & 4) || see_through(w) || (w->layer() && shells_own(w)) || w->by_alpha();
-    const u32 alpha = w->layered ? w->alpha : 255;
+    const u32 alpha = w->layered && !whole ? w->alpha : 255;
     std::vector<u32> row(w->by_alpha() ? size_t(r.width()) : 0);
     for (i32 y = r.top; y < r.bottom; ++y) {
         const u32* from = w->surf + size_t(y - wr.top) * w->surf_w - wr.left;
@@ -568,7 +569,7 @@ void show_layers(Window* w, const Rect& r0) {
 Rect visible_frame(Window* w) {
     const u32 s = w->style();
     if ((s & WS_CAPTION) != WS_CAPTION || (s & (WS_MINIMIZE | WS_MAXIMIZE)) ||
-        !w->opaque_frame() || w->has_shape || w->server_proc || w->own_picture || see_through(w) || w->view_w) return {};
+        !w->usual_frame() || w->has_shape || w->server_proc || w->own_picture || see_through(w) || w->view_w) return {};
     Rect r = w->rect(), c = w->client();
     if (c.empty() || r.width() < dp(32) || r.height() < dp(32)) return {};
     const i32 inset = std::max(0, frame_width(w) - 1);
@@ -579,7 +580,7 @@ Rect visible_frame(Window* w) {
 }
 
 void opaque_window(Window* w, const Rect& r) {
-    if (w->by_alpha()) blend_window(w, r);
+    if (w->by_alpha()) blend_window(w, r, true);
     else copy_window(w, r);
     show_glass(w, r);
     // A WS_EX_NOREDIRECTIONBITMAP window with a DirectComposition overlay has no GDI redirection
@@ -829,7 +830,7 @@ void update_motion(Rect& dirty) {
     // Budget three screens for visible images, in foreground order.
     size_t budget = std::min<size_t>(3ull * width * height, 12u << 20);
     for (Window* w = desktop()->first_child(); w; w = w->next()) {
-        if (!w->visible() || w->destroying || w->server_proc || view_of(w) || !w->opaque_frame() || w->has_shape || w->still ||
+        if (!w->visible() || w->destroying || w->server_proc || view_of(w) || !w->usual_frame() || w->faded() || w->has_shape || w->still ||
             shells_own(w) || see_through(w)) continue;
         const bool list = w->cls && w->cls->name == u"ComboLBox";
         if (!list && ((w->style() & WS_CAPTION) != WS_CAPTION || (w->exstyle() & (WS_EX_TOOLWINDOW | 0x08000000)))) continue;
@@ -979,7 +980,7 @@ void compose(const Rect& dirty) {
                 if (area.empty()) continue;
                 later.push_back({w, std::move(area), b});
                 // Leave the background available beneath the corners and shadow.
-                if (!w->by_alpha()) subtract(left, Rect{b.left, b.top + dp(8), b.right, b.bottom - dp(8)});
+                if (!w->by_alpha() && !w->faded()) subtract(left, Rect{b.left, b.top + dp(8), b.right, b.bottom - dp(8)});
                 continue;
             }
             if (!w->layered && !see_through(w) && !w->by_alpha() && !g_to.view)
@@ -1018,7 +1019,15 @@ void compose(const Rect& dirty) {
                     else compose_frame(p->active, p->box, r, [&](Rect area) { p->draw(area); });
                 } else {
                     Window* w = later[i].w;
+                    // Faded, it is made as always and then mixed with what was there: its frame and its shadow fade with it.
+                    std::vector<u32> behind;
+                    const auto line = [&](i32 y) { return frame_pixels() + size_t(y) * g_to.w; };
+                    if (w->faded())
+                        for (i32 y = r.top; y < r.bottom; ++y) behind.insert(behind.end(), line(y) + r.left, line(y) + r.right);
                     compose_frame(w->nc_active, later[i].frame, r, [&](Rect area) { opaque_window(w, area); });
+                    if (w->faded())
+                        for (i32 y = r.top; y < r.bottom; ++y)
+                            mix_row(line(y) + r.left, behind.data() + size_t(y - r.top) * size_t(r.width()), r.width(), static_cast<u8>(255 - w->alpha));
                 }
                 continue;
             }

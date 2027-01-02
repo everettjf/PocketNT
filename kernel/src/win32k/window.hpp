@@ -155,9 +155,9 @@ struct Window {
     Rect& rect() const { return f<Rect>(wnd::rcWindow); }    // screen coordinates
     Rect& client() const { return f<Rect>(wnd::rcClient); }  // screen coordinates
     bool child() const { return (style() & (WS_CHILD | WS_POPUP)) == WS_CHILD; }
-    // A console uses LWA_ALPHA even at full opacity. Its ordinary GDI
-    // bitmap can use the same frame as a non-layered window.
-    bool opaque_frame() const { return !layered || (layered == 0x8A && alpha == 255 && !own_picture); }
+    // LWA_ALPHA alone fades a window as a whole, and its frame is that of any other: a console has it even at full opacity.
+    bool usual_frame() const { return !layered || (layered == 0x8A && !own_picture); }
+    bool faded() const { return layered == 0x8A && !own_picture && alpha != 255; }
     bool wizard_caption() const;
     bool visible() const { return (style() & WS_VISIBLE) != 0; }
     // user32 answers GetUpdateRect itself when the window has no update region.
