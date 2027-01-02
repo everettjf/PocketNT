@@ -1,8 +1,13 @@
 // Handles, synchronization objects and waits.
+#include <errno.h>
+#include <linux/futex.h>
 #include <sched.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <chrono>
+#include <limits>
 #include <string_view>
 
 #include "../boot.hpp"
@@ -529,25 +534,66 @@ NTSYS(NtYieldExecution) {
     return st::SUCCESS;
 }
 
+static u64 monotonic_ns_now() {
+    timespec ts{};
+    ::clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<u64>(ts.tv_sec) * 1000000000ull + static_cast<u64>(ts.tv_nsec);
+}
+
+static void alert_thread_by_id(Thread& th) {
+    if (th.id_alert.exchange(1, std::memory_order_acq_rel) == 2) {
+        ::syscall(SYS_futex, reinterpret_cast<u32*>(&th.id_alert), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+    }
+}
+
 // Keyed-event-free wake-ups used by critical sections, SRW locks and condition variables.
+// Uses a per-thread 3-state Linux futex (0=none, 1=alerted, 2=waiting) to avoid wait_mutex().
 NTSYS(NtWaitForAlertByThreadId) {
-    Clock::time_point deadline;
-    bool timed = deadline_of(c.arg(1), deadline);
     Thread* me = c.th;
-    std::unique_lock lk(wait_mutex());
-    Waiter waiter;
-    waiter.alert = me;
+    if (ends_in_call(*me)) return st::THREAD_IS_TERMINATING;
+    u64 timeout_ptr = c.arg(1);
+    u32 cur = 1;
+    if (me->id_alert.compare_exchange_strong(cur, 0, std::memory_order_acq_rel, std::memory_order_relaxed))
+        return st::ALERTED;
+    u64 deadline_ns = 0;
+    bool timed = false;
+    if (timeout_ptr) {
+        constexpr int64_t longest = 864000000000ll * 36500;
+        int64_t t = *gp<int64_t>(timeout_ptr);
+        int64_t rel_100ns = t < 0 ? -std::max(t, -longest) : std::max<int64_t>(0, t - static_cast<int64_t>(system_time_100ns()));
+        if (rel_100ns <= 0) return st::TIMEOUT;
+        u64 add_ns = static_cast<u64>(std::min(rel_100ns, longest)) * 100ull;
+        u64 now = monotonic_ns_now();
+        deadline_ns = (now > std::numeric_limits<u64>::max() - add_ns) ? std::numeric_limits<u64>::max() : now + add_ns;
+        timed = true;
+    }
     for (;;) {
         if (ends_in_call(*me)) return st::THREAD_IS_TERMINATING;
-        if (me->id_alert) {
-            me->id_alert = false;
+        cur = 1;
+        if (me->id_alert.compare_exchange_strong(cur, 0, std::memory_order_acq_rel, std::memory_order_relaxed))
             return st::ALERTED;
+        cur = 0;
+        if (!me->id_alert.compare_exchange_strong(cur, 2, std::memory_order_acq_rel, std::memory_order_relaxed))
+            continue;
+        if (ends_in_call(*me)) {
+            cur = 2;
+            me->id_alert.compare_exchange_strong(cur, 0, std::memory_order_relaxed);
+            return st::THREAD_IS_TERMINATING;
         }
         if (timed) {
-            if (Clock::now() >= deadline) return st::TIMEOUT;
-            waiter.wait(lk, &deadline);
+            timespec ts{static_cast<time_t>(deadline_ns / 1000000000ull),
+                        static_cast<long>(deadline_ns % 1000000000ull)};
+            long r = ::syscall(SYS_futex, reinterpret_cast<u32*>(&me->id_alert),
+                               FUTEX_WAIT_BITSET_PRIVATE, 2, &ts, nullptr, FUTEX_BITSET_MATCH_ANY);
+            if (r < 0 && errno == ETIMEDOUT) {
+                cur = 2;
+                if (me->id_alert.compare_exchange_strong(cur, 0, std::memory_order_acq_rel, std::memory_order_relaxed))
+                    return st::TIMEOUT;
+                continue;
+            }
         } else {
-            waiter.wait(lk);
+            ::syscall(SYS_futex, reinterpret_cast<u32*>(&me->id_alert),
+                      FUTEX_WAIT_PRIVATE, 2, nullptr, nullptr, 0);
         }
     }
 }
@@ -555,9 +601,7 @@ NTSYS(NtWaitForAlertByThreadId) {
 NTSYS(NtAlertThreadByThreadId) {
     auto th = find_thread(c.arg(0));
     if (!th) return st::INVALID_CID;
-    std::lock_guard lk(wait_mutex());
-    th->id_alert = true;
-    wake_alerted(*th);
+    alert_thread_by_id(*th);
     return st::SUCCESS;
 }
 
@@ -565,18 +609,15 @@ NTSYS(NtAlertThreadByThreadId) {
 NTSYS(NtAlertThreadByThreadIdEx) {
     auto th = find_thread(c.arg(0));
     if (!th) return st::INVALID_CID;
-    std::lock_guard lk(wait_mutex());
-    th->id_alert = true;
-    wake_alerted(*th);
+    alert_thread_by_id(*th);
     return st::SUCCESS;
 }
 
 NTSYS(NtAlertMultipleThreadByThreadId) {
     u64 ids = c.arg(0);
     u32 n = c.arg32(1);
-    std::lock_guard lk(wait_mutex());
     for (u32 i = 0; i < n; ++i)
-        if (auto th = find_thread(gp<u64>(ids)[i])) th->id_alert = true, wake_alerted(*th);
+        if (auto th = find_thread(gp<u64>(ids)[i])) alert_thread_by_id(*th);
     return st::SUCCESS;
 }
 
