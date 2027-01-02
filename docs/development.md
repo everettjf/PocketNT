@@ -331,6 +331,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `focus` | The focus and the keys go to a child window of another thread, as WebView2's page is |
 | `cameback` | A window that came back to the front while its thread was busy does not hear afterwards that it has left it |
 | `hotkeys` | Hot keys and the shell hook |
+| `grayedkeys` | A shortcut whose menu item is grayed or disabled does nothing, and the window hears of the menu first (`TranslateAccelerator`), also in the window menu, minimized, and with the mouse captured |
 | `hung` | Programs that no longer answer do not stop the taskbar, nor who asks for their windows without waiting |
 | `desktops` | Virtual desktops: windows on another one come back as they were, also after the taskbar's program has ended |
 | `gcroom` | An x64 program with DLLs of its own can reserve 256 GB in one piece, in every one of 40 starts, as .NET does |

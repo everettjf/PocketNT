@@ -175,6 +175,7 @@ if command -v zig >/dev/null; then
     guest openmsi -lshell32
     guest closing -luser32
     guest menuids -luser32
+    guest grayedkeys -luser32
     guest minimized -luser32 -municode
     guest windowstates -luser32
     guest classmodule -luser32
