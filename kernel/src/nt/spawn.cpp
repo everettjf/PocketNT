@@ -483,7 +483,9 @@ NTSYS(NtCreateUserProcess) {
     spec.window.assign(gp<char>(pp + kStartingX), kShowWindow + 4 - kStartingX);
     spec.process_flags = pflags;
     spec.error_mode = error_mode;
-    spec.machine = machine;
+    // Without a wish, a program with two views has the one for x64 if an x64 program starts it, as on Windows. Overlays of games put x64 code
+    // into all that the game starts (#1758).
+    spec.machine = machine ? machine : g_ec ? IMAGE_FILE_MACHINE_AMD64 : 0;
     if (u64 env = *gp<u64>(pp + kEnvironment)) {
         if (!normalized) env += pp;
         u64 bytes = *gp<u64>(pp + kEnvironmentSize);
