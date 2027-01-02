@@ -39,6 +39,7 @@
 namespace {
 
 constexpr int kMost = 3840;  // pixels each way that Windows' screen can have (kScreenMost in kernel/src/win32k/host.hpp)
+constexpr int kMostTouches = 10;  // fingers at once (kMost in kernel/src/win32k/touch.cpp)
 constexpr int kShift = 0x10, kControl = 0x11, kAlt = 0x12, kStart = 0x5B;
 
 using Lines = std::vector<std::string>;
@@ -238,7 +239,7 @@ private:
 // ---- the app ----
 
 struct App {
-    std::string home, root, log;
+    std::string home, root, log, state;
     SDL_Window* window = nullptr;
     SDL_Renderer* to = nullptr;
     SDL_Texture* texture = nullptr;
@@ -258,9 +259,16 @@ struct App {
     double by = 1;         // its pixels for a unit of the window
     Uint64 resize_at = 0;  // when it is to be told
     // input
+    struct Finger {
+        SDL_TouchID touch = 0;
+        SDL_FingerID id = 0;
+        int key = 0, x = 0, y = 0;
+    };
     int buttons = 0, x = 0, y = 0;
     double wheel[2] = {}, moved[2] = {};
-    bool held = false, focused = false;
+    bool held = false, focused = false, touches = false;
+    std::vector<Finger> fingers;
+    SDL_TrayEntry* tray_touches = nullptr;
     int down[SDL_SCANCODE_COUNT] = {};
     Uint32 expected = 0;  // the character that was sent with a key: it comes once more as text
     SDL_Rect caret{};
@@ -341,6 +349,7 @@ struct App {
     }
     void see(bool now) {
         if (seen == now) return;
+        if (!now) release_fingers();
         seen = now, send(size()), dirty = true;
     }
 
@@ -356,7 +365,7 @@ struct App {
             session->end();
             return fail("Windows does not start. " + log + " has the kernel's log.");
         }
-        send(size()), send(std::string("g"));
+        send(size()), send("U %d", touches ? 1 : 0), send(std::string("g"));
         session->run({"pntshell.exe"});
         return true;
     }
@@ -399,10 +408,13 @@ struct App {
 
     // What the button with the three lines in Windows' taskbar opens, over the picture, too: what is of this program and not of Windows.
     static constexpr float kMenuWide = 300, kMenuRow = 40, kMenuEdge = 6;
-    static constexpr int kMenuRows = 5;
+    static constexpr int kMenuRows = 6;
     const char* menu_text(int row) const {
         const bool full = SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN;
-        const char* const all[kMenuRows] = {full ? "Leave full screen (Ctrl+Alt+Enter)" : "Full screen (Ctrl+Alt+Enter)", "Help", "Report a problem", "Show the log", "Shut down Windows"};
+        const char* const all[kMenuRows] = {
+            full ? "Leave full screen (Ctrl+Alt+Enter)" : "Full screen (Ctrl+Alt+Enter)",
+            touches ? "Touch screen for programs: on" : "Touch screen for programs: off",
+            "Help", "Report a problem", "Show the log", "Shut down Windows"};
         return all[row];
     }
     SDL_FRect menu_row(int row, float k, float w, float h) const {
@@ -419,20 +431,35 @@ struct App {
         listing = false, dirty = true;
         if (test) std::printf("menu %d\n", row), std::fflush(stdout);
         if (row == 0) full_screen();
-        else if (row == 4) close_window();
+        else if (row == 1) set_touches(!touches);
+        else if (row == 5) close_window();
         else if (test) return;
-        else if (row == 3) reveal_path(log);
-        else if (row > 0) SDL_OpenURL(row == 1 ? "https://github.com/everettjf/PocketNT/blob/main/docs/linux.md" : "https://github.com/everettjf/PocketNT/issues/new/choose");
+        else if (row == 4) reveal_path(log);
+        else if (row > 1) SDL_OpenURL(row == 2 ? "https://github.com/everettjf/PocketNT/blob/main/docs/linux.md" : "https://github.com/everettjf/PocketNT/issues/new/choose");
+    }
+    static bool is_finger(Uint32 type) {
+        return type == SDL_EVENT_FINGER_DOWN || type == SDL_EVENT_FINGER_UP || type == SDL_EVENT_FINGER_MOTION || type == SDL_EVENT_FINGER_CANCELED;
+    }
+    bool touch_mouse(const SDL_Event& e) const {
+        if (!touches) return false;
+        return (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID)
+            || ((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) && e.button.which == SDL_TOUCH_MOUSEID)
+            || (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.which == SDL_TOUCH_MOUSEID);
     }
     bool chosen(const SDL_Event& e) {
         if (!listing) return false;
+        if (touch_mouse(e)) return true;
         if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) listing = false, dirty = true;
-        if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_FINGER_DOWN) {
             int pw = 0, ph = 0, ww = 1;
             SDL_GetWindowSizeInPixels(window, &pw, &ph), SDL_GetWindowSize(window, &ww, nullptr);
-            const float f = static_cast<float>(pw) / static_cast<float>(ww);
-            const bool moves = e.type == SDL_EVENT_MOUSE_MOTION;
-            pointed = {(moves ? e.motion.x : e.button.x) * f, (moves ? e.motion.y : e.button.y) * f};
+            const bool touched = is_finger(e.type);
+            const bool moves = e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_FINGER_MOTION;
+            if (touched) pointed = {e.tfinger.x * static_cast<float>(pw), e.tfinger.y * static_cast<float>(ph)};
+            else {
+                const float f = static_cast<float>(pw) / static_cast<float>(ww);
+                pointed = {(moves ? e.motion.x : e.button.x) * f, (moves ? e.motion.y : e.button.y) * f};
+            }
             int row = -1;
             for (int i = 0; i < kMenuRows; ++i) {
                 const SDL_FRect r = menu_row(i, scale(), static_cast<float>(pw), static_cast<float>(ph));
@@ -441,23 +468,26 @@ struct App {
             dirty = true;
             if (!moves) choose(row);
         }
-        return (e.type >= SDL_EVENT_KEY_DOWN && e.type < SDL_EVENT_JOYSTICK_AXIS_MOTION) && e.type != SDL_EVENT_KEY_UP && e.type != SDL_EVENT_MOUSE_BUTTON_UP;
+        return ((e.type >= SDL_EVENT_KEY_DOWN && e.type < SDL_EVENT_JOYSTICK_AXIS_MOTION) && e.type != SDL_EVENT_KEY_UP && e.type != SDL_EVENT_MOUSE_BUTTON_UP) || is_finger(e.type);
     }
 
     bool answered(const SDL_Event& e) {
         if (!asking) return false;
+        if (touch_mouse(e)) return true;
         if (e.type == SDL_EVENT_KEY_DOWN && (e.key.key == SDLK_ESCAPE || e.key.key == SDLK_RETURN)) asking = false, dirty = true;
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_FINGER_DOWN) {
             int pw = 0, ph = 0, ww = 1;
             SDL_GetWindowSizeInPixels(window, &pw, &ph), SDL_GetWindowSize(window, &ww, nullptr);
+            const bool touched = e.type == SDL_EVENT_FINGER_DOWN;
             const float f = static_cast<float>(pw) / static_cast<float>(ww);
-            const SDL_FPoint at{e.button.x * f, e.button.y * f};
+            const SDL_FPoint at = touched ? SDL_FPoint{e.tfinger.x * static_cast<float>(pw), e.tfinger.y * static_cast<float>(ph)}
+                                          : SDL_FPoint{e.button.x * f, e.button.y * f};
             for (int i : {0, 1}) {
                 const SDL_FRect r = answer(i, scale(), static_cast<float>(pw), static_cast<float>(ph));
                 if (SDL_PointInRectFloat(&at, &r)) asking = false, dirty = true, leaving = i == 1;
             }
         }
-        return (e.type >= SDL_EVENT_KEY_DOWN && e.type < SDL_EVENT_JOYSTICK_AXIS_MOTION) && e.type != SDL_EVENT_KEY_UP && e.type != SDL_EVENT_MOUSE_BUTTON_UP;
+        return ((e.type >= SDL_EVENT_KEY_DOWN && e.type < SDL_EVENT_JOYSTICK_AXIS_MOTION) && e.type != SDL_EVENT_KEY_UP && e.type != SDL_EVENT_MOUSE_BUTTON_UP) || is_finger(e.type);
     }
     float scale() const { return std::max(1.0f, SDL_GetWindowDisplayScale(window)); }
 
@@ -691,6 +721,76 @@ struct App {
         SDL_DestroySurface(v);
     }
 
+    // ---- touch ----
+
+    bool load_touches() const {
+        std::ifstream in(state + "/touch-screen");
+        std::string s;
+        return std::getline(in, s) && s == "1";
+    }
+    void set_touches(bool on, bool save = true) {
+        if (touches && !on) release_fingers();
+        touches = on;
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, on ? "0" : "1");
+        if (tray_touches) SDL_SetTrayEntryChecked(tray_touches, on);
+        if (save && !test) {
+            const std::string path = state + "/touch-screen";
+            if (on) std::ofstream(path) << "1\n";
+            else unlink(path.c_str());
+        }
+        send("U %d", on ? 1 : 0);
+        dirty = true;
+    }
+    void finger_point(float nx, float ny, int& fx, int& fy) const {
+        int ww = 0, wh = 0;
+        SDL_GetWindowSize(window, &ww, &wh);
+        fx = std::clamp(static_cast<int>(static_cast<double>(nx) * ww * by), 0, std::max(0, w - 1));
+        fy = std::clamp(static_cast<int>(static_cast<double>(ny) * wh * by), 0, std::max(0, h - 1));
+    }
+    void send_fingers(int target, int what) const {
+        if (fingers.empty()) return;
+        std::string line = "u";
+        for (const Finger& f : fingers)
+            line += " " + std::to_string(f.key) + " " + std::to_string(f.x) + " " + std::to_string(f.y) + " " + std::to_string(f.key == target ? what : 1);
+        send(line);
+    }
+    void release_fingers() {
+        if (fingers.empty()) return;
+        std::string line = "u";
+        for (const Finger& f : fingers)
+            line += " " + std::to_string(f.key) + " " + std::to_string(f.x) + " " + std::to_string(f.y) + " 2";
+        fingers.clear();
+        send(line);
+    }
+    void finger(const SDL_TouchFingerEvent& e) {
+        if (!touches || e.touchID == SDL_MOUSE_TOUCHID || w <= 0 || h <= 0) return;
+        auto it = std::find_if(fingers.begin(), fingers.end(), [&](const Finger& f) { return f.touch == e.touchID && f.id == e.fingerID; });
+        int fx = 0, fy = 0;
+        finger_point(e.x, e.y, fx, fy);
+        if (e.type == SDL_EVENT_FINGER_DOWN) {
+            if (it != fingers.end()) {
+                it->x = fx, it->y = fy;
+                send_fingers(it->key, 1);
+                return;
+            }
+            if (fingers.size() >= kMostTouches) return;
+            int key = 0;
+            while (std::any_of(fingers.begin(), fingers.end(), [&](const Finger& f) { return f.key == key; })) ++key;
+            fingers.push_back({e.touchID, e.fingerID, key, fx, fy});
+            send_fingers(key, 0);
+        } else if (e.type == SDL_EVENT_FINGER_MOTION) {
+            if (it == fingers.end() || (it->x == fx && it->y == fy)) return;
+            it->x = fx, it->y = fy;
+            send_fingers(it->key, 1);
+        } else {
+            if (it == fingers.end()) return;
+            it->x = fx, it->y = fy;
+            const int key = it->key;
+            send_fingers(key, 2);
+            fingers.erase(it);
+        }
+    }
+
     // ---- mouse and keys ----
 
     void mouse(double dx = 0, double dy = 0) {
@@ -749,6 +849,7 @@ struct App {
     void let_go() {
         for (int& k : down) if (k) press(k, false), k = 0;
         hold(false);
+        release_fingers();
         if (buttons) buttons = 0, mouse();
         marked.clear(), dirty = true;
     }
@@ -804,8 +905,12 @@ struct App {
             case SDL_EVENT_WINDOW_FOCUS_GAINED: focused = true, give_clipboard(), send(std::string("f")); break;
             case SDL_EVENT_WINDOW_FOCUS_LOST: focused = false, let_go(); break;
             case SDL_EVENT_CLIPBOARD_UPDATE: if (!e.clipboard.owner && focused) give_clipboard(); break;
-            case SDL_EVENT_MOUSE_MOTION: at(e.motion.x, e.motion.y), mouse(static_cast<double>(e.motion.xrel), static_cast<double>(e.motion.yrel)); break;
+            case SDL_EVENT_MOUSE_MOTION:
+                if (touch_mouse(e)) break;
+                at(e.motion.x, e.motion.y), mouse(static_cast<double>(e.motion.xrel), static_cast<double>(e.motion.yrel));
+                break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+                if (touch_mouse(e)) break;
                 const int b = e.button.button == SDL_BUTTON_LEFT ? 1 : e.button.button == SDL_BUTTON_RIGHT ? 2 : e.button.button == SDL_BUTTON_MIDDLE ? 4
                     : e.button.button == SDL_BUTTON_X1 ? 8 : e.button.button == SDL_BUTTON_X2 ? 16 : 0;
                 buttons = e.button.down ? buttons | b : buttons & ~b;
@@ -813,6 +918,7 @@ struct App {
                 break;
             }
             case SDL_EVENT_MOUSE_WHEEL: {
+                if (touch_mouse(e)) break;
                 const double add[2] = {static_cast<double>(e.wheel.y) * 120, static_cast<double>(e.wheel.x) * 120};
                 for (int i = 0; i < 2; ++i) {
                     wheel[i] += add[i];
@@ -821,6 +927,9 @@ struct App {
                 }
                 break;
             }
+            case SDL_EVENT_FINGER_DOWN: case SDL_EVENT_FINGER_MOTION: case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED:
+                finger(e.tfinger);
+                break;
             case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: key(e.key); break;
             case SDL_EVENT_TEXT_INPUT: marked.clear(), dirty = true, letters(e.text.text); break;
             case SDL_EVENT_TEXT_EDITING: marked = e.edit.text ? e.edit.text : "", dirty = true; break;
@@ -1059,8 +1168,9 @@ int main(int argc, char** argv) {
     SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
     if (!SDL_Init(SDL_INIT_VIDEO)) return std::fprintf(stderr, "pocketnt-desktop: there is no screen: %s\n", SDL_GetError()), 1;
     SDL_InitSubSystem(SDL_INIT_GAMEPAD);
-    const std::string state = state_folder();
-    app.log = state + "/kernel.log";
+    app.state = state_folder();
+    app.log = app.state + "/kernel.log";
+    const std::string& state = app.state;
     g_event = SDL_RegisterEvents(2);
 
     SDL_Rect room{0, 0, 1280, 800};
@@ -1083,11 +1193,13 @@ int main(int argc, char** argv) {
             };
             if ((tray_toggle = SDL_InsertTrayEntryAt(tm, -1, "Hide", SDL_TRAYENTRY_BUTTON))) SDL_SetTrayEntryCallback(tray_toggle, push, reinterpret_cast<void*>(3));
             if (SDL_TrayEntry* f = SDL_InsertTrayEntryAt(tm, -1, "Full screen (Ctrl+Alt+Enter)", SDL_TRAYENTRY_BUTTON)) SDL_SetTrayEntryCallback(f, push, reinterpret_cast<void*>(6));
+            if ((app.tray_touches = SDL_InsertTrayEntryAt(tm, -1, "Touch screen for programs", SDL_TRAYENTRY_CHECKBOX))) SDL_SetTrayEntryCallback(app.tray_touches, push, reinterpret_cast<void*>(7));
             SDL_InsertTrayEntryAt(tm, -1, nullptr, SDL_TRAYENTRY_BUTTON);
             if (SDL_TrayEntry* q = SDL_InsertTrayEntryAt(tm, -1, "Quit", SDL_TRAYENTRY_BUTTON)) SDL_SetTrayEntryCallback(q, push, reinterpret_cast<void*>(4));
         }
     }
     if (icon) SDL_DestroySurface(icon);
+    app.set_touches(app.load_touches(), false);
     app.focused = SDL_GetWindowFlags(app.window) & SDL_WINDOW_INPUT_FOCUS;
 
     struct stat st{};
@@ -1159,6 +1271,10 @@ int main(int argc, char** argv) {
                     SDL_HideWindow(app.window);
                     if (tray_toggle) SDL_SetTrayEntryLabel(tray_toggle, "Show");
                 }
+                continue;
+            }
+            if (e.user.code == 7) {
+                app.set_touches(!app.touches);
                 continue;
             }
             if (e.user.code == 6) {

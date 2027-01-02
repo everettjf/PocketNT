@@ -106,7 +106,7 @@ menu() {  # the button with the three lines in the taskbar opens one of the wind
     start && until_line '^< s taskbar [1-9]' 30 && rest 1 && tell size 1280 800 && rest 4 || return
     local at; at=$(grep '^< s taskbar [1-9]' "$work/out" | tail -1 | cut -d' ' -f4)
     tell click $((at * 1280 / 1000)) 780 && until_line '^< s menu' && rest 0.5 && tell "window $work/menu.png" && until_line '^window ok' &&
-        tell choose 4 && until_line '^menu 4$' && ends 20
+        tell choose 5 && until_line '^menu 5$' && ends 20
 }
 opens() {  # a file of Linux, and a second one while it runs
     printf '@echo opened> C:\\opened.txt\r\n' >"$work/a b.cmd"; printf '@echo twice> C:\\twice.txt\r\n' >"$work/two.cmd"
