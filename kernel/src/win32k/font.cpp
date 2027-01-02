@@ -524,7 +524,7 @@ std::vector<Edge> edges_of(const Contours& contours, float scale, i32 left, i32 
     return edges;
 }
 
-Glyph render(const FontFile& f, u16 g, float scale, i32 advance, bool bold, bool italic, const float* turn) {
+Glyph render(const FontFile& f, u16 g, float scale, double stretch, i32 advance, bool bold, bool italic, const float* turn) {
     Glyph gl;
     gl.advance = advance + (bold ? 1 : 0);
     Contours contours;
@@ -534,10 +534,12 @@ Glyph render(const FontFile& f, u16 g, float scale, i32 advance, bool bold, bool
     for (auto& ct : contours)
         for (auto& p : ct) {
             if (italic) p.x += p.y * kFontSlant;
+            p.x *= static_cast<float>(stretch);
             p = {p.x * turn[0] - p.y * turn[2], p.y * turn[3] - p.x * turn[1], p.on};
             minx = std::min(minx, p.x); maxx = std::max(maxx, p.x);
             miny = std::min(miny, p.y); maxy = std::max(maxy, p.y);
         }
+    if (std::max({-minx, -miny, maxx, maxy}) * scale > 1e6f) return gl;
     i32 left = static_cast<i32>(std::floor(minx * scale)) - 1;
     i32 right = static_cast<i32>(std::ceil(maxx * scale)) + 1 + (bold ? 1 : 0);
     i32 top = static_cast<i32>(std::ceil(maxy * scale)) + 1;
@@ -546,7 +548,7 @@ Glyph render(const FontFile& f, u16 g, float scale, i32 advance, bool bold, bool
     gl.top = top;
     gl.width = right - left;
     gl.height = top - bottom;
-    if (gl.width <= 0 || gl.height <= 0 || gl.width > 1024 || gl.height > 1024) return Glyph{0, 0, 0, 0, gl.advance, {}};
+    if (gl.width <= 0 || gl.height <= 0 || i64(gl.width) * gl.height > 1 << 20) return Glyph{0, 0, 0, 0, gl.advance, {}};
     rasterize(edges_of(contours, scale, left, top), gl.width, gl.height, gl.alpha);
     if (bold) {  // smear one pixel right
         for (i32 y = 0; y < gl.height; ++y)
@@ -673,7 +675,7 @@ const Glyph& FontInstance::glyph_by_id(u16 id) {
     if (it != cache.end()) return it->second;
     const LinkedGlyph own = glyph_source(id);
     const bool other = own.file != file.get();
-    Glyph gl = render(*own.file, own.glyph, other ? static_cast<float>(em) / own.file->units_per_em : scale, advance_for(id, em), bold_synth,
+    Glyph gl = render(*own.file, own.glyph, other ? static_cast<float>(em) / own.file->units_per_em : scale, stretch, advance_for(id, em), bold_synth,
                       italic && (other || !own.file->italic), turn);
     return cache.emplace(id, std::move(gl)).first->second;
 }
@@ -683,7 +685,12 @@ LinkedGlyph FontInstance::glyph_source(u16 id) const { return is_linked(id) ? li
 i32 FontInstance::advance_for(u16 id, i32 size) const {
     const auto [f, g] = glyph_source(id);
     const i32 own = own_widths ? f->advance_at(g, size) : -1;
+    if (stretch != 1) return across(*f, f->advance_units(g), size, stretch);
     return own >= 0 ? own : static_cast<i32>((i64(2) * f->advance_units(g) * size + f->units_per_em) / (2 * f->units_per_em));
+}
+
+i32 FontInstance::across(const FontFile& f, i32 units, i32 size, double stretch) {
+    return scaled(units, std::llround(65536.0 * size * stretch / f.units_per_em));
 }
 
 Contours FontInstance::outline(u16 id, const float m[4], bool bold) const {
@@ -697,7 +704,7 @@ Contours FontInstance::outline(u16 id, const float m[4], bool bold) const {
     float wide = std::hypot(m[0], m[1]), high = wide > 0 ? std::fabs(m[0] * m[3] - m[1] * m[2]) / wide : 0;
     if (!(high > 0)) wide = high = 1;
     for (auto& ct : contours) {
-        for (auto& p : ct) p = {round64((p.x + p.y * slant) * k * wide), round64(p.y * k * high), p.on};
+        for (auto& p : ct) p = {round64((p.x + p.y * slant) * k * static_cast<float>(stretch) * wide), round64(p.y * k * high), p.on};
         if (bold) {  // the right side of every stroke goes a pixel on: there the contour goes down
             const Contours::value_type thin = ct;
             const size_t n = thin.size();
@@ -859,7 +866,7 @@ static std::shared_ptr<FontFile> find_family(const std::u16string& name, i32 wei
 }
 
 std::shared_ptr<FontInstance> font_instance(const std::u16string& face, i32 height, i32 weight, bool italic,
-                                            bool underline, bool strikeout, u8 charset, bool own_widths) {
+                                            bool underline, bool strikeout, u8 charset, bool own_widths, double stretch) {
     if (weight == 0) weight = 400;
     std::shared_ptr<FontFile> f = face.empty() ? nullptr : find_family(face, weight, italic);
     if (!f) {
@@ -871,7 +878,8 @@ std::shared_ptr<FontInstance> font_instance(const std::u16string& face, i32 heig
     if (!f) return nullptr;
     std::string key = f->path + "#" + std::to_string(f->index) + "/" + std::to_string(height) + "/" +
                       std::to_string(weight) + (italic ? "i" : "") + (underline ? "u" : "") + (strikeout ? "s" : "") +
-                      "/" + std::to_string(charset) + (own_widths ? "" : "p");  // the character set is the instance's, not the face's
+                      "/" + std::to_string(charset) + (own_widths ? "" : "p") +  // the character set is the instance's, not the face's
+                      (stretch == 1 ? "" : "x" + std::to_string(stretch));
     std::lock_guard lk(g_mu);
     auto it = g_instances.find(key);
     if (it != g_instances.end()) return it->second;
@@ -881,13 +889,19 @@ std::shared_ptr<FontInstance> font_instance(const std::u16string& face, i32 heig
     const FontFile::Size size = f->size_for(height ? height : -12);
     in->em = size.em;
     in->scale = static_cast<float>(size.em) / f->units_per_em;
+    in->stretch = stretch;
+    // What a width that is asked for is in proportion to: the size, but for one from a table that which was asked for.
+    u32 table, length;
+    in->own_sizes = f->table(0x56444d58, table, length);  // VDMX
+    in->width_em = in->own_sizes && height > 0 ? double(height) * f->units_per_em / std::max(1, f->win_ascent + f->win_descent) : size.em;
     in->ascent = size.ascent;
     in->descent = size.descent;
     in->own_widths = own_widths;
     in->internal_leading = std::max(0, in->ascent + in->descent - in->em);
     in->external_leading = std::max(0, scaled(f->line_gap, size.scale));
-    in->ave_width = std::max(1, scaled(f->avg_width, size.scale));
-    in->max_width = std::max(in->ave_width, scaled(f->max_advance, size.scale));
+    auto wide = [&](i32 units) { return stretch == 1 ? scaled(units, size.scale) : FontInstance::across(*f, units, size.em, stretch); };
+    in->ave_width = std::max(1, wide(f->avg_width));
+    in->max_width = std::max(in->ave_width, wide(f->max_advance));
     in->weight = weight;
     in->bold_synth = weight >= 600 && f->weight_class < 600;
     in->italic = italic;
@@ -905,18 +919,20 @@ std::shared_ptr<FontInstance> font_instance(const std::u16string& face, i32 heig
     return in;
 }
 
-std::shared_ptr<FontInstance> turned_font(const std::shared_ptr<FontInstance>& f, const float turn[4]) {
+std::shared_ptr<FontInstance> turned_font(const std::shared_ptr<FontInstance>& f, const float turn[4], double across) {
     // Only the last few: what a program turns bit by bit comes with ever new angles.
+    const double stretch = f->stretch * across;
     static std::vector<std::shared_ptr<FontInstance>> recent;
     std::lock_guard lk(g_mu);
     for (size_t i = 0; i < recent.size(); ++i) {
-        if (recent[i]->id != f->id || std::memcmp(recent[i]->turn, turn, sizeof recent[i]->turn)) continue;
+        if (recent[i]->id != f->id || recent[i]->stretch != stretch || std::memcmp(recent[i]->turn, turn, sizeof recent[i]->turn)) continue;
         std::rotate(recent.begin(), recent.begin() + static_cast<long>(i), recent.begin() + static_cast<long>(i) + 1);
         return recent[0];
     }
     auto t = std::make_shared<FontInstance>(*f);
     t->cache.clear();
     std::memcpy(t->turn, turn, sizeof t->turn);
+    t->stretch = stretch;
     if (recent.size() == 16) recent.pop_back();
     recent.insert(recent.begin(), t);
     return t;

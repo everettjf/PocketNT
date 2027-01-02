@@ -306,13 +306,14 @@ NTSYS(NtGdiGetOutlineTextMetricsInternalW) {
     u64 o = reinterpret_cast<u64>(buf.data());
     float k = f->scale;
     auto i16u = [&](u32 off) { return px(ff.i16_(off), k); };
+    auto across = [&](u32 off) { return f->stretch == 1 ? px(ff.i16_(off), k) : FontInstance::across(ff, ff.i16_(off), f->em, f->stretch); };
     *gp<u32>(o) = total;
     write_text_metrics(o + 4, *f);
     std::memcpy(gp<void>(o + 0x41), ff.panose, 10);
     *gp<u32>(o + 0x4C) = ff.os2 ? ff.u16_(ff.os2 + 62) : 0;      // otmfsSelection
     *gp<u32>(o + 0x50) = ff.os2 ? ff.u16_(ff.os2 + 8) : 0;       // otmfsType
     *gp<i32>(o + 0x54) = ff.i16_(ff.hhea + 18);                  // caret slope rise, run
-    *gp<i32>(o + 0x58) = ff.i16_(ff.hhea + 20);
+    *gp<i32>(o + 0x58) = px(ff.i16_(ff.hhea + 20), static_cast<float>(f->stretch));
     *gp<i32>(o + 0x5C) = f->italic ? -112 : 0;
     *gp<u32>(o + 0x60) = ff.units_per_em;
     if (ff.os2) {
@@ -323,16 +324,16 @@ NTSYS(NtGdiGetOutlineTextMetricsInternalW) {
         *gp<i32>(o + 0x70) = v >= 2 ? i16u(ff.os2 + 88) : f->ascent * 7 / 10;   // cap height, x height
         *gp<i32>(o + 0x74) = v >= 2 ? i16u(ff.os2 + 86) : f->ascent / 2;
     }
-    *gp<i32>(o + 0x78) = i16u(ff.head + 36);                     // the font's box: left, top, right, bottom
+    *gp<i32>(o + 0x78) = across(ff.head + 36);                     // the font's box: left, top, right, bottom
     *gp<i32>(o + 0x7C) = i16u(ff.head + 42);
-    *gp<i32>(o + 0x80) = i16u(ff.head + 40);
+    *gp<i32>(o + 0x80) = across(ff.head + 40);
     *gp<i32>(o + 0x84) = i16u(ff.head + 38);
     *gp<i32>(o + 0x88) = i16u(ff.hhea + 4);                      // Mac ascent, descent, gap
     *gp<i32>(o + 0x8C) = i16u(ff.hhea + 6);
     *gp<u32>(o + 0x90) = static_cast<u32>(i16u(ff.hhea + 8));
     *gp<u32>(o + 0x94) = ff.u16_(ff.head + 46);                  // smallest readable size
     if (ff.os2) {
-        for (u32 i = 0; i < 8; ++i) *gp<i32>(o + 0x98 + 4 * i) = i16u(ff.os2 + 10 + 2 * i);  // sub, superscript
+        for (u32 i = 0; i < 8; ++i) *gp<i32>(o + 0x98 + 4 * i) = i & 1 ? i16u(ff.os2 + 10 + 2 * i) : across(ff.os2 + 10 + 2 * i);  // sub, superscript
         *gp<u32>(o + 0xB8) = static_cast<u32>(std::max(1, i16u(ff.os2 + 26)));  // strikeout
         *gp<i32>(o + 0xBC) = i16u(ff.os2 + 28);
     }
@@ -417,9 +418,7 @@ static std::string native_outline(const Contours& contours, bool bezier) {
 NTSYS(NtGdiGetGlyphOutline) {
     auto d = dc_get(c.arg(0));
     if (!d || !c.arg(6)) return 0xFFFFFFFF;
-    float kx, ky;
-    world_scale(*d, kx, ky);
-    auto f = dc_font(*d, ky);  // in the device's units
+    auto f = dc_font(*d, true);  // in the device's units
     if (!f) return 0xFFFFFFFF;
     u32 ch = c.arg32(1), fmt = c.arg32(2);
     const u16 glyph = fmt & 0x80 ? static_cast<u16>(ch) : f->glyph_id(ch);
@@ -456,7 +455,7 @@ NTSYS(NtGdiGetGlyphOutline) {
             x = static_cast<float>(f->advance_for(glyph, static_cast<i32>(std::lround(f->em * mat[0]))) + f->bold_synth);
         } else {
             const auto [file, own] = f->glyph_source(glyph);
-            const float along = static_cast<float>(file->advance_units(own)) * f->em / file->units_per_em;
+            const float along = static_cast<float>(file->advance_units(own)) * f->em * static_cast<float>(f->stretch) / file->units_per_em;
             x = (along + bold) * m[0], y = (along + bold) * m[1];
         }
         *gp<u32>(gm) = w;
