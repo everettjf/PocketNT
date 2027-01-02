@@ -242,6 +242,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `cards` | The drive of a card is in the list while its folder is there, and keeps its files and its label |
 | `sharing` | Share modes, and files that are mapped, run or deleted while open |
 | `shorter` | A file overwritten with a shorter text keeps nothing of the old one; a file that is mapped is not cut, whichever way it is tried, until its program has ended |
+| `mapexec` | A file mapped as code can be written to and made executable again, as .NET does with an assembly |
 | `profile` | `LoadUserProfile` keeps the person's own profile |
 | `appendwriters` | Several threads and processes that append to one file lose nothing; what a handle with only the right to append may do, and the offset -1 |
 | `answers` | what programs are told about sockets, jobs, processes, memory and window classes, and the counters Task Manager reads; services that share processes |

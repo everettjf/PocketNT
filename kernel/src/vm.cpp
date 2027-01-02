@@ -672,7 +672,10 @@ NTSTATUS AddressSpace::protect(u64& base, u64& size, u32 prot, u32& old_prot, bo
         }
     } else {
         if (mprotect(reinterpret_cast<void*>(start), end - start, host) != 0 &&
-            !(errno == EACCES && host & PROT_EXEC && allocs_.at(ab).type == MEM_IMAGE && detach_from_file(start, end, host)))
+            !((errno == EACCES || errno == EPERM) && host & PROT_EXEC &&
+              (allocs_.at(ab).type == MEM_IMAGE ||
+               (allocs_.at(ab).type == MEM_MAPPED && allocs_.at(ab).section && allocs_.at(ab).section->fd >= 0)) &&
+              detach_from_file(start, end, host)))
             return st::INVALID_PAGE_PROTECTION;
         apply(start, end, MEM_COMMIT, prot);
     }
@@ -727,23 +730,50 @@ bool AddressSpace::query(u64 addr, MemInfo& out, bool* changed) {
     return true;
 }
 
+// Android may refuse to map a file as executable. The bytes are then memory of no file, which it can run.
+static bool copy_file_mapping(u64 start, u64 len, int prot, int fd, u64 offset) {
+    if (mmap(reinterpret_cast<void*>(start), len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+        return false;
+    for (u64 done = 0; done < len;) {
+        const ssize_t n = pread(fd, reinterpret_cast<void*>(start + done), len - done, static_cast<off_t>(offset + done));
+        if (n < 0) return munmap(reinterpret_cast<void*>(start), len), false;
+        if (n == 0) break;
+        done += static_cast<u64>(n);
+    }
+    if (mprotect(reinterpret_cast<void*>(start), len, prot) == 0) return true;
+    munmap(reinterpret_cast<void*>(start), len);
+    return false;
+}
+
+static bool map_file_or_copy(u64 start, u64 len, int prot, int flags, int fd, u64 offset, bool fixed, bool& copied) {
+    copied = false;
+    void* p = fixed ? mmap(reinterpret_cast<void*>(start), len, prot, flags | MAP_FIXED, fd, static_cast<off_t>(offset))
+                    : map_at(start, len, prot, flags, fd, offset);
+    if (p != MAP_FAILED) return true;
+    if (fd < 0 || !(prot & PROT_EXEC) || (errno != EACCES && errno != EPERM)) return false;
+    copied = copy_file_mapping(start, len, prot, fd, offset);
+    return copied;
+}
+
 NTSTATUS AddressSpace::map_view(u64& base, u64 size, u32 type, u32 prot, int fd, u64 offset, bool shared,
                                 std::shared_ptr<Section> section, u64 zero_bits, u64 committed, u64 behind) {
     std::lock_guard lk(mu_);
     u64 len = align_up(size, kPage) + behind;
     int flags = (shared ? MAP_SHARED : MAP_PRIVATE) | (fd < 0 ? MAP_ANONYMOUS : 0);
+    const int host = host_prot(prot);
     u64 start = base;
+    bool copied = false;
     const bool from_top = type & MEM_TOP_DOWN || (section && section->last);
     type &= ~MEM_TOP_DOWN;
     if (type & MEM_REPLACE_PLACEHOLDER) {
         type &= ~MEM_REPLACE_PLACEHOLDER;
         if (!placeholder_at(start, len)) return st::CONFLICTING_ADDRESSES;
-        if (mmap(reinterpret_cast<void*>(start), len, host_prot(prot), flags | MAP_FIXED, fd, offset) == MAP_FAILED)
+        if (!map_file_or_copy(start, len, host, flags, fd, offset, true, copied))
             return to_placeholder(start, len), st::NO_MEMORY;
     } else if (start) {
         if (start & (kAllocationGranularity - 1)) return st::MAPPED_ALIGNMENT;
         if (!range_free(start, len)) return st::CONFLICTING_ADDRESSES;
-        if (map_at(start, len, host_prot(prot), flags, fd, offset) == MAP_FAILED)
+        if (!map_file_or_copy(start, len, host, flags, fd, offset, false, copied))
             return st::CONFLICTING_ADDRESSES;
     } else {
         u64 lim = zero_bits_limit(zero_bits, limit_ - kAllocationGranularity);
@@ -761,13 +791,13 @@ NTSTATUS AddressSpace::map_view(u64& base, u64 size, u32 type, u32 prot, int fd,
             start = find_free(len, low, lim, 0, from_top);
             if (!start && low) start = find_free(len, low = 0, lim = std::max(lim, zero_bits_limit(zero_bits, limit_ - kAllocationGranularity)), 0, false);
             if (!start) return st::NO_MEMORY;
-            if (map_at(start, len, host_prot(prot), flags, fd, offset) != MAP_FAILED) break;
+            if (map_file_or_copy(start, len, host, flags, fd, offset, false, copied)) break;
             if (tries > 8) return st::NO_MEMORY;
             avoid(start, len);
         }
     }
     len -= behind;
-    regions_[start] = Region{start + len, start, prot, MEM_COMMIT, prot, type, shared && fd >= 0};
+    regions_[start] = Region{start + len, start, prot, MEM_COMMIT, prot, type, shared && fd >= 0 && !copied};
     allocs_[start] = Alloc{len, type, std::move(section), offset, false, behind};
     if (behind) regions_[start + len] = Region{start + len + behind, start + len, PAGE_NOACCESS, MEM_RESERVE, 0, MEM_PRIVATE};
     if (committed && committed < len) {
