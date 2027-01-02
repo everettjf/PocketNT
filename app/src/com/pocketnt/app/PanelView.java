@@ -916,6 +916,11 @@ final class PanelView extends View {
         if (mod1 != 0) link.key(mod1, false);
     }
 
+    /** Windows' Task View, where the thumb-swipes from the screen's edges lead; Android calls that gesture Back. */
+    void taskView() {
+        sendChord(VK_LWIN, 0, VK_TAB);
+    }
+
     private static float averageAll(MotionEvent e, boolean horizontal) {
         float sum = 0;
         int n = e.getPointerCount();
