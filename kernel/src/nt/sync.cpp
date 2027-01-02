@@ -506,26 +506,59 @@ NTSYS(NtSignalAndWaitForSingleObject) {
     return wait_objects(c, v, false, c.flag(2), c.arg(3));
 }
 
-NTSYS(NtDelayExecution) {
-    std::vector<std::shared_ptr<Object>> none;
-    Clock::time_point deadline;
-    if (!deadline_of(c.arg(1), deadline)) {
-        // An infinite sleep still wakes for APCs when alertable.
-    } else if (*gp<int64_t>(c.arg(1)) == 0) {
-        // SleepEx(0, TRUE) runs queued APCs even though it does not wait.
-        if (c.flag(0)) {
-            NTSTATUS s = poll_objects(c, none, false, true);
-            if (s != st::TIMEOUT) return s;
-        }
+static u64 monotonic_ns_now() {
+    timespec ts{};
+    ::clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<u64>(ts.tv_sec) * 1000000000ull + static_cast<u64>(ts.tv_nsec);
+}
+
+static thread_local u32 tl_yield_streak = 0;
+static thread_local u64 tl_yield_window_ns = 0;
+
+static void backoff_yield() {
+    if (tl_yield_streak == 0) tl_yield_window_ns = monotonic_ns_now();
+    if (++tl_yield_streak <= 16) {
         sched_yield();
+        return;
+    }
+    u64 now = monotonic_ns_now();
+    if (now - tl_yield_window_ns > 2000000ull) {
+        // Low-frequency yields (e.g. once per frame) never back off.
+        tl_yield_streak = 1;
+        tl_yield_window_ns = now;
+        sched_yield();
+        return;
+    }
+    // Runaway Sleep(0)/NtYieldExecution spin loop (>16 yields within 2 ms): back off 100 us
+    // to stop starving render threads and burning SoC thermal/power headroom.
+    timespec ts{0, 100000};
+    ::nanosleep(&ts, nullptr);
+}
+
+NTSYS(NtDelayExecution) {
+    u64 timeout_ptr = c.arg(1);
+    bool alertable = c.flag(0);
+    if (timeout_ptr && *gp<int64_t>(timeout_ptr) == 0) {
+        // SleepEx(0, TRUE) runs queued APCs even though it does not wait.
+        if (alertable) {
+            std::vector<std::shared_ptr<Object>> none;
+            NTSTATUS s = poll_objects(c, none, false, true);
+            if (s != st::TIMEOUT) {
+                tl_yield_streak = 0;
+                return s;
+            }
+        }
+        backoff_yield();
         return st::SUCCESS;
     }
-    NTSTATUS s = wait_objects(c, none, false, c.flag(0), c.arg(1));
+    tl_yield_streak = 0;
+    std::vector<std::shared_ptr<Object>> none;
+    NTSTATUS s = wait_objects(c, none, false, alertable, timeout_ptr);
     return s == st::TIMEOUT ? st::SUCCESS : s;
 }
 
 NTSYS(NtYieldExecution) {
-    sched_yield();
+    backoff_yield();
     return st::SUCCESS;
 }
 
