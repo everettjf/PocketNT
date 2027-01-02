@@ -35,6 +35,7 @@ NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len, u64 out, u32 out_len, u64& 
     const std::u16string verb = text.substr(0, tab);
     std::string what = narrow(text.substr(tab + 1));
     if (verb == u"menu") return win32k::tell_display("menu ") ? st::SUCCESS : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
+    if (verb == u"note") return win32k::tell_display("note " + what) ? st::SUCCESS : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;  // a balloon on the phone
     if (verb == u"external" || verb == u"mouse" || verb == u"keyboard" || verb == u"awake" || verb == u"status") {
         return win32k::tell_display(narrow(verb) + " ") ? st::SUCCESS : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
     }

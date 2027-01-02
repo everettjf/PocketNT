@@ -57,6 +57,7 @@ struct Note {
     GUID guid;
 };
 static std::vector<Note> g_notes;  // the newest last
+static int g_note_seq;             // to tell the phone which one is dropped
 static int g_unread;
 
 static HWND g_toast, g_list, g_overflow;
@@ -184,6 +185,16 @@ static void notify(const Icon &i, const wchar_t *title, const wchar_t *text, DWO
     ShowWindow(g_toast, SW_SHOWNOACTIVATE);
     SetTimer(g_toast, kTick, kToastStep, nullptr);
     tell(i, NIN_BALLOONSHOW, {0, 0});
+    // The phone gets it too, when its switch is on there.
+    auto flat = [](std::wstring s) {
+        for (wchar_t &c : s)
+            if (c == L'\t' || c == L'\r' || c == L'\n') c = L' ';
+        return s;
+    };
+    wchar_t owner[64] = L"";
+    if (i.window) GetWindowTextW(i.window, owner, 64);
+    const std::wstring what = L"send\t" + std::to_wstring(++g_note_seq) + L"\t" + flat(owner) + L"\t" + flat(n.title) + L"\t" + flat(n.text);
+    ui::to_android(L"note", what.c_str());
     taskbar::changed();
 }
 
@@ -432,6 +443,7 @@ static LRESULT CALLBACK list_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (PtInRect(&g_clear_rect, p)) {
                 for (Note &n : g_notes) DestroyIcon(n.icon);
                 g_notes.clear();
+                ui::to_android(L"note", L"drop\t*");
                 draw_list();
             }
             return 0;

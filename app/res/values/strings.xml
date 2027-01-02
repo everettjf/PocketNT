@@ -202,6 +202,7 @@
     <string name="lost_again">Start again</string>
     <string name="log_title">PocketNT\'s log</string>
     <string name="running">Windows is running</string>
+    <string name="windows_notifications">Windows notifications</string>
     <string name="turn_off">Turn off</string>
     <string name="channel_setup">Setup</string>
 

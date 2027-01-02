@@ -71,6 +71,7 @@ final class Session implements Link.Listener {
     private final Context app;
     private final ExternalOutput external;
     private final PhoneStatus phoneStatus;
+    private final PhoneNotes phoneNotes;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Link link;                    // the running session
     private int shownWidth, shownHeight;  // of the desktop, 0 while nobody sees it
@@ -96,6 +97,7 @@ final class Session implements Link.Listener {
         sleep = new SessionSleep(app, this);
         external = new ExternalOutput(app, this);
         phoneStatus = new PhoneStatus(app, this);
+        phoneNotes = new PhoneNotes(app);
         clipboard = app.getSystemService(ClipboardManager.class);
         clipboard.addPrimaryClipChangedListener(this::sendClipboard);
         gamepads = new Gamepads(app.getSystemService(InputManager.class), main, line -> {
@@ -713,6 +715,10 @@ final class Session implements Link.Listener {
     public void onHandOver(String verb, String what) {
         Log.i(Kernel.TAG, "to Android: " + verb);
         main.post(() -> {
+            if (verb.equals("note")) {  // a Windows balloon, from the shell
+                phoneNotes.fromShell(what);
+                return;
+            }
             if (verb.equals("menu")) {
                 if (front != null) front.menuAsked();
                 return;
