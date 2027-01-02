@@ -887,7 +887,7 @@ abstract class PanelActivity extends Activity implements Link.Listener {
     // ---- The button for the keyboard ----
 
     private android.widget.ImageView keyboardButton;
-    private TextView keyboardButtonSwitch, backSwitch;
+    private TextView keyboardButtonSwitch, backSwitch, windowsNotesSwitch, phoneNotesSwitch;
 
     private boolean wantsKeyboardButton() {
         return getSharedPreferences("app", MODE_PRIVATE).getBoolean("keyboard button", false);
@@ -1022,6 +1022,33 @@ abstract class PanelActivity extends Activity implements Link.Listener {
             if (on) Toast.makeText(this, R.string.keyboard_back_on, Toast.LENGTH_LONG).show();
         });
         matchKeyboardButton();
+    }
+
+    private boolean wantsWindowsNotesOnPhone() {
+        return getSharedPreferences("app", MODE_PRIVATE).getBoolean(PhoneNotes.PREF_TO_PHONE, true);
+    }
+
+    private void matchNoteSwitches() {
+        if (windowsNotesSwitch == null) return;
+        windowsNotesSwitch.setText((wantsWindowsNotesOnPhone() ? "\u2713 " : "") + getString(R.string.windows_notes_to_phone));
+        phoneNotesSwitch.setText((PhoneNotes.toWindows(this) ? "\u2713 " : "") + getString(R.string.phone_notes_to_windows));
+    }
+
+    /** Windows' balloons on the phone (on), and the phone's notifications in Windows (off unless asked). */
+    protected void addNotificationSwitches() {
+        windowsNotesSwitch = barButton(R.string.windows_notes_to_phone, R.drawable.ic_notification, () -> {
+            boolean on = !wantsWindowsNotesOnPhone();
+            getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean(PhoneNotes.PREF_TO_PHONE, on).apply();
+            if (!on) PhoneNotes.dropShown(this);
+            matchNoteSwitches();
+        });
+        phoneNotesSwitch = barButton(R.string.phone_notes_to_windows, R.drawable.ic_notification, () -> {
+            boolean on = !PhoneNotes.toWindows(this);
+            PhoneNotes.setToWindows(this, on);
+            if (on && !PhoneNotes.accessGranted(this)) PhoneNotes.askAccess(this);
+            matchNoteSwitches();
+        });
+        matchNoteSwitches();
     }
 
     private boolean backOpensKeyboard() {

@@ -28,6 +28,17 @@ NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len, u64 out, u32 out_len, u64& 
         info = sizeof copy;
         return st::SUCCESS;
     }
+    if (code == phone_status::kIoctlNotes) {
+        if (!out || out_len < sizeof(phone_status::Notes)) return st::BUFFER_TOO_SMALL;
+        phone_status::Notes copy{};
+        {
+            win32k::UserGuard g;
+            copy = win32k::display().notes;
+        }
+        std::memcpy(gp<void>(out), &copy, sizeof copy);
+        info = sizeof copy;
+        return st::SUCCESS;
+    }
     if (code != 0x222000) return st::INVALID_DEVICE_REQUEST;
     const std::u16string text(gp<char16_t>(in), in_len / 2);
     const size_t tab = text.find(u'\t');
@@ -35,6 +46,7 @@ NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len, u64 out, u32 out_len, u64& 
     const std::u16string verb = text.substr(0, tab);
     std::string what = narrow(text.substr(tab + 1));
     if (verb == u"menu") return win32k::tell_display("menu ") ? st::SUCCESS : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
+    if (verb == u"note") return win32k::tell_display("note " + what) ? st::SUCCESS : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;  // a balloon on the phone
     if (verb == u"external" || verb == u"mouse" || verb == u"keyboard" || verb == u"awake" || verb == u"status") {
         return win32k::tell_display(narrow(verb) + " ") ? st::SUCCESS : 0xC00000A3 /* STATUS_DEVICE_NOT_READY */;
     }

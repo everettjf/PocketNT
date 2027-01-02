@@ -685,6 +685,11 @@ final class Link {
         send("S " + line);
     }
 
+    /** A phone notification for Windows, or that one is gone: see PhoneNotes. */
+    void phoneNote(String line) {
+        send("n " + line);
+    }
+
     /** What a game controller has pressed, see Gamepads. */
     void gamepad(String line) {
         send(line);

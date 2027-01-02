@@ -191,6 +191,9 @@
     <string name="lost_again">重新启动</string>
     <string name="log_title">PocketNT 日志</string>
     <string name="running">Windows 正在运行</string>
+    <string name="windows_notifications">Windows 通知</string>
+    <string name="windows_notes_to_phone">手机上的 Windows 通知</string>
+    <string name="phone_notes_to_windows">Windows 中的手机通知</string>
     <string name="turn_off">关闭</string>
     <string name="channel_setup">安装</string>
 

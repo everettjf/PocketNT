@@ -1,5 +1,6 @@
 package com.pocketnt.app;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
@@ -71,6 +72,7 @@ final class Session implements Link.Listener {
     private final Context app;
     private final ExternalOutput external;
     private final PhoneStatus phoneStatus;
+    private final PhoneNotes phoneNotes;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Link link;                    // the running session
     private int shownWidth, shownHeight;  // of the desktop, 0 while nobody sees it
@@ -96,6 +98,7 @@ final class Session implements Link.Listener {
         sleep = new SessionSleep(app, this);
         external = new ExternalOutput(app, this);
         phoneStatus = new PhoneStatus(app, this);
+        phoneNotes = new PhoneNotes(app);
         clipboard = app.getSystemService(ClipboardManager.class);
         clipboard.addPrimaryClipChangedListener(this::sendClipboard);
         gamepads = new Gamepads(app.getSystemService(InputManager.class), main, line -> {
@@ -571,6 +574,11 @@ final class Session implements Link.Listener {
         if (d != null) d.onCursorClip(clip);
     }
 
+    /** The activity the user is looking at, if any: an activity's context is what may start another one. */
+    Activity visible() {
+        return front != null ? front : desktop;
+    }
+
     @Override
     public void onPointerHeld(boolean held) {
         pointerHeld = held;
@@ -581,6 +589,7 @@ final class Session implements Link.Listener {
     @Override
     public void onShell() {
         tell("shell");
+        if (PhoneNotes.toWindows(app) && PhoneNotes.accessGranted(app)) PhoneNotes.snapshot(app, PhoneNotesListener.active());
         main.post(() -> {
             Link at = link;
             shellThere = true;
@@ -713,6 +722,10 @@ final class Session implements Link.Listener {
     public void onHandOver(String verb, String what) {
         Log.i(Kernel.TAG, "to Android: " + verb);
         main.post(() -> {
+            if (verb.equals("note")) {  // a Windows balloon, from the shell
+                phoneNotes.fromShell(what);
+                return;
+            }
             if (verb.equals("menu")) {
                 if (front != null) front.menuAsked();
                 return;

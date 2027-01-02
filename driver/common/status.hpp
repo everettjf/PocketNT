@@ -6,6 +6,7 @@
 namespace phone_status {
 
 constexpr uint32_t kIoctlQuery = 0x222004;
+constexpr uint32_t kIoctlNotes = 0x222008;  // the phone's notifications for the shell: Notes out
 
 constexpr uint32_t kValid = 1u << 0;
 constexpr uint32_t kBtPresent = 1u << 1;
@@ -38,6 +39,22 @@ struct Info {
     uint32_t brightness;  // 0..100
     char net_detail[64];  // UTF-8: who the mobile network is of
     char bt_detail[64];   // UTF-8: the headphones or speakers that play
+};
+
+// One of the phone's notifications, as the app sends it (off unless the user asks for it in the app's menu).
+constexpr uint32_t kNoteMax = 16;
+struct NoteInfo {
+    char key[160];
+    uint64_t post_time;  // seconds since the epoch
+    uint32_t flags;      // 1 ongoing, 2 silent, 4 has actions
+    char package[64];
+    char app[48];
+    char title[160];
+    char text[320];
+};
+struct Notes {
+    uint32_t count;
+    NoteInfo note[kNoteMax];
 };
 
 }  // namespace phone_status

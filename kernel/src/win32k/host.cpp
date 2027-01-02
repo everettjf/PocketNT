@@ -1973,6 +1973,70 @@ void take_line(const std::string& line, Client* from = nullptr) {
         }
         return;
     }
+    if (line[0] == 'n' && line.size() > 2 && line[1] == ' ') {
+        // n !  — none any more; n +<tab><key><tab><at><tab><flags><tab><package><tab><app><tab><title><tab><text>;
+        // n -<tab><key>. From the app's phone notifications, for the shell (\Device\PntAndroid, kIoctlNotes).
+        std::vector<std::string> f;
+        const std::string rest = line.substr(2);
+        for (size_t at = 0;;) {
+            const size_t next = rest.find('\t', at);
+            f.push_back(rest.substr(at, next == std::string::npos ? std::string::npos : next - at));
+            if (next == std::string::npos) break;
+            at = next + 1;
+        }
+        auto unesc = [](const std::string& s) {
+            std::string o;
+            o.reserve(s.size());
+            for (size_t i = 0; i < s.size(); ++i) {
+                if (s[i] == '\\' && i + 1 < s.size()) {
+                    const char c = s[++i];
+                    o.push_back(c == 'n' ? '\n' : (c == 't' ? '\t' : c));
+                } else {
+                    o.push_back(s[i]);
+                }
+            }
+            return o;
+        };
+        auto put = [](char* to, size_t room, const std::string& s) {
+            std::memset(to, 0, room);
+            std::memcpy(to, s.data(), std::min(s.size(), room - 1));
+        };
+        UserGuard g;
+        auto& notes = display().notes;
+        if (f.size() == 1 && f[0] == "!") {
+            notes.count = 0;
+            return;
+        }
+        if (f.size() >= 2 && f[0] == "-") {
+            const std::string key = unesc(f[1]);
+            for (u32 i = 0; i < notes.count; ++i)
+                if (std::strncmp(notes.note[i].key, key.c_str(), sizeof notes.note[i].key) == 0) {
+                    notes.note[i] = notes.note[--notes.count];
+                    break;
+                }
+            return;
+        }
+        if (f.size() < 8 || f[0] != "+") return;
+        char k[sizeof phone_status::NoteInfo::key];
+        put(k, sizeof k, unesc(f[1]));
+        u32 i = 0;
+        for (; i < notes.count; ++i)
+            if (std::strncmp(notes.note[i].key, k, sizeof k) == 0) break;
+        if (i == notes.count) {
+            if (notes.count >= phone_status::kNoteMax) notes.note[0] = notes.note[--notes.count];
+            std::memset(&notes.note[notes.count], 0, sizeof notes.note[notes.count]);
+            i = notes.count++;
+        }
+        auto& n = notes.note[i];
+        std::memcpy(n.key, k, sizeof n.key);
+        n.post_time = std::strtoull(f[2].c_str(), nullptr, 10);
+        n.flags = static_cast<u32>(std::strtoul(f[3].c_str(), nullptr, 10));
+        put(n.package, sizeof n.package, unesc(f[4]));
+        put(n.app, sizeof n.app, unesc(f[5]));
+        put(n.title, sizeof n.title, unesc(f[6]));
+        put(n.text, sizeof n.text, unesc(f[7]));
+        return;
+    }
     if (from && line[0] == 'o') {
         std::lock_guard lk(g_clients_mu);
         from->pending = line.substr(1);

@@ -2,6 +2,8 @@
 
 #include "taskbar.hpp"
 
+#include "../driver/common/status.hpp"
+
 #include <shellapi.h>
 #include <windowsx.h>
 
@@ -55,12 +57,76 @@ struct Note {
     HWND window;
     UINT id;
     GUID guid;
+    int seq;  // what the phone knows it by
 };
 static std::vector<Note> g_notes;  // the newest last
+static int g_note_seq;             // to tell the phone which one is dropped
+
+// The phone's notifications, from the app through \Device\PntAndroid (only while its switch is on there).
+struct PhoneNote {
+    std::wstring key, app, title, text;
+    SYSTEMTIME at;
+    uint32_t flags;
+};
+static std::vector<PhoneNote> g_phone;
+static std::vector<RECT> g_phone_rects;  // where each phone card was drawn, for a click
+static std::vector<std::wstring> g_phone_keys;
+static std::vector<std::pair<RECT, size_t>> g_note_x, g_phone_x;  // the dismiss cross on each card
+
+static std::wstring utf8_wide(const char *s, size_t n) {
+    const int len = static_cast<int>(strnlen(s, n));
+    const int size = MultiByteToWideChar(CP_UTF8, 0, s, len, nullptr, 0);
+    if (size <= 0) return {};
+    std::wstring out(static_cast<size_t>(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s, len, out.data(), size);
+    return out;
+}
+
+// True when what the phone has is different from what was shown.
 static int g_unread;
+static bool g_list_shown;  // the panel: it sees a note as it comes, so no dot then
+
+static bool look_at_phone() {
+    HANDLE h = CreateFileW(L"\\\\.\\PntAndroid", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    phone_status::Notes notes{};
+    DWORD got = 0;
+    const BOOL ok = DeviceIoControl(h, phone_status::kIoctlNotes, nullptr, 0, &notes, sizeof notes, &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got < sizeof notes || notes.count > phone_status::kNoteMax) return false;
+    std::vector<PhoneNote> next;
+    for (uint32_t i = 0; i < notes.count; ++i) {
+        const phone_status::NoteInfo &in = notes.note[i];
+        PhoneNote n;
+        n.key = utf8_wide(in.key, sizeof in.key);
+        n.app = utf8_wide(in.app, sizeof in.app);
+        n.title = utf8_wide(in.title, sizeof in.title);
+        n.text = utf8_wide(in.text, sizeof in.text);
+        n.flags = in.flags;
+        const ULONGLONG t = (static_cast<ULONGLONG>(in.post_time) + 11644473600ULL) * 10000000ULL;
+        FILETIME ft{static_cast<DWORD>(t), static_cast<DWORD>(t >> 32)}, local{};
+        FileTimeToLocalFileTime(&ft, &local);
+        FileTimeToSystemTime(&local, &n.at);
+        next.push_back(std::move(n));
+    }
+    bool same = next.size() == g_phone.size();
+    for (size_t i = 0; same && i < next.size(); ++i)
+        same = next[i].key == g_phone[i].key && next[i].title == g_phone[i].title && next[i].text == g_phone[i].text;
+    if (same) return false;
+    int added = 0;
+    for (const PhoneNote &n : next) {
+        bool had = false;
+        for (const PhoneNote &o : g_phone)
+            if (o.key == n.key) had = true;
+        if (!had) ++added;
+    }
+    g_phone = std::move(next);
+    if (added && !g_list_shown) g_unread += added;  // the dot by the clock, as for Windows' own
+    return true;
+}
 
 static HWND g_toast, g_list, g_overflow;
-static bool g_list_shown, g_overflow_shown;
+static bool g_overflow_shown;
 static int g_shown_ms;
 static ULONGLONG g_toast_opened;
 static bool g_toast_there, g_toast_sliding;  // drawn at its place; the timer is the fast one
@@ -102,6 +168,17 @@ static int text_height(const wchar_t *text, int width) {
 }
 
 static int note_height(const Note &n, int width) { return px(44) + text_height(n.text.c_str(), width - px(64)) + px(12); }
+
+static int phone_height(const PhoneNote &n, int width) { return px(64) + text_height(n.text.c_str(), width - px(64)) + px(10); }
+
+static void draw_phone_note(Canvas &c, const PhoneNote &n, const RECT &r) {
+    c.symbol(0xE8EA, {r.left + px(14), r.top + px(14), r.left + px(40), r.top + px(40)}, ui::kText, 14);  // a phone
+    c.text((n.app.empty() ? n.title : n.app).c_str(), {r.left + px(52), r.top + px(10), r.right - px(60), r.top + px(30)}, ui::kFaint, ui::font(11));
+    if (!n.app.empty() && !n.title.empty())
+        c.text(n.title.c_str(), {r.left + px(52), r.top + px(30), r.right - px(60), r.top + px(54)}, ui::kText, ui::font(13, true));
+    c.text(n.text.c_str(), {r.left + px(52), r.top + (n.app.empty() || n.title.empty() ? px(30) : px(54)), r.right - px(12), r.bottom - px(8)},
+           ui::kFaint, ui::font(12), DT_WORDBREAK);
+}
 
 static void draw_note(Canvas &c, const Note &n, const RECT &r) {
     c.icon(n.icon, r.left + px(16), r.top + px(16), px(24));
@@ -173,7 +250,7 @@ static void notify(const Icon &i, const wchar_t *title, const wchar_t *text, DWO
     static const PCWSTR kinds[] = {nullptr, IDI_INFORMATION, IDI_WARNING, IDI_ERROR};
     UINT kind = flags & NIIF_ICON_MASK;
     HICON icon = kind == NIIF_USER && balloon ? balloon : kind >= 1 && kind <= 3 ? LoadIconW(nullptr, kinds[kind]) : i.icon;
-    Note n{title, text, {}, CopyIcon(icon ? icon : i.icon), i.window, i.id, i.guid};
+    Note n{title, text, {}, CopyIcon(icon ? icon : i.icon), i.window, i.id, i.guid, ++g_note_seq};
     GetLocalTime(&n.at);
     g_notes.push_back(n);
     g_unread++;
@@ -184,6 +261,16 @@ static void notify(const Icon &i, const wchar_t *title, const wchar_t *text, DWO
     ShowWindow(g_toast, SW_SHOWNOACTIVATE);
     SetTimer(g_toast, kTick, kToastStep, nullptr);
     tell(i, NIN_BALLOONSHOW, {0, 0});
+    // The phone gets it too, when its switch is on there.
+    auto flat = [](std::wstring s) {
+        for (wchar_t &c : s)
+            if (c == L'\t' || c == L'\r' || c == L'\n') c = L' ';
+        return s;
+    };
+    wchar_t owner[64] = L"";
+    if (i.window) GetWindowTextW(i.window, owner, 64);
+    const std::wstring what = L"send\t" + std::to_wstring(n.seq) + L"\t" + flat(owner) + L"\t" + flat(n.title) + L"\t" + flat(n.text);
+    ui::to_android(L"note", what.c_str());
     taskbar::changed();
 }
 
@@ -242,11 +329,14 @@ static void draw_list() {
     const int w = beside ? 2 * wide : wide, notif_max = beside ? most : std::max(px(96), most - cal_h);
 
     int notif_h = px(48);
-    size_t first = g_notes.size();
+    size_t first = g_notes.size(), pfirst = g_phone.size();
+    while (pfirst > 0 && notif_h + phone_height(g_phone[pfirst - 1], wide - px(16)) + px(8) <= notif_max) {
+        notif_h += phone_height(g_phone[--pfirst], wide - px(16)) + px(8);
+    }
     while (first > 0 && notif_h + note_height(g_notes[first - 1], wide - px(16)) + px(8) <= notif_max) {
         notif_h += note_height(g_notes[--first], wide - px(16)) + px(8);
     }
-    if (g_notes.empty()) notif_h += px(46);
+    if (g_notes.empty() && g_phone.empty()) notif_h += px(46);
 
     const int total_h = std::min(most, beside ? std::max(notif_h, cal_h) : notif_h + cal_h);
     const int cal_top = beside ? 0 : total_h - cal_h, cal_left = w - wide, notif_end = beside ? total_h : cal_top;
@@ -256,13 +346,34 @@ static void draw_list() {
     c.fill({0, 0, w, total_h}, ui::kPanel);
 
     c.text(ui::word(ui::Word::Notifications), {px(18), px(8), wide - px(58), px(42)}, ui::kText, ui::font(13, true));
-    g_clear_rect = g_notes.empty() ? RECT{} : RECT{wide - px(46), px(10), wide - px(12), px(40)};
-    if (g_notes.empty()) {
+    g_clear_rect = g_notes.empty() && g_phone.empty() ? RECT{} : RECT{wide - px(46), px(10), wide - px(12), px(40)};
+    g_phone_rects.clear();
+    g_phone_keys.clear();
+    g_note_x.clear();
+    g_phone_x.clear();
+    if (g_notes.empty() && g_phone.empty()) {
         c.text(ui::word(ui::Word::NoNotifications), {0, px(44), wide, notif_end - px(8)}, ui::kFaint, ui::font(12), DT_CENTER);
     } else {
         if (g_cal_hover == 3) c.round(g_clear_rect, px(6), ui::kHover);
         c.symbol(0xE74D, g_clear_rect, ui::kText, 14);
         int y = px(46);
+        for (size_t i = g_phone.size(); i-- > pfirst;) {
+            const PhoneNote &n = g_phone[i];
+            const int nh = phone_height(n, wide - px(16));
+            if (y + nh > notif_end - px(2)) break;
+            RECT r{px(8), y, wide - px(8), y + nh};
+            c.round(r, px(6), ui::kHover);
+            draw_phone_note(c, n, r);
+            wchar_t time[20];
+            GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &n.at, nullptr, time, 20);
+            c.text(time, {r.right - px(100), r.top + px(10), r.right - px(42), r.top + px(34)}, ui::kFaint, ui::font(11), DT_RIGHT);
+            const RECT xr{r.right - px(40), r.top + px(8), r.right - px(14), r.top + px(34)};
+            c.symbol(0xE711, xr, ui::kFaint, 10);
+            g_phone_rects.push_back(r);
+            g_phone_keys.push_back(n.key);
+            g_phone_x.push_back({xr, i});
+            y = r.bottom + px(8);
+        }
         for (size_t i = g_notes.size(); i-- > first;) {
             const Note &n = g_notes[i];
             int nh = note_height(n, wide - px(16));
@@ -272,7 +383,10 @@ static void draw_list() {
             draw_note(c, n, r);
             wchar_t time[20];
             GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &n.at, nullptr, time, 20);
-            c.text(time, {r.right - px(64), r.top + px(12), r.right - px(12), r.top + px(36)}, ui::kFaint, ui::font(11), DT_RIGHT);
+            c.text(time, {r.right - px(100), r.top + px(12), r.right - px(42), r.top + px(36)}, ui::kFaint, ui::font(11), DT_RIGHT);
+            const RECT xr{r.right - px(40), r.top + px(8), r.right - px(14), r.top + px(34)};
+            c.symbol(0xE711, xr, ui::kFaint, 10);
+            g_note_x.push_back({xr, i});
             y = r.bottom + px(8);
         }
     }
@@ -417,6 +531,25 @@ static LRESULT CALLBACK list_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_LBUTTONUP: {
+            for (const auto &[r, at] : g_note_x) {
+                if (PtInRect(&r, p) && at < g_notes.size()) {
+                    const std::wstring what = L"drop\t" + std::to_wstring(g_notes[at].seq);
+                    ui::to_android(L"note", what.c_str());
+                    DestroyIcon(g_notes[at].icon);
+                    g_notes.erase(g_notes.begin() + static_cast<std::ptrdiff_t>(at));
+                    draw_list();
+                    return 0;
+                }
+            }
+            for (const auto &[r, at] : g_phone_x) {
+                if (PtInRect(&r, p) && at < g_phone.size()) {
+                    const std::wstring what = L"dismiss\t" + g_phone[at].key;
+                    ui::to_android(L"note", what.c_str());
+                    g_phone.erase(g_phone.begin() + static_cast<std::ptrdiff_t>(at));
+                    draw_list();
+                    return 0;
+                }
+            }
             if (PtInRect(&g_prev_rect, p)) {
                 step_month(-1);
             } else if (PtInRect(&g_next_rect, p)) {
@@ -432,7 +565,17 @@ static LRESULT CALLBACK list_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (PtInRect(&g_clear_rect, p)) {
                 for (Note &n : g_notes) DestroyIcon(n.icon);
                 g_notes.clear();
+                ui::to_android(L"note", L"drop\t*");
+                if (!g_phone.empty()) ui::to_android(L"note", L"dismiss\t*");
                 draw_list();
+            } else {
+                for (size_t i = 0; i < g_phone_rects.size(); ++i) {
+                    if (PtInRect(&g_phone_rects[i], p) && i < g_phone_keys.size()) {
+                        const std::wstring what = L"open\t" + g_phone_keys[i];
+                        ui::to_android(L"note", what.c_str());
+                        break;
+                    }
+                }
             }
             return 0;
         }
@@ -645,13 +788,15 @@ LRESULT message(const COPYDATASTRUCT &data) {
 }
 
 bool tidy() {
+    const bool phone = look_at_phone();
+    if (phone && g_list_shown) draw_list();  // the panel is open while a notification comes or goes
     size_t before = g_icons.size();
     std::erase_if(g_icons, [](const Icon &i) {
         if (IsWindow(i.window)) return false;
         if (i.icon) DestroyIcon(i.icon);
         return true;
     });
-    if (g_icons.size() == before) return false;
+    if (g_icons.size() == before) return phone;
     if (g_overflow_shown) draw_overflow();
     return true;
 }
