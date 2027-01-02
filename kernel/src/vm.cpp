@@ -237,14 +237,30 @@ void AddressSpace::set_marked(u64 start, u64 end) {
     for (auto it = regions_.lower_bound(start); it != regions_.end() && it->first < end; ++it) it->second.marked = true;
 }
 
+// Hint Linux THP (MADV_HUGEPAGE) on the 2 MB-aligned interior of large private commits
+// without altering virtual address placement. Reduces minor page faults by up to 512x
+// when games stream-allocate large heaps, and is a no-op when THP is disabled.
+static void hint_hugepage(u64 start, u64 end) {
+#ifdef MADV_HUGEPAGE
+    constexpr u64 kHuge = 2ull << 20;
+    const u64 a = align_up(start, kHuge);
+    const u64 b = align_down(end, kHuge);
+    if (b > a) madvise(reinterpret_cast<void*>(a), static_cast<size_t>(b - a), MADV_HUGEPAGE);
+#else
+    (void)start;
+    (void)end;
+#endif
+}
+
 // Linux' part of a commit in a reservation. The caller has seen that all of it is in one.
 bool AddressSpace::open_pages(u64 start, u64 end, u32 prot) {
     auto it = std::prev(regions_.upper_bound(start));
     const u64 ab = it->second.alloc_base;
+    const bool is_private = allocs_.at(ab).type == MEM_PRIVATE;
     bool marked = false;
     for (; it != regions_.end() && it->first < end; ++it) marked |= it->second.marked;
     u64 from = start, to = end;
-    if (plain(MEM_COMMIT, prot) && regions_.size() > kManyRegions && allocs_.at(ab).type == MEM_PRIVATE && has_marks()) {
+    if (plain(MEM_COMMIT, prot) && regions_.size() > kManyRegions && is_private && has_marks()) {
         for (u64 at = start; start - at <= kSmallGap;) {
             const Region* r = region_at(at - 1, ab);
             if (r && plain(r->state, r->prot)) from = at;
@@ -263,8 +279,10 @@ bool AddressSpace::open_pages(u64 start, u64 end, u32 prot) {
         else to = end;
     }
     if (mprotect(reinterpret_cast<void*>(from), to - from, host_prot(prot)) == 0 &&
-        (!marked || madvise(reinterpret_cast<void*>(start), end - start, kUnmark) == 0))
+        (!marked || madvise(reinterpret_cast<void*>(start), end - start, kUnmark) == 0)) {
+        if (is_private && (end - start) >= (2ull << 20)) hint_hugepage(start, end);
         return true;
+    }
     static bool said = false;
     if (!said) logf("[vm] %llx bytes cannot be committed, with %zu regions: %s", (unsigned long long)(end - start), regions_.size(), strerror(errno));
     said = true;
@@ -466,6 +484,7 @@ NTSTATUS AddressSpace::allocate(u64& base, u64& size, u32 type, u32 prot, const 
         allocs_[start] = Alloc{len, MEM_PRIVATE, nullptr, 0, (type & MEM_RESERVE_PLACEHOLDER) != 0};
         if (type & MEM_COMMIT) {
             if (mprotect(reinterpret_cast<void*>(start), len, host_prot(prot)) != 0) return st::NO_MEMORY;
+            if (len >= (2ull << 20)) hint_hugepage(start, start + len);
             regions_[start].state = MEM_COMMIT;
             regions_[start].prot = prot;
         }
