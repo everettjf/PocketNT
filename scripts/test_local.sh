@@ -27,6 +27,7 @@ if [ ${#names[@]} -eq 0 ]; then
             crashlog | debug | limits | machine) [ "$(uname -m)" = x86_64 ] || names+=("$n") ;;
             mpeg) [ -n "${X86:-}" ] || [ "$(uname -m)" = x86_64 ] || names+=("$n") ;;  # only the decoder of Windows for ARM64 does not refuse
             alpcpeersid | atomics | answers | appxgraph | compositionsink | consoleio | ctxwhere | dispmgr | dxgpriority | manufacturing | pointerqpc) [ -n "${X86:-}" ] || names+=("$n") ;;  # these know 64-bit processors, structures and DLLs only
+            compositorclock) [ -n "${X86:-}" ] || names+=("$n") ;;  # Windows has none for 32-bit programs
             *) names+=("$n") ;;
         esac
     done
