@@ -430,6 +430,7 @@ static void raise_code_written(ucontext_t* uc, u64 addr) {
 }
 
 void about_to_write(u64 addr, u64 len) {
+    AddressSpace::get().open_image_cow(addr, len);
     auto pages = AddressSpace::get().open_clean(addr, len);
     if (t_self) t_self->wrote_code.insert(t_self->wrote_code.end(), pages.begin(), pages.end());
 }

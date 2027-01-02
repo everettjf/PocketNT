@@ -634,6 +634,7 @@ bool AddressSpace::make_private(u64 start, u64 end) {
 
 // Whether a page of an image has been written to: then it is no page of the image's file any more. An image that is not shared
 // was written here as a whole, and there it cannot be told.
+#ifndef __OHOS__
 static bool page_written(u64 page) {
     static const int fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
     u64 entry;
@@ -641,6 +642,7 @@ static bool page_written(u64 page) {
     constexpr u64 kPresent = 1ull << 63, kSwapped = 1ull << 62, kOfFile = 1ull << 61;
     return entry & (kPresent | kSwapped) && !(entry & kOfFile);
 }
+#endif
 
 NTSTATUS AddressSpace::protect(u64& base, u64& size, u32 prot, u32& old_prot, bool image_cow) {
     prot = without_targets(prot);
@@ -654,16 +656,22 @@ NTSTATUS AddressSpace::protect(u64& base, u64& size, u32 prot, u32& old_prot, bo
     if (it->second.end <= start) return st::CONFLICTING_ADDRESSES;
     u64 ab = it->second.alloc_base;
     old_prot = it->second.prot;
+#ifndef __OHOS__
     // Windows has it as PAGE_READWRITE once it is the program's own copy. Chromium ends when what it wrote to is anything else.
     if (!it->second.image_cow && it->second.type == MEM_IMAGE && (old_prot & 0xFF) == PAGE_WRITECOPY && page_written(start))
         old_prot = (old_prot & ~0xFFu) | PAGE_READWRITE;
+#endif
     for (auto j = it; j != regions_.end() && j->first < end; ++j) {
         if (j->second.alloc_base != ab || j->second.state != MEM_COMMIT) return st::NOT_COMMITTED;
     }
     if (prot & (PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY) && !make_private(start, end)) return st::NO_MEMORY;
     const int host = host_prot(prot);
     const u32 mode = prot & 0xFF;
-    // Track the *first* actual write to private PE32 image data. Explicitly
+#ifdef __OHOS__
+    // Track writes in the fault handler because the app cannot query pagemap.
+    image_cow |= it->second.type == MEM_IMAGE && mode == PAGE_WRITECOPY;
+#endif
+    // Track the first actual write to image data when the host cannot report it. Explicitly
     // restoring WRITECOPY on an already copied page reports READWRITE on Windows.
     bool tracked = image_cow;
     if (!tracked && has_image_cow_ && (mode == PAGE_WRITECOPY || mode == PAGE_READWRITE)) {
@@ -1141,6 +1149,7 @@ bool AddressSpace::try_patch_private_code(u64 addr, u32 old_word, u32 new_word) 
 
 size_t AddressSpace::copy_guest(u64 addr, void* host, size_t size, bool write) {
     if (!size || !(write ? writable(addr, size) : readable(addr, size))) return 0;
+    if (write) open_image_cow(addr, size);
     iovec storage{host, size};
     iovec guest{reinterpret_cast<void*>(addr), size};
     const ssize_t done = write ? process_vm_writev(getpid(), &storage, 1, &guest, 1, 0)
