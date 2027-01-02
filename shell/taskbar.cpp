@@ -1019,7 +1019,7 @@ void show_tip(const wchar_t *text, int middle, int bottom) {
     RECT all;
     GetWindowRect(g_window, &all);
     c.show(g_tip, std::clamp<int>(middle - w / 2, all.left + px(4), all.right - w - px(4)), bottom - h - px(6));
-    ShowWindow(g_tip, SW_SHOWNOACTIVATE);
+    SetWindowPos(g_tip, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
 void hide_tip() { ShowWindow(g_tip, SW_HIDE); }
