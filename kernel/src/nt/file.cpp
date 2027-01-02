@@ -62,6 +62,7 @@ File::~File() {
     if (sock) afd_closed(*this);
     if (directory && state && !whole) notify_cancel(*this, 0, nullptr, true);
     if (changed && !delete_on_close) journal(host_path, kDataChanged);
+    if (append_fd >= 0 && append_fd != fd) ::close(append_fd);
     if (fd >= 0 && owns_fd) ::close(fd);
     if (delete_on_close && !host_path.empty()) {
         journal(host_path, kDeleted);
@@ -192,6 +193,9 @@ constexpr u32 FILE_SUPERSEDED = 0, FILE_OPENED = 1, FILE_CREATED = 2, FILE_OVERW
 static bool wants_write(u32 access) {
     return access & (0x2 | 0x4 | 0x40000000 | 0x10000000 | 0x02000000);  // WRITE/APPEND/GENERIC_WRITE/ALL/MAX
 }
+
+// FILE_APPEND_DATA without FILE_WRITE_DATA: every write goes to the end of the file, whatever offset it is given.
+static bool appends_only(u32 access) { return (access & 6) == 4 && !(access & 0x52000000); }
 
 static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 iosb, u32 disposition,
                           u32 options, u32 share, u64 ea = 0, u32 ea_len = 0, u32 attributes = 0) {
@@ -338,7 +342,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
     } else if (dir) {
         fd = ::open(rp.host.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     } else {
-        fd = wants_write(access) ? ::open(rp.host.c_str(), O_RDWR | O_CLOEXEC) : -1;
+        fd = wants_write(access) ? ::open(rp.host.c_str(), O_RDWR | O_CLOEXEC | (appends_only(access) ? O_APPEND : 0)) : -1;
         if (fd < 0) fd = ::open(rp.host.c_str(), O_RDONLY | O_CLOEXEC);
     }
     if (fd < 0) return errno_status(errno);
@@ -450,6 +454,26 @@ NTSYS(NtReadFile) {
     return st::SUCCESS;
 }
 
+// FILE_WRITE_TO_END_OF_FILE, or a file opened to append.
+static bool at_end(const File& f, int64_t off) { return off == -1 || appends_only(f.access); }
+
+// Under f.mu. The host finds the end and writes there in one step, so that writers with other handles, in this process or another, do not
+// write over each other. That takes O_APPEND, which a handle that may write anywhere cannot have on its own descriptor: others share it.
+// It is not pwritev2 with RWF_APPEND, which overlayfs takes for a write at the position, without an error, before Linux 6.7.
+static ssize_t append(File& f, const iovec* parts, int count) {
+    if (f.append_fd < 0) {
+        const int mode = fcntl(f.fd, F_GETFL);
+        if (mode < 0) return -1;
+        char path[32];
+        snprintf(path, sizeof path, "/proc/self/fd/%d", f.fd);
+        f.append_fd = mode & O_APPEND ? f.fd : ::open(path, (mode & O_ACCMODE) | O_APPEND | O_CLOEXEC);
+        if (f.append_fd < 0) return -1;
+    }
+    const ssize_t n = writev(f.append_fd, parts, count);
+    if (n > 0 && f.append_fd != f.fd) f.set_pos(static_cast<u64>(lseek(f.append_fd, 0, SEEK_CUR)));
+    return n;
+}
+
 NTSYS(NtWriteFile) {
     NTSTATUS s;
     auto f = file_of(c.arg(0), s);
@@ -477,17 +501,15 @@ NTSYS(NtWriteFile) {
     } else {
         std::lock_guard lk(f->mu);
         int64_t off = off_ptr ? *gp<int64_t>(off_ptr) : -2;
-        u64 at;
-        // FILE_WRITE_TO_END_OF_FILE, or a file opened to append (FILE_APPEND_DATA without FILE_WRITE_DATA).
-        if (off == -1 || ((f->access & 6) == 4 && !(f->access & 0x52000000))) {
-            struct stat sb;
-            if (fstat(f->fd, &sb) != 0) return errno_status(errno);
-            at = sb.st_size;
+        if (at_end(*f, off)) {
+            const iovec all = {gp<void>(buf), len};
+            n = append(*f, &all, 1);
         } else {
-            at = (off == -2 || !off_ptr) ? f->pos() : static_cast<u64>(off);
+            const u64 at = (off == -2 || !off_ptr) ? f->pos() : static_cast<u64>(off);
+            n = pwrite(f->fd, gp<void>(buf), len, at);
+            if (n > 0) f->set_pos(at + n);
         }
-        n = pwrite(f->fd, gp<void>(buf), len, at);
-        if (n > 0) f->set_pos(at + n), f->changed = true;
+        if (n > 0) f->changed = true;
     }
     if (n < 0) return errno_status(errno);
     complete_io(c, c.arg(1), c.arg(4), st::SUCCESS, n);
@@ -510,17 +532,23 @@ static NTSTATUS scattered(Call& c, bool write) {
         left -= n;
     }
     int64_t at = *gp<int64_t>(c.arg(7));
+    const bool appends = write && at_end(*f, at);
+    std::unique_lock lk(f->mu, std::defer_lock);
+    if (appends) lk.lock();
     u64 done = 0;
     for (size_t i = 0; i < parts.size(); i += 512) {
         int count = static_cast<int>(std::min<size_t>(512, parts.size() - i));
         if (!write && !disc_fill(f->host_path)) return st::UNSUCCESSFUL;
-        ssize_t n = write ? pwritev(f->fd, &parts[i], count, at) : preadv(f->fd, &parts[i], count, at);
+        ssize_t n = appends ? append(*f, &parts[i], count)
+                    : write ? pwritev(f->fd, &parts[i], count, at)
+                            : preadv(f->fd, &parts[i], count, at);
         if (n < 0) return errno_status(errno);
         done += static_cast<u64>(n);
         at += n;
         if (write) f->changed = true;
         if (n < count * 4096) break;
     }
+    if (appends) lk.unlock();
     if (!write && !done && c.arg32(6)) return st::END_OF_FILE;
     complete_io(c, c.arg(1), c.arg(4), st::SUCCESS, done);
     return st::SUCCESS;
@@ -1506,6 +1534,9 @@ NTSYS(NtDeviceIoControlFile) {
 static bool become(File& f, int flags) {  // the handle stays, for what is there now
     const int fd = ::open(f.host_path.c_str(), flags | O_CLOEXEC);
     if (fd < 0) return false;
+    std::lock_guard lk(f.mu);
+    if (f.append_fd >= 0 && f.append_fd != f.fd) ::close(f.append_fd);
+    f.append_fd = -1;  // it was for what was there before
     const bool ok = dup3(fd, f.fd, O_CLOEXEC) >= 0;
     ::close(fd);
     return ok;
@@ -1736,8 +1767,8 @@ NTSYS(NtCopyFileChunk) {
         if (disc_read(*src, piece, std::min<u64>(sizeof piece, len - done), in, n)) {
             if (n > 0) n = pwrite(dst->fd, piece, n, out);
             if (n > 0) in += n, out += n;
-        } else if ((n = copy_range(src->fd, &in, dst->fd, &out, len - done)) < 0 && (errno == EXDEV || errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP)) {
-            // Not on one file system: copy through memory.
+        } else if ((n = copy_range(src->fd, &in, dst->fd, &out, len - done)) < 0 && (errno == EXDEV || errno == ENOSYS || errno == EINVAL || errno == EOPNOTSUPP || errno == EBADF)) {
+            // Not on one file system, or to a file opened to append, which the call refuses: copy through memory.
             ssize_t r = pread(src->fd, piece, std::min<u64>(sizeof piece, len - done), in);
             if (r > 0) r = pwrite(dst->fd, piece, r, out);
             if (r > 0) {

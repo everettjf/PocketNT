@@ -239,6 +239,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `sharing` | Share modes, and files that are mapped, run or deleted while open |
 | `shorter` | A file overwritten with a shorter text keeps nothing of the old one; a file that is mapped is not cut |
 | `profile` | `LoadUserProfile` keeps the person's own profile |
+| `appendwriters` | Several threads and processes that append to one file lose nothing; what a handle with only the right to append may do, and the offset -1 |
 | `answers` | what programs are told about sockets, jobs, processes, memory and window classes, and the counters Task Manager reads; services that share processes |
 | `hardware` | processor identity, topology, caches, frequencies, SMBIOS, system identity and DXGI through the standard Windows interfaces |
 | `limits` | In a container with a limit, Windows has the processors and the memory of the container, every way a program can ask, and no thread runs on a processor with a higher number |

@@ -150,6 +150,7 @@ if command -v zig >/dev/null; then
     guest wallpaper -luser32 -lgdi32
     guest sharing
     guest shorter
+    guest appendwriters
     guest assemblies tests/guest/src/assemblies.rc
     guest regfree -lole32 -loleaut32 -luuid tests/guest/src/regfree.rc
     guest hotkeys -luser32
