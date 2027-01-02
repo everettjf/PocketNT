@@ -1,0 +1,480 @@
+{
+  "string": [
+    {
+      "name": "install",
+      "value": "安装 Windows"
+    },
+    {
+      "name": "starting_windows",
+      "value": "正在启动 Windows"
+    },
+    {
+      "name": "checking_image",
+      "value": "正在检查安装镜像"
+    },
+    {
+      "name": "windows_language",
+      "value": "Windows 语言"
+    },
+    {
+      "name": "accept_windows_terms",
+      "value": "我拥有 Windows 11 许可证，并接受 Microsoft 的许可条款。"
+    },
+    {
+      "name": "read_windows_terms",
+      "value": "阅读许可条款"
+    },
+    {
+      "name": "download_install",
+      "value": "下载并安装"
+    },
+    {
+      "name": "choose_file",
+      "value": "选择文件"
+    },
+    {
+      "name": "cancel",
+      "value": "取消"
+    },
+    {
+      "name": "start_windows",
+      "value": "启动 Windows"
+    },
+    {
+      "name": "software_retry",
+      "value": "使用软件渲染重试"
+    },
+    {
+      "name": "install_again",
+      "value": "重新安装 Windows"
+    },
+    {
+      "name": "desktop_menu",
+      "value": "桌面菜单"
+    },
+    {
+      "name": "touchpad",
+      "value": "使用触控板"
+    },
+    {
+      "name": "touchscreen",
+      "value": "使用触屏"
+    },
+    {
+      "name": "stop_windows",
+      "value": "关闭 Windows"
+    },
+    {
+      "name": "welcome",
+      "value": "欢迎使用 PocketNT"
+    },
+    {
+      "name": "welcome_note",
+      "value": "在此设备上运行 Windows on Arm 应用。请选择 Windows 的语言。"
+    },
+    {
+      "name": "language_note",
+      "value": "之后更改语言需要重新安装 Windows。"
+    },
+    {
+      "name": "reinstall_note",
+      "value": "请选择重新安装后使用的 Windows 语言。"
+    },
+    {
+      "name": "before_start",
+      "value": "开始前"
+    },
+    {
+      "name": "license_note",
+      "value": "PocketNT 需要微软提供的 Windows 11。请准备好 Windows 11 许可证。"
+    },
+    {
+      "name": "get_windows",
+      "value": "获取 Windows 11"
+    },
+    {
+      "name": "image_description",
+      "value": "Windows 11 专业版 %1$s，Arm 版，%2$s"
+    },
+    {
+      "name": "download_from_microsoft",
+      "value": "从微软下载"
+    },
+    {
+      "name": "image_here",
+      "value": "已下载到此设备"
+    },
+    {
+      "name": "have_image",
+      "value": "我已有安装镜像"
+    },
+    {
+      "name": "have_image_note",
+      "value": "选择 ARM64 ESD 或 ISO 文件。"
+    },
+    {
+      "name": "installing_windows",
+      "value": "正在安装 Windows"
+    },
+    {
+      "name": "installing_note",
+      "value": "准备 Windows 期间，请保持 PocketNT 打开。"
+    },
+    {
+      "name": "unpacking_windows",
+      "value": "正在解包 Windows"
+    },
+    {
+      "name": "windows_ready",
+      "value": "Windows 已就绪"
+    },
+    {
+      "name": "windows_ready_about",
+      "value": "启动 Windows，即可进入桌面。"
+    },
+    {
+      "name": "ready_touch",
+      "value": "轻触可单击，双指可滚动。"
+    },
+    {
+      "name": "ready_menu",
+      "value": "点击 Windows 任务栏上的 PocketNT 按钮可打开应用菜单。"
+    },
+    {
+      "name": "next",
+      "value": "下一步"
+    },
+    {
+      "name": "back",
+      "value": "返回"
+    },
+    {
+      "name": "more",
+      "value": "更多"
+    },
+    {
+      "name": "close_menu",
+      "value": "关闭菜单"
+    },
+    {
+      "name": "desktop_display",
+      "value": "显示"
+    },
+    {
+      "name": "desktop_output",
+      "value": "输出到显示器"
+    },
+    {
+      "name": "desktop_output_failed",
+      "value": "无法将 Windows 移到所选显示器。"
+    },
+    {
+      "name": "render_resolution",
+      "value": "渲染分辨率"
+    },
+    {
+      "name": "render_native",
+      "value": "原生分辨率"
+    },
+    {
+      "name": "keep_screen_on",
+      "value": "保持屏幕常亮"
+    },
+    {
+      "name": "native_touch_on",
+      "value": "开启 Windows 原生触控"
+    },
+    {
+      "name": "native_touch_off",
+      "value": "关闭 Windows 原生触控"
+    },
+    {
+      "name": "touchpad_settings",
+      "value": "触控板设置"
+    },
+    {
+      "name": "touchpad_pointer_speed",
+      "value": "屏幕触控板指针速度"
+    },
+    {
+      "name": "touchpad_scroll_speed",
+      "value": "双指滚动速度"
+    },
+    {
+      "name": "touchpad_pointer_size",
+      "value": "屏幕触控板指针大小"
+    },
+    {
+      "name": "pointer_small",
+      "value": "小"
+    },
+    {
+      "name": "pointer_medium",
+      "value": "中"
+    },
+    {
+      "name": "pointer_large",
+      "value": "大"
+    },
+    {
+      "name": "screen_keys",
+      "value": "屏幕按键"
+    },
+    {
+      "name": "screen_keys_close",
+      "value": "收起按键"
+    },
+    {
+      "name": "desktop_help",
+      "value": "帮助"
+    },
+    {
+      "name": "desktop_about",
+      "value": "关于"
+    },
+    {
+      "name": "desktop_version",
+      "value": "PocketNT %s"
+    },
+    {
+      "name": "desktop_help_input",
+      "value": "点任务栏上的菜单按钮即可打开本菜单。使用触控板时，轻点是左键，长按是右键，双指滑动可滚动。"
+    },
+    {
+      "name": "desktop_help_files",
+      "value": "Windows 的 D: 是应用的下载目录。可在 PocketNT 首页选择一个目录，将它共享为 E:。"
+    },
+    {
+      "name": "desktop_keyboard",
+      "value": "键盘"
+    },
+    {
+      "name": "windows_key",
+      "value": "Windows 键"
+    },
+    {
+      "name": "focus_text",
+      "value": "请先选中 Windows 中的输入框。"
+    },
+    {
+      "name": "stop_title",
+      "value": "关闭 Windows？"
+    },
+    {
+      "name": "stop_message",
+      "value": "关闭 Windows 前，请保存文件。"
+    },
+    {
+      "name": "stop_recovery",
+      "value": "请返回 Windows 处理保存提示。桌面无响应时可强制关闭。"
+    },
+    {
+      "name": "stop_requested",
+      "value": "正在关闭 Windows"
+    },
+    {
+      "name": "home_unavailable",
+      "value": "应用目录不可用"
+    },
+    {
+      "name": "install_failed",
+      "value": "无法安装 Windows"
+    },
+    {
+      "name": "start_failed",
+      "value": "Windows 未能启动，请重试"
+    },
+    {
+      "name": "shell_failed",
+      "value": "无法打开 Windows 桌面，请重试"
+    },
+    {
+      "name": "shell_timeout",
+      "value": "Windows 桌面未能就绪，请重试"
+    },
+    {
+      "name": "choose_supported_image",
+      "value": "请选择受支持的 Windows 11 ARM64 安装镜像"
+    },
+    {
+      "name": "image_read_failed",
+      "value": "无法读取安装镜像"
+    },
+    {
+      "name": "download_space",
+      "value": "存储空间不足，请释放空间后重试"
+    },
+    {
+      "name": "download_error",
+      "value": "无法完成下载操作，请重试"
+    },
+    {
+      "name": "download_read_failed",
+      "value": "无法读取下载的镜像，请重新下载"
+    },
+    {
+      "name": "delete_image_title",
+      "value": "删除安装镜像？"
+    },
+    {
+      "name": "cancel_download_title",
+      "value": "取消下载？"
+    },
+    {
+      "name": "delete_image_note",
+      "value": "删除后可以重新下载 Windows 安装镜像。"
+    },
+    {
+      "name": "cancel_download_note",
+      "value": "已下载的部分将被删除。"
+    },
+    {
+      "name": "delete",
+      "value": "删除"
+    },
+    {
+      "name": "bad_edition",
+      "value": "镜像不包含 Windows 11 ARM64 专业版"
+    },
+    {
+      "name": "reinstall_title",
+      "value": "重新安装 Windows？"
+    },
+    {
+      "name": "reinstall_confirm",
+      "value": "将替换 Windows 的 C 盘，包括已安装的应用和设置。请先复制需要保留的文件。"
+    },
+    {
+      "name": "prepare_install",
+      "value": "正在准备安装 Windows"
+    },
+    {
+      "name": "image_open_failed",
+      "value": "无法打开安装镜像"
+    },
+    {
+      "name": "graphics_setting_failed",
+      "value": "无法保存图形设置"
+    },
+    {
+      "name": "graphics_start_failed",
+      "value": "无法启动图形加速"
+    },
+    {
+      "name": "desktop_prepare_failed",
+      "value": "无法准备 Windows 桌面，请重试"
+    },
+    {
+      "name": "paste_too_large",
+      "value": "剪贴板文本过长"
+    },
+    {
+      "name": "paste_failed",
+      "value": "无法粘贴，请重试"
+    },
+    {
+      "name": "clipboard_unavailable",
+      "value": "无法读取鸿蒙剪贴板"
+    },
+    {
+      "name": "force_stop",
+      "value": "强制关闭"
+    },
+    {
+      "name": "force_stop_more",
+      "value": "强制关闭…"
+    },
+    {
+      "name": "force_stop_title",
+      "value": "强制关闭 Windows？"
+    },
+    {
+      "name": "force_stop_note",
+      "value": "未保存的内容可能丢失。"
+    },
+    {
+      "name": "stop_failed",
+      "value": "无法发送关闭请求"
+    },
+    {
+      "name": "download_wait",
+      "value": "等待网络连接"
+    },
+    {
+      "name": "downloading",
+      "value": "正在从微软下载"
+    },
+    {
+      "name": "download_paused",
+      "value": "下载已暂停"
+    },
+    {
+      "name": "download_interrupted",
+      "value": "下载中断，请重试"
+    },
+    {
+      "name": "image_verified",
+      "value": "安装镜像已校验"
+    },
+    {
+      "name": "image_invalid",
+      "value": "安装镜像校验失败，请重新下载"
+    },
+    {
+      "name": "download_prepare",
+      "value": "正在准备下载"
+    },
+    {
+      "name": "download_size",
+      "value": "约 %1$s GB，建议使用 Wi-Fi"
+    },
+    {
+      "name": "delete_image",
+      "value": "删除镜像"
+    },
+    {
+      "name": "pause",
+      "value": "暂停"
+    },
+    {
+      "name": "resume_download",
+      "value": "继续下载"
+    },
+    {
+      "name": "start_download",
+      "value": "开始下载"
+    },
+    {
+      "name": "retry_download",
+      "value": "重试下载"
+    },
+    {
+      "name": "cancel_download",
+      "value": "取消下载"
+    },
+    {
+      "name": "share_title",
+      "value": "共享文件夹（E:）"
+    },
+    {
+      "name": "share_name",
+      "value": "E: %1$s"
+    },
+    {
+      "name": "share_choose",
+      "value": "选择文件夹"
+    },
+    {
+      "name": "share_remove",
+      "value": "移除"
+    },
+    {
+      "name": "share_failed",
+      "value": "无法共享所选文件夹。"
+    },
+    {
+      "name": "share_unavailable",
+      "value": "E: 当前不可用，请重新选择共享文件夹。"
+    }
+  ]
+}

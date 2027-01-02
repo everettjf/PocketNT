@@ -257,7 +257,7 @@ struct CreateResourceArgs {  // D3D11DDIARG_CREATERESOURCE
     UINT stride;
 };
 enum { kBuffer = 1, kTexture1D, kTexture2D, kTexture3D, kCube, kBufferEx };
-enum { kDynamic = 2, kStaging = 3 };
+enum { kDefault = 0, kDynamic = 2, kStaging = 3 };
 
 struct Box { INT left, top, front, right, bottom, back; };
 
@@ -473,13 +473,23 @@ void create_resource_in(Use& u, const CreateResourceArgs* a, Handle to) {
     if (r.buffer) {
         r.bytes = r.width;
         r.id = u.c.new_id(Buffers);
-        r.memory = u.c.take((r.bytes + 15) & ~15u, r.staging ? Readback : Upload);
-        if (!r.memory) return u.d.error(E_OUTOFMEMORY);
-        if (a->data) memcpy(u.c.at(r.memory), a->data[0].memory, r.bytes);
-        else memset(u.c.at(r.memory), 0, r.bytes);
+        // Default UAV buffers have no CPU mapping. Their initial data, if
+        // any, only has to stay in the upload arena until the copy finishes.
+        const bool local = (u.c.header().buffer_caps & kLocalUavBuffers) &&
+                           (r.bind & 0x80) && a->usage == kDefault && !a->map;
+        if (!local || a->data) {
+            r.memory = u.c.take((r.bytes + 15) & ~15u, r.staging ? Readback : Upload);
+            if (!r.memory) return u.d.error(E_OUTOFMEMORY);
+            if (a->data) memcpy(u.c.at(r.memory), a->data[0].memory, r.bytes);
+            else memset(u.c.at(r.memory), 0, r.bytes);
+        }
         auto& k = u.add<BufferCmd>(Op::CreateBuffer);
-        k.id = r.id, k.size_bytes = r.bytes, k.at = r.memory.place(), k.bind = r.bind, k.stride = r.stride;
+        k.id = r.id, k.size_bytes = r.bytes, k.at = r.memory.place(), k.bind = r.bind | (local ? kLocalBuffer : 0), k.stride = r.stride;
         u.c.push();
+        if (local) {
+            u.c.give(r.memory);
+            r.memory = {};
+        }
         return;
     }
     if (r.dimension == kCube) r.layers = max_u(r.layers, 6);
@@ -611,6 +621,7 @@ void WINAPI map(Handle h, Handle o, UINT sub, UINT type, UINT flags, Mapped* m) 
     Submits submits(h);
     Use u(h);
     auto& r = *static_cast<Resource*>(o.p);
+    if (r.buffer && !r.memory) return u.d.error(E_INVALIDARG);
     if (type == 4 || (!r.staging && type != 5)) {  // WRITE_DISCARD: another piece of memory
         if (!r.staging) {
             Slice s = u.c.take(r.buffer ? (r.bytes + 15) & ~15u : r.linear_size() + 16, Upload);
@@ -1399,12 +1410,23 @@ void WINAPI set_predicate(Handle h, Handle o, BOOL value) {
 
 // ---- what there is ----
 
+MultisampleCaps multisample_caps(const Header& header, UINT format) {
+    if (format >= sizeof header.formats) return {};
+    if (header.sample_caps_version == kPerFormatSamples) return header.samples[format];
+    if (!(header.formats[format] & (Target | Depth))) return {};
+    const auto counts = static_cast<u8>(header.max_samples);
+    const bool plane = format == 21 || format == 22 || format == 46 || format == 47;
+    return {static_cast<u8>(plane ? 0 : counts), counts};
+}
+
 void WINAPI format_support(Handle h, UINT f, UINT* caps) {
-    u32 x = f < sizeof dev(h).client->header().formats ? dev(h).client->header().formats[f] : 0, r = 0;
-    u32 ms = dev(h).client->header().max_samples;
+    const auto& header = dev(h).client->header();
+    const auto samples = multisample_caps(header, f);
+    u32 x = f < sizeof header.formats ? header.formats[f] : 0, r = 0;
     if (x & Sampled) r |= 1 | (x & Filtered ? 0x4000 : 0);
-    if (x & (Target | Depth)) r |= (x & Target ? 2 : 0) | (ms ? 8 | 0x10 : 0);
-    if (f == 21 || f == 22 || f == 46 || f == 47) r &= ~8u;  // half of a depth buffer: only to read
+    if (x & Target) r |= 2;
+    if (samples.target) r |= 8;
+    if (samples.load) r |= 0x10;
     if (x & Blendable) r |= 4;
     if (x & Vertex) r |= 0x100;
     if (x & Storage) r |= 0x200 | (dev(h).client->header().loads ? 0x20000 : 0);
@@ -1412,11 +1434,8 @@ void WINAPI format_support(Handle h, UINT f, UINT* caps) {
     *caps = r ? r : 0x80000000;
 }
 void WINAPI sample_quality(Handle h, UINT f, UINT count, UINT* levels) {
-    UINT caps;
-    format_support(h, f, &caps);
-    bool ok = count == 1 || (count <= 8 && (dev(h).client->header().max_samples & count) && !(count & (count - 1)) && (caps & 8) && !(caps >> 31));
-    *levels = ok;
-
+    const auto samples = multisample_caps(dev(h).client->header(), f);
+    *levels = count == 1 || (count <= 8 && (samples.target & count) && !(count & (count - 1)));
 }
 void WINAPI sample_quality2(Handle h, UINT f, UINT count, UINT flags, UINT* levels) {
     if (flags) *levels = 0;  // of tiled resources, which there are none of

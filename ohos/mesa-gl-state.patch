@@ -1,0 +1,212 @@
+--- a/src/gallium/drivers/zink/zink_descriptors.c
++++ b/src/gallium/drivers/zink/zink_descriptors.c
+@@ -256,7 +256,7 @@
+    enum zink_descriptor_type dsl_type;
+    VkDescriptorType vktype = get_push_types(screen, &dsl_type);
+    init_push_binding(&compute_binding, MESA_SHADER_COMPUTE, vktype);
+-   dsls[0] = create_gfx_layout(ctx, &layout_keys[0], false);
++   dsls[0] = create_gfx_layout(ctx, &layout_keys[0], ctx->dd.has_fbfetch);
+    dsls[1] = create_layout(screen, dsl_type, &compute_binding, 1, &layout_keys[1]);
+    return dsls[0] && dsls[1];
+ }
+@@ -637,7 +637,7 @@
+    /* number of descriptors in template */
+    unsigned wd_count[ZINK_DESCRIPTOR_NON_BINDLESS_TYPES];
+    if (push_count)
+-      wd_count[0] = pg->is_compute ? 1 : (ZINK_GFX_SHADER_COUNT + !!ctx->dd.has_fbfetch);
++      wd_count[0] = pg->is_compute ? 1 : (ZINK_GFX_SHADER_COUNT + !!pg->dd.fbfetch);
+    for (unsigned i = 0; i < ZINK_DESCRIPTOR_BASE_TYPES; i++)
+       wd_count[i + 1] = pg->dd.pool_key[i] ? pg->dd.pool_key[i]->layout->num_bindings : 0;
+ 
+@@ -1577,9 +1577,10 @@
+ {
+    for (unsigned i = 0; i < ZINK_DESCRIPTOR_BASE_TYPES; i++)
+       util_dynarray_init(&bs->dd.pools[i], bs);
++   bs->dd.has_fbfetch = bs->ctx->dd.has_fbfetch;
+    if (!screen->info.have_KHR_push_descriptor) {
+       for (unsigned i = 0; i < 2; i++) {
+-         bs->dd.push_pool[i].pool = create_push_pool(screen, bs, i, false);
++         bs->dd.push_pool[i].pool = create_push_pool(screen, bs, i, bs->dd.has_fbfetch);
+          util_dynarray_init(&bs->dd.push_pool[i].overflowed_pools[0], bs);
+          util_dynarray_init(&bs->dd.push_pool[i].overflowed_pools[1], bs);
+       }
+@@ -1622,6 +1623,12 @@
+    entry->descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+    entry->offset = offsetof(struct zink_context, di.fbfetch);
+    entry->stride = sizeof(VkDescriptorImageInfo);
++   /* Maleoon's template updater requires the set layout to match the
++    * layout used when creating the template. Reserve the input binding
++    * from the start so shaders cached before the first fetch still match. */
++   if (screen->info.props.vendorID == 0x19e5 && !screen->info.have_EXT_shader_tile_image)
++      ctx->dd.has_fbfetch = true;
++
+    struct zink_descriptor_layout_key *layout_key;
+    if (!zink_descriptor_util_push_layouts_get(ctx, ctx->dd.push_dsl, ctx->dd.push_layout_keys))
+       return false;
+--- a/src/mesa/state_tracker/st_program.h
++++ b/src/mesa/state_tracker/st_program.h
+@@ -289,6 +289,7 @@
+ 
+    /* for user-defined clip-planes */
+    uint8_t lower_ucp;
++   bool lower_clip_distances;
+ 
+    /* Whether st_variant::driver_shader is for the draw module,
+     * not for the driver.
+--- a/src/mesa/state_tracker/st_util.h
++++ b/src/mesa/state_tracker/st_util.h
+@@ -71,6 +71,14 @@
+    return (_mesa_is_desktop_gl_compat(ctx) ||
+            _mesa_is_gles1(ctx)) && /* only ES 1.x */
+           ctx->Transform.ClipPlanesEnabled;
++}
++
++static inline bool
++st_lower_point_size(const struct st_context *st, const struct gl_program *prog)
++{
++   return st->lower_point_size && !st->ctx->VertexProgram.PointSizeEnabled &&
++          (!st->ctx->PointSizeIsSet ||
++           (prog->Id && (prog->info.outputs_written & VARYING_BIT_PSIZ)));
+ }
+ 
+ static inline bool
+--- a/src/mesa/state_tracker/st_atom_shader.c
++++ b/src/mesa/state_tracker/st_atom_shader.c
+@@ -238,10 +238,10 @@
+       if (!st->ctx->GeometryProgram._Current &&
+           !st->ctx->TessEvalProgram._Current) {
+          /* _NEW_POINT */
+-         if (st->lower_point_size)
+-            key.export_point_size = !st->ctx->VertexProgram.PointSizeEnabled && !st->ctx->PointSizeIsSet;
+-         /* _NEW_TRANSFORM */
+-         if (st->lower_ucp && st_user_clip_planes_enabled(st->ctx))
++         key.export_point_size = st_lower_point_size(st, vp);
++         /* Shader clip distances follow the enable mask in core profiles too. */
++         key.lower_clip_distances = st->lower_ucp && vp->info.clip_distance_array_size;
++         if (key.lower_clip_distances || (st->lower_ucp && st_user_clip_planes_enabled(st->ctx)))
+             key.lower_ucp = st->ctx->Transform.ClipPlanesEnabled;
+       }
+ 
+@@ -290,13 +290,13 @@
+                           VARYING_SLOT_BFC0 |
+                           VARYING_SLOT_BFC1));
+ 
+-      if (st->lower_ucp && st_user_clip_planes_enabled(st->ctx) &&
+-          (pipe_shader == PIPE_SHADER_GEOMETRY ||
+-             !st->ctx->GeometryProgram._Current))
+-         key.lower_ucp = st->ctx->Transform.ClipPlanesEnabled;
+-
+-      if (st->lower_point_size)
+-         key.export_point_size = !st->ctx->VertexProgram.PointSizeEnabled && !st->ctx->PointSizeIsSet;
++      if (pipe_shader == PIPE_SHADER_GEOMETRY || !st->ctx->GeometryProgram._Current) {
++         key.lower_clip_distances = st->lower_ucp && prog->info.clip_distance_array_size;
++         if (key.lower_clip_distances || (st->lower_ucp && st_user_clip_planes_enabled(st->ctx)))
++            key.lower_ucp = st->ctx->Transform.ClipPlanesEnabled;
++
++         key.export_point_size = st_lower_point_size(st, prog);
++      }
+    }
+ 
+    update_gl_clamp(st, prog, key.gl_clamp);
+--- a/src/mesa/state_tracker/st_program.c
++++ b/src/mesa/state_tracker/st_program.c
+@@ -802,7 +802,7 @@
+       finalize = true;
+    }
+ 
+-   if (key->lower_ucp) {
++   if (key->lower_ucp || key->lower_clip_distances) {
+       assert(!options->unify_interfaces);
+       lower_ucp(st, state.ir.nir, key->lower_ucp, params);
+       finalize = true;
+@@ -933,7 +933,7 @@
+                           key->passthrough_edgeflags ? "edgeflags," : "",
+                           key->clamp_color ? "clamp_color," : "",
+                           key->export_point_size ? "point_size," : "",
+-                          key->lower_ucp ? "ucp," : "",
++                          key->lower_ucp || key->lower_clip_distances ? "ucp," : "",
+                           key->is_draw_shader ? "draw," : "",
+                           key->gl_clamp[0] || key->gl_clamp[1] || key->gl_clamp[2] ? "GL_CLAMP," : "");
+       }
+--- a/src/mesa/main/state.c
++++ b/src/mesa/main/state.c
+@@ -377,8 +377,7 @@
+          dirty |= ST_NEW_SCISSOR;
+    }
+ 
+-   if (st->lower_point_size && last_vertex_stage_dirty &&
+-       !ctx->VertexProgram.PointSizeEnabled && !ctx->PointSizeIsSet) {
++   if (last_vertex_stage && last_vertex_stage_dirty && st_lower_point_size(st, last_vertex_stage)) {
+       if (ctx->GeometryProgram._Current) {
+          ctx->NewDriverState |= ST_NEW_GS_CONSTANTS;
+       } else if (ctx->TessEvalProgram._Current) {
+--- a/src/mesa/main/enable.c
++++ b/src/mesa/main/enable.c
+@@ -1091,7 +1091,9 @@
+             goto invalid_enum_error;
+          if (ctx->VertexProgram.PointSizeEnabled == state)
+             return;
+-         FLUSH_VERTICES(ctx, ctx->st->lower_point_size ? _NEW_PROGRAM : 0,
++         /* Changing the source of point size also changes the variant
++          * of the last vertex-processing shader, even in the same program. */
++         FLUSH_VERTICES(ctx, ctx->st->lower_point_size ? _NEW_POINT : 0,
+                         GL_ENABLE_BIT);
+          ctx->NewDriverState |= ST_NEW_RASTERIZER;
+          ctx->VertexProgram.PointSizeEnabled = state;
+--- a/src/mesa/state_tracker/st_atom_rasterizer.c
++++ b/src/mesa/state_tracker/st_atom_rasterizer.c
+@@ -200,14 +200,15 @@
+ 
+    /* _NEW_POINT | _NEW_PROGRAM
+     */
++   /* Fragment shaders can read gl_PointCoord independently of fixed
++    * function texture coordinate replacement. */
++   if ((ctx->Point.SpriteOrigin == GL_UPPER_LEFT) ^
++       (st->state.fb_orientation == Y_0_BOTTOM))
++      raster->sprite_coord_mode = PIPE_SPRITE_COORD_UPPER_LEFT;
++   else
++      raster->sprite_coord_mode = PIPE_SPRITE_COORD_LOWER_LEFT;
++
+    if (ctx->Point.PointSprite) {
+-      /* origin */
+-      if ((ctx->Point.SpriteOrigin == GL_UPPER_LEFT) ^
+-          (st->state.fb_orientation == Y_0_BOTTOM))
+-         raster->sprite_coord_mode = PIPE_SPRITE_COORD_UPPER_LEFT;
+-      else
+-         raster->sprite_coord_mode = PIPE_SPRITE_COORD_LOWER_LEFT;
+-
+       /* Coord replacement flags.  If bit 'k' is set that means
+        * that we need to replace GENERIC[k] attrib with an automatically
+        * computed texture coord.
+--- a/src/gallium/drivers/zink/zink_draw.cpp
++++ b/src/gallium/drivers/zink/zink_draw.cpp
+@@ -626,7 +626,7 @@
+          ctx->gfx_pipeline_state.rast_prim = rast_prim;
+          rast_prim_changed = true;
+ 
+-         if (points_changed && ctx->rast_state->base.point_quad_rasterization)
++         if (points_changed)
+             zink_set_fs_point_coord_key(ctx);
+       }
+    }
+--- a/src/gallium/drivers/zink/zink_state.c
++++ b/src/gallium/drivers/zink/zink_state.c
+@@ -686,7 +686,6 @@
+    struct zink_context *ctx = zink_context(pctx);
+    struct zink_screen *screen = zink_screen(pctx->screen);
+    struct zink_rasterizer_state *prev_state = ctx->rast_state;
+-   bool point_quad_rasterization = ctx->rast_state ? ctx->rast_state->base.point_quad_rasterization : false;
+    bool scissor = ctx->rast_state ? ctx->rast_state->base.scissor : false;
+    bool pv_last = ctx->rast_state ? ctx->rast_state->hw_state.pv_last : false;
+    bool force_persample_interp = ctx->gfx_pipeline_state.force_persample_interp;
+@@ -762,9 +761,7 @@
+       else if (rasterizer_discard != ctx->rast_state->base.rasterizer_discard)
+          zink_set_null_fs(ctx);
+ 
+-      if (ctx->rast_state->base.point_quad_rasterization ||
+-          ctx->rast_state->base.point_quad_rasterization != point_quad_rasterization)
+-         zink_set_fs_point_coord_key(ctx);
++      zink_set_fs_point_coord_key(ctx);
+       if (ctx->rast_state->base.scissor != scissor)
+          ctx->scissor_changed = true;
+ 

@@ -171,9 +171,12 @@ static int direct2d() {
     DWORD size = GetFontData(dc2, 0, 0, file, sizeof file), added = 0;
     for (DWORD i = 0; i + 10 < size && size != GDI_ERROR; ++i)
         if (!memcmp(file + i, "\0A\0r\0i\0a\0l", 10)) file[i + 9] = 'x';
-    AddFontMemResourceEx(file, size, 0, &added);
+    HANDLE memory_font = AddFontMemResourceEx(file, size, 0, &added);
     printf("  added from memory: %lu\n", added);
+    if (!memory_font) return 1;
+    memset(file, 0, size);
     if (selected(gdi, dc2, L"Ariax")) return 1;
+    if (!RemoveFontMemResourceEx(memory_font)) return 1;
     DestroyWindow(h);
     return 0;
 }

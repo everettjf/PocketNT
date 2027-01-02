@@ -386,12 +386,25 @@ static NTSTATUS remote_copy_rpc(Process& p, u64 remote, u64 local, u64 n, u64 do
     u64 done = 0;
     NTSTATUS status = st::SUCCESS;
     while (done < n) {
-        const u64 part = std::min<u64>(n - done, kChunk);
+        u64 part = std::min<u64>(n - done, kChunk);
+#ifdef __OHOS__
+        // Keep a partial copy observable when a later guest page is inaccessible.
+        part = std::min<u64>(part, kPage - (local + done) % kPage);
+#endif
         ke::Message q, a;
         q.op = write ? RpcOp::WriteMemory : RpcOp::ReadMemory;
         q.a[0] = remote + done;
         if (write) {
+#ifdef __OHOS__
+            q.data.resize(part);
+            q.data.resize(AddressSpace::get().copy_guest(local + done, q.data.data(), part, false));
+            if (q.data.empty()) {
+                status = st::PARTIAL_COPY;
+                break;
+            }
+#else
             q.data.assign(gp<char>(local + done), part);
+#endif
         } else {
             q.a[1] = part;
         }
@@ -400,9 +413,14 @@ static NTSTATUS remote_copy_rpc(Process& p, u64 remote, u64 local, u64 n, u64 do
             break;
         }
         const u64 got = write ? a.a[0] : static_cast<u64>(a.data.size());
+#ifdef __OHOS__
+        const u64 copied = !write && got ? AddressSpace::get().copy_guest(local + done, a.data.data(), std::min<u64>(got, part), true) : got;
+#else
         if (!write && got) std::memcpy(gp<void>(local + done), a.data.data(), std::min<u64>(got, part));
-        done += std::min<u64>(got, part);
-        if (!nt_success(a.status) || got < part) {
+        const u64 copied = got;
+#endif
+        done += std::min<u64>(copied, part);
+        if (!nt_success(a.status) || copied < part) {
             status = a.status == st::SUCCESS ? st::PARTIAL_COPY : a.status;
             break;
         }
@@ -420,6 +438,11 @@ NTSTATUS remote_copy(Process& p, u64 remote, u64 local, u64 n, u64 done_out, boo
         if (done_out) *gp<u64>(done_out) = 0;
         return st::SUCCESS;
     }
+#ifdef __OHOS__
+    if (n > ~0ull - local || n > ~0ull - remote) return st::INVALID_PARAMETER;
+    // The target must see code writes to a suspended child before it binds the child's NT services.
+    if (write) return remote_copy_rpc(p, remote, local, n, done_out, true);
+#endif
     std::vector<u8> changed;
     if (write && g_untrapped && swap_calls(local, n, remote, kSvc, kHvc, true)) {
         changed.assign(gp<u8>(local), gp<u8>(local) + n);

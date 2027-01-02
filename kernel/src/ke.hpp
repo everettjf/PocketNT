@@ -84,6 +84,14 @@ struct Job {
     u32 active_limit() const { return *reinterpret_cast<const u32*>(limits + 40); }
 };
 
+// Only processes need this variable-sized record. It lives with the process
+// handle, so a query never has to follow a pointer into a foreign PEB.
+struct ProcessStartup {
+    sstring title;
+    u32 flags = 0;
+    u64 wait_started = 0, waited = 0;
+    u64 ended = 0, end_unbiased = 0;
+};
 constexpr u32 kCellMagic = 0x4C4C4543;
 
 struct Cell {
@@ -106,10 +114,12 @@ struct Cell {
     sstring nt_path;
     std::basic_string<char, std::char_traits<char>, win32k::ShmAlloc<char>> host_path;
     // processes
-    u32 exit_status = st::PENDING;
+    u32 exit_status = st::PENDING, timestamp = 0;
+    u64 sequence = 0, created = 0, unbiased = 0, session_created = 0;
     u64 pid = 0, parent = 0, peb = 0, params = 0, main_tid = 0, main_teb = 0, image_base = 0;
     i32 host_pid = 0;
     u64 token = 0;  // token_state() of what it runs with
+    u64 creator_token = 0;  // token_state() at creation, for default object security
     u8 protection = 0;
     u64 image_dev = 0, image_ino = 0;
     u64 ended = 0;  // when, and what it and its first thread had used by then
@@ -117,6 +127,7 @@ struct Cell {
     HostThread main_used;
     SectionImageInformation info{};
     sstring command_line;
+    ProcessStartup* startup = nullptr;
     std::basic_string<char, std::char_traits<char>, win32k::ShmAlloc<char>> last_exception;  // crash.hpp
     Cell* wnf_event = nullptr;  // set when a state it subscribed to changed (nt/wnf.cpp)
     // ports
@@ -132,9 +143,11 @@ struct Cell {
 
 // The lock. Take wait_mutex() first if both are needed. Recursive.
 void lock();
+bool try_lock();
 void unlock();
 struct Guard {
     explicit Guard(bool on = true) : on(on) { if (on) lock(); }
+    explicit Guard(std::try_to_lock_t) : on(try_lock()) {}
     ~Guard() { if (on) unlock(); }
     Guard(const Guard&) = delete;
     bool on;
@@ -142,7 +155,7 @@ struct Guard {
 
 // This process joins: it gets a slot, a cell of its own (process()'s), and, with start(), the
 // threads that listen for the others.
-void attach(u64 parent_pid);
+void attach(u64 parent_pid, u64 creator_token);
 void start();
 // It ends: what it held goes. The host does the same for processes that died.
 void detach(u32 status);
@@ -172,6 +185,8 @@ Cell* new_port_cell();  // Guard held; the proxy comes next
 std::vector<std::shared_ptr<Object>> local_ports();
 // A last reference in this process went (~Object).
 void release(Cell* c);
+// Pins held by queued data or a descriptor transfer. Guard held.
+void unpin(Cell* c);
 // After a change of state: wakes the other processes that hold the cell. Guard held.
 void changed(Cell* c);
 // Gives what is signaled to who waits for it, the longest first, in whatever process. Guard held, and changed() comes next: that
@@ -189,7 +204,8 @@ void mail(Cell* c);  // to all that hold the port. Guard held.
 void mail_self();
 u32 mail_seen();
 void wait_mail(u32 seen, const std::chrono::steady_clock::time_point* deadline);  // no lock held
-// Mutants a thread that ended still had.
+// Track Windows threads and release their abandoned mutants on exit.
+void thread_started(u64 tid);
 void thread_ended(u64 tid);
 void thread_exited(Thread& th);  // wait_mutex held: publish completion to remote handles
 
@@ -226,6 +242,8 @@ std::vector<Cell*> processes();  // Guard held
 bool room_for_process();  // whether one more can start
 u32 handles_elsewhere(ObjType type);  // that the other processes have to objects of a type
 u64 process_of_thread(u64 tid);
+// A snapshot of a member of this session. Only the owning process reads its /proc files.
+bool process_snapshot(int host_pid, HostProcess& out, bool threads);
 
 // ---- objects on the way between processes ----
 

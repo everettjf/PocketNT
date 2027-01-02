@@ -15,6 +15,10 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#ifdef __OHOS__
+#include <dlfcn.h>
+#include "maleoon.hpp"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -151,12 +155,214 @@ struct Memory {
     uint8_t* host = nullptr;    // mapped by the driver
     uint8_t* shared = nullptr;  // the same as `fd`
     std::vector<uint8_t> last;  // Way::Copies: what both were at the last time
+#ifdef __OHOS__
+    uint64_t write_begin = UINT64_MAX, write_end = 0;
+#endif
 };
 std::mutex g_memory_lock;
 std::map<VkDeviceMemory, Memory> g_memory;
-std::map<uint32_t, std::pair<int, uint64_t>> g_maps;  // by their numbers
+struct Descriptor {
+    int fd;
+    uint64_t size;
+    uint32_t flags;
+};
+std::map<uint32_t, Descriptor> g_maps;  // by their numbers
 uint32_t g_next_map = 1;
 int g_copies = 0;
+
+#ifdef __OHOS__
+struct Direct3D12 {
+    using Process = int (*)(decltype(vk.GetInstanceProcAddr), const void*, uint32_t, void*, uint32_t*);
+    using OpenUpload = int (*)(uint64_t);
+    using Upload = OpenUpload (*)();
+    using Device = int32_t (*)(VkPhysicalDevice*, VkDevice*);
+    using Present = int32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, VkBuffer, uint32_t);
+    using Readback = int32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, void*, uint32_t);
+    std::mutex mutex;
+    Process process = nullptr;
+    OpenUpload upload = nullptr;
+    Device device = nullptr;
+    Present present = nullptr;
+    Readback readback = nullptr;
+    uint32_t upload_id = 0;
+    NativePresentReply frame;
+    VkDevice frame_device = nullptr;
+    int frame_fd = -1;
+    void* fallback = nullptr;
+};
+Direct3D12 g_d3d12;
+
+bool open_direct3d12() {
+    void* module = dlopen("libpnt_d3d12_host.so", RTLD_LOCAL | RTLD_NOW);
+    if (!module) return false;
+    g_d3d12.process = reinterpret_cast<Direct3D12::Process>(dlsym(module, "PocketNTD3D12ProcessV1"));
+    g_d3d12.device = reinterpret_cast<Direct3D12::Device>(dlsym(module, "PocketNTD3D12GetDeviceV1"));
+    g_d3d12.present = reinterpret_cast<Direct3D12::Present>(dlsym(module, "PocketNTD3D12PresentSharedV1"));
+    g_d3d12.readback = reinterpret_cast<Direct3D12::Readback>(dlsym(module, "PocketNTD3D12PresentV1"));
+    const auto upload = reinterpret_cast<Direct3D12::Upload>(dlsym(module, "PocketNTD3D12GetUploadV1"));
+    if (upload) g_d3d12.upload = upload();
+    return g_d3d12.process != nullptr;
+}
+
+int make_shared(uint64_t size);
+
+bool present_direct3d12(const Direct3D12Frame& request, Put<false>& out) {
+    if (!g_d3d12.readback || !g_d3d12.device || !request.width || !request.height ||
+        request.width > 4096 || request.height > 4096 || (request.format != 37 && request.format != 44))
+        return false;
+    VkPhysicalDevice physical = nullptr;
+    VkDevice device = nullptr;
+    if (g_d3d12.device(&physical, &device) < 0 || !device) return false;
+    const uint32_t bytes = request.width * request.height * 4;
+    const uint64_t size = (uint64_t(bytes) + 4095) & ~4095ull;
+    auto& frame = g_d3d12.frame;
+    if (size > frame.size || g_d3d12.frame_device != device) {
+        NativePresentReply next{};
+        int fd = g_d3d12.present ? host_native_present(device, size, next.buffer, next.memory) : -1;
+        void* pixels = nullptr;
+        if (fd < 0) {
+            fd = make_shared(size);
+            if (fd < 0) return false;
+            pixels = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (pixels == MAP_FAILED) {
+                close(fd);
+                return false;
+            }
+        }
+        if (frame.id) {
+            {
+                std::lock_guard lk(g_memory_lock);
+                g_maps.erase(frame.id);
+            }
+            if (g_d3d12.fallback) {
+                munmap(g_d3d12.fallback, frame.size);
+            } else {
+                const auto old = g_d3d12.frame_device;
+                auto destroy = reinterpret_cast<decltype(vk.DestroyBuffer)>(vk.GetDeviceProcAddr(old, "vkDestroyBuffer"));
+                auto free_memory = reinterpret_cast<decltype(vk.FreeMemory)>(vk.GetDeviceProcAddr(old, "vkFreeMemory"));
+                destroy(old, VkBuffer(uintptr_t(frame.buffer)), nullptr);
+                free_memory(old, VkDeviceMemory(uintptr_t(frame.memory)), nullptr);
+            }
+            close(g_d3d12.frame_fd);
+        }
+        {
+            std::lock_guard lk(g_memory_lock);
+            next.id = g_next_map++;
+            next.size = size;
+            g_maps[next.id] = {fd, size, pixels ? 0u : kNativePresent};
+        }
+        g_d3d12.frame_fd = fd;
+        g_d3d12.frame_device = device;
+        g_d3d12.fallback = pixels;
+        frame = next;
+        fprintf(stderr, "[vulkan] Direct3D 12 %s presentation buffer %llu bytes\n", pixels ? "mapped" : "native",
+                static_cast<unsigned long long>(size));
+    }
+    const int32_t status = g_d3d12.fallback ?
+        g_d3d12.readback(request.queue, request.image, request.width, request.height, request.format, g_d3d12.fallback, bytes) :
+        g_d3d12.present(request.queue, request.image, request.width, request.height, request.format, VkBuffer(uintptr_t(frame.buffer)), bytes);
+    const Direct3D12Present result{status, frame.id, frame.size, g_d3d12.fallback ? 0u : 1u, 0};
+    out.bytes(&result, sizeof result);
+    return true;
+}
+
+bool direct3d12(Get& c, Put<false>& out) {
+    const auto op = c.number(), size = c.number();
+    if (!g_d3d12.process || size > kDirect3D12Limit) return false;
+    const auto* p = c.take(size);
+    if (c.failed || c.at != c.end) return false;
+    std::lock_guard lk(g_d3d12.mutex);
+    if (op == uint32_t(Direct3D12Call::Command)) {
+        alignas(16) uint8_t response[kDirect3D12Limit];
+        uint32_t length = sizeof response;
+        if (g_d3d12.process(vk.GetInstanceProcAddr, p, uint32_t(size), response, &length) != 0 || length > sizeof response)
+            return false;
+        out.bytes(response, length);
+        return true;
+    }
+    if (op == uint32_t(Direct3D12Call::Upload) && !size && g_d3d12.upload) {
+        if (!g_d3d12.upload_id) {
+            const int fd = g_d3d12.upload(kDirect3D12Upload);
+            if (fd < 0) return false;
+            std::lock_guard memory(g_memory_lock);
+            g_d3d12.upload_id = g_next_map++;
+            g_maps[g_d3d12.upload_id] = {fd, kDirect3D12Upload, 0};
+        }
+        const MapReply reply{kDirect3D12Upload, g_d3d12.upload_id, 0};
+        out.bytes(&reply, sizeof reply);
+        return true;
+    }
+    if (op == uint32_t(Direct3D12Call::Present) && size == sizeof(Direct3D12Frame)) {
+        Direct3D12Frame frame;
+        memcpy(&frame, p, sizeof frame);
+        return present_direct3d12(frame, out);
+    }
+    return false;
+}
+#endif
+
+#ifdef __OHOS__
+struct BufferAccess {
+    VkDevice device;
+    uint64_t size;
+    bool writable;
+};
+std::map<VkBuffer, BufferAccess> g_buffer_access;  // protected by g_memory_lock
+bool g_sparse_bindings = false;
+
+void buffer_created(VkDevice d, VkBuffer buffer, const VkBufferCreateInfo& info) {
+    constexpr auto reads = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
+        VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+    std::lock_guard g(g_memory_lock);
+    g_buffer_access[buffer] = {d, info.size, info.pNext || (info.usage & ~reads)};
+}
+
+// A fence can make any GPU write visible, even from a buffer that has since
+// been destroyed. Keep the bounds until the allocation itself is freed.
+void gpu_writes(VkDeviceMemory memory, VkBuffer buffer = 0, uint64_t offset = 0) {
+    auto mem = g_memory.find(memory);
+    if (mem == g_memory.end()) return;
+    auto& m = mem->second;
+    auto b = g_buffer_access.find(buffer);
+    if (b == g_buffer_access.end()) {
+        m.write_begin = 0, m.write_end = m.size;  // images and unknown bindings
+    } else if (b->second.writable && offset < m.size) {
+        m.write_begin = std::min(m.write_begin, offset);
+        m.write_end = std::max(m.write_end, offset + std::min(b->second.size, m.size - offset));
+    }
+}
+
+void track_bindings(Call call, const Get& request) {
+    Get c;
+    c.start(request.at, request.end - request.at);
+    VkDevice d = nullptr;
+    c.handle(d);
+    std::lock_guard g(g_memory_lock);
+    if (call == Call::BindBufferMemory || call == Call::BindImageMemory) {
+        uint64_t object = 0, offset = 0;
+        VkDeviceMemory memory = 0;
+        c.raw(object);
+        c.raw(memory);
+        c.raw(offset);
+        if (!c.failed) gpu_writes(memory, call == Call::BindBufferMemory ? object : 0, offset);
+    } else {
+        uint32_t count = 0;
+        c.raw(count);
+        if (call == Call::BindBufferMemory2) {
+            const VkBindBufferMemoryInfo* binds = nullptr;
+            c.list(binds, count);
+            for (uint32_t i = 0; !c.failed && binds && i < count; ++i)
+                gpu_writes(binds[i].memory, binds[i].buffer, binds[i].memoryOffset);
+        } else {
+            const VkBindImageMemoryInfo* binds = nullptr;
+            c.list(binds, count);
+            for (uint32_t i = 0; !c.failed && binds && i < count; ++i)
+                gpu_writes(binds[i].memory);
+        }
+    }
+}
+#endif
 
 int make_shared(uint64_t size) {
     const int fd = int(syscall(SYS_memfd_create, "pntvk-memory", MFD_CLOEXEC));
@@ -168,17 +374,33 @@ int make_shared(uint64_t size) {
 }
 
 constexpr size_t kPiece = 4096;
+
+void sync_copy(Memory& m, size_t offset, size_t size, bool in) {
+    if (m.last.empty()) return;
+    const auto* source = in ? m.host : m.shared;
+    auto* destination = in ? m.shared : m.host;
+    const size_t end = offset + size;
+    while (offset < end) {
+        const size_t n = std::min(kPiece, end - offset);
+        auto* baseline = m.last.data() + offset;
+        if (memcmp(source + offset, baseline, n)) {
+            memcpy(baseline, source + offset, n);
+            memcpy(destination + offset, baseline, n);
+        }
+        offset += n;
+    }
+}
+
 void to_gpu() {
     if (!__atomic_load_n(&g_copies, __ATOMIC_ACQUIRE)) return;
     std::lock_guard g(g_memory_lock);
     for (auto& [h, m] : g_memory) {
         if (m.last.empty()) continue;
-        for (size_t at = 0; at < m.size; at += kPiece) {
-            const size_t n = std::min<size_t>(kPiece, m.size - at);
-            if (!memcmp(m.shared + at, m.last.data() + at, n)) continue;
-            memcpy(m.last.data() + at, m.shared + at, n);
-            memcpy(m.host + at, m.last.data() + at, n);
-        }
+#ifdef __OHOS__
+        // The application's flush call makes non-coherent writes visible.
+        if (!m.coherent) continue;
+#endif
+        sync_copy(m, 0, m.size, false);
         if (!m.coherent) {
             const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, h, 0, VK_WHOLE_SIZE};
             vk.FlushMappedMemoryRanges(m.device, 1, &all);
@@ -190,16 +412,21 @@ void from_gpu() {
     std::lock_guard g(g_memory_lock);
     for (auto& [h, m] : g_memory) {
         if (m.last.empty()) continue;
+#ifdef __OHOS__
+        // Non-coherent reads are requested explicitly. For coherent memory,
+        // the driver can only have changed storage bound for GPU writes.
+        if (!m.coherent) continue;
+        if (!g_sparse_bindings) {
+            if (m.write_begin < m.write_end)
+                sync_copy(m, m.write_begin, m.write_end - m.write_begin, true);
+            continue;
+        }
+#endif
         if (!m.coherent) {
             const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, h, 0, VK_WHOLE_SIZE};
             vk.InvalidateMappedMemoryRanges(m.device, 1, &all);
         }
-        for (size_t at = 0; at < m.size; at += kPiece) {
-            const size_t n = std::min<size_t>(kPiece, m.size - at);
-            if (!memcmp(m.host + at, m.last.data() + at, n)) continue;
-            memcpy(m.last.data() + at, m.host + at, n);
-            memcpy(m.shared + at, m.last.data() + at, n);
-        }
+        sync_copy(m, 0, m.size, true);
     }
 }
 
@@ -303,7 +530,7 @@ MapReply map(VkDevice d, VkDeviceMemory h) {
             __atomic_fetch_add(&g_copies, 1, __ATOMIC_ACQ_REL);
         }
         m.id = g_next_map++;
-        g_maps[m.id] = {m.fd, (m.size + 4095) & ~4095ull};
+        g_maps[m.id] = {m.fd, (m.size + 4095) & ~4095ull, 0};
     }
     return {(m.size + 4095) & ~4095ull, m.id, !m.coherent || !m.last.empty()};
 }
@@ -464,6 +691,15 @@ VkResult VKAPI_PTR make_graphics(VkDevice d, VkPipelineCache cache, uint32_t n, 
 
 std::mutex g_devices_lock;
 std::map<VkDevice, VkQueue> g_first;  // a queue of each device
+#ifdef __OHOS__
+std::set<VkDevice> g_maleoon;  // devices with the affected native driver
+maleoon::DescriptorLayouts g_maleoon_layouts;
+
+bool affected_device(VkDevice d) {
+    std::lock_guard g(g_devices_lock);
+    return g_maleoon.contains(d);
+}
+#endif
 
 VkResult make_device(VkPhysicalDevice pd, const VkDeviceCreateInfo& asked, VkDevice* out) {
     const auto there = host_extensions(pd);
@@ -473,7 +709,13 @@ VkResult make_device(VkPhysicalDevice pd, const VkDeviceCreateInfo& asked, VkDev
     };
     for (uint32_t i = 0; i < asked.enabledExtensionCount; ++i) {
         const std::string_view n = asked.ppEnabledExtensionNames[i];
-        if (n == "VK_KHR_swapchain" || n == "VK_KHR_swapchain_mutable_format") continue;  // ours
+        if (n == "VK_KHR_swapchain") {
+#ifdef __OHOS__
+            add("VK_OHOS_external_memory");
+#endif
+            continue;
+        }
+        if (n == "VK_KHR_swapchain_mutable_format") continue;  // ours
         if (std::none_of(std::begin(kDeviceExtensions), std::end(kDeviceExtensions), [&](const char* e) { return n == e; }) ||
             !has(there, asked.ppEnabledExtensionNames[i]))
             return VK_ERROR_EXTENSION_NOT_PRESENT;
@@ -514,6 +756,9 @@ VkResult make_device(VkPhysicalDevice pd, const VkDeviceCreateInfo& asked, VkDev
     {
         std::lock_guard g(g_devices_lock);
         g_first[*out] = q;
+#ifdef __OHOS__
+        if (maleoon::affected(of.vendorID, of.deviceID, of.driverVersion)) g_maleoon.insert(*out);
+#endif
     }
     static bool found = false;
     if (found) return VK_SUCCESS;
@@ -576,10 +821,43 @@ bool carried(Call call, Get& c, Put<false>& out, VkCommandBuffer cmd) {
     return !c.failed;
 }
 
+#ifdef __OHOS__
+bool bind_graphics(Get& c, VkCommandBuffer cmd, std::unique_ptr<maleoon::GraphicsBindings>& graphics) {
+    VkPipelineBindPoint point{};
+    VkPipelineLayout layout{};
+    uint32_t first = 0, count = 0, n = 0;
+    const VkDescriptorSet* sets = nullptr;
+    const uint32_t* offsets = nullptr;
+    c.raw(point);
+    c.raw(layout);
+    c.raw(first);
+    c.raw(count);
+    c.list(sets, count);
+    c.raw(n);
+    c.list(offsets, n);
+    if (c.failed || !vk.CmdBindDescriptorSets || (count && !sets) || (n && !offsets)) return false;
+    auto bind = [&](uint32_t first, uint32_t count, const VkDescriptorSet* sets, uint32_t n, const uint32_t* offsets) {
+        vk.CmdBindDescriptorSets(cmd, point, layout, first, count, sets, n, offsets);
+    };
+    if (point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+        if (const auto plan = g_maleoon_layouts.find(layout); plan || graphics) {
+            if (!graphics) graphics = std::make_unique<maleoon::GraphicsBindings>();
+            graphics->bind(plan, first, count, sets, n, offsets, bind);
+            return true;
+        }
+    }
+    bind(first, count, sets, n, offsets);
+    return true;
+}
+#endif
+
 bool commands(VkCommandBuffer cmd, const uint8_t* p, size_t n, VkResult& r) {
     thread_local Get c;
     thread_local Bytes none;
     Put<false> nothing(none);
+#ifdef __OHOS__
+    std::unique_ptr<maleoon::GraphicsBindings> graphics;
+#endif
     const uint8_t* end = p + n;
     while (p + 16 <= end) {
         uint64_t call, size;
@@ -591,6 +869,16 @@ bool commands(VkCommandBuffer cmd, const uint8_t* p, size_t n, VkResult& r) {
         c.clear();
         c.start(p, size_t(size));
         p += size;
+#ifdef __OHOS__
+        if (t_call == Call::CmdBindDescriptorSets) {
+            if (!bind_graphics(c, cmd, graphics)) return false;
+            continue;
+        }
+        if (graphics && (t_call == Call::CmdExecuteCommands || t_call == Call::CmdBindDescriptorSets2 ||
+                         t_call == Call::CmdPushDescriptorSet || t_call == Call::CmdPushDescriptorSet2 ||
+                         t_call == Call::CmdPushDescriptorSetWithTemplate || t_call == Call::CmdPushDescriptorSetWithTemplate2))
+            graphics->clear();
+#endif
         if (t_call == Call::BeginCommandBuffer) {
             const VkCommandBufferBeginInfo* info = nullptr;
             c.list(info, 1);
@@ -613,6 +901,24 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
     VkDevice d = nullptr;
     VkResult r = VK_SUCCESS;
     switch (call) {
+    case Call::QueueSubmit: {
+        VkQueue queue = nullptr;
+        uint32_t count = 0;
+        const VkSubmitInfo* submits = nullptr;
+        VkFence fence = 0;
+        VkBool32 upload = VK_TRUE;
+        c.handle(queue);
+        c.raw(count);
+        c.list(submits, count);
+        c.raw(fence);
+        if (c.at != c.end) c.raw(upload);
+        if (c.failed || !vk.QueueSubmit) return false;
+        if (upload) to_gpu();
+        std::lock_guard turn(g_queue);
+        r = vk.QueueSubmit(queue, count, submits, fence);
+        out.raw(said(r));
+        return true;
+    }
     case Call::EnumeratePhysicalDevices: {
         VkPhysicalDevice all[16];
         uint32_t n = 16;
@@ -675,14 +981,84 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
                 if (i->second.device == d) drop(i->second), i = g_memory.erase(i);
                 else ++i;
             }
+#ifdef __OHOS__
+            std::erase_if(g_buffer_access, [d](const auto& b) { return b.second.device == d; });
+#endif
         }
         {
             std::lock_guard g(g_devices_lock);
             g_first.erase(d);
+#ifdef __OHOS__
+            g_maleoon.erase(d);
+#endif
         }
+#ifdef __OHOS__
+        g_maleoon_layouts.drop_device(d);
+#endif
         vk.DestroyDevice(d, nullptr);
         return true;
     }
+#ifdef __OHOS__
+    case Call::CreateShaderModule: {
+        const VkShaderModuleCreateInfo* info = nullptr;
+        VkShaderModule* module = nullptr;
+        c.handle(d);
+        c.list(info, 1);
+        c.room(module, 1);
+        if (c.failed || !info || !module || !vk.CreateShaderModule) return false;
+        auto code = affected_device(d) && !(info->codeSize & 3) ? maleoon::unnamed_colors(info->pCode, info->codeSize / 4) : std::vector<uint32_t>{};
+        auto ci = *info;
+        if (!code.empty()) ci.codeSize = code.size() * 4, ci.pCode = code.data();
+        r = vk.CreateShaderModule(d, &ci, nullptr, module);
+        out.raw(said(r));
+        out.list(module, 1);
+        return true;
+    }
+    case Call::CreateDescriptorSetLayout: {
+        const VkDescriptorSetLayoutCreateInfo* info = nullptr;
+        VkDescriptorSetLayout* layout = nullptr;
+        c.handle(d);
+        c.list(info, 1);
+        c.room(layout, 1);
+        if (c.failed || !info || !layout || !vk.CreateDescriptorSetLayout) return false;
+        r = vk.CreateDescriptorSetLayout(d, info, nullptr, layout);
+        if (r == VK_SUCCESS && affected_device(d)) g_maleoon_layouts.create_set(d, *layout, *info);
+        out.raw(said(r));
+        out.list(layout, 1);
+        return true;
+    }
+    case Call::CreatePipelineLayout: {
+        const VkPipelineLayoutCreateInfo* info = nullptr;
+        VkPipelineLayout* layout = nullptr;
+        c.handle(d);
+        c.list(info, 1);
+        c.room(layout, 1);
+        if (c.failed || !info || !layout || !vk.CreatePipelineLayout) return false;
+        r = vk.CreatePipelineLayout(d, info, nullptr, layout);
+        if (r == VK_SUCCESS && affected_device(d)) g_maleoon_layouts.create_layout(d, *layout, *info);
+        out.raw(said(r));
+        out.list(layout, 1);
+        return true;
+    }
+    case Call::DestroyDescriptorSetLayout: {
+        VkDescriptorSetLayout layout{};
+        c.handle(d);
+        c.raw(layout);
+        if (c.failed || !vk.DestroyDescriptorSetLayout) return false;
+        if (affected_device(d)) g_maleoon_layouts.drop_set(layout);
+        vk.DestroyDescriptorSetLayout(d, layout, nullptr);
+        return true;
+    }
+    case Call::DestroyPipelineLayout: {
+        VkPipelineLayout layout{};
+        c.handle(d);
+        c.raw(layout);
+        if (c.failed || !vk.DestroyPipelineLayout) return false;
+        if (affected_device(d)) g_maleoon_layouts.drop_layout(layout);
+        vk.DestroyPipelineLayout(d, layout, nullptr);
+        return true;
+    }
+#endif
     case Call::GetDeviceQueue2: {
         const VkDeviceQueueInfo2* info = nullptr;
         c.handle(d);
@@ -697,13 +1073,41 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
     case Call::CreateBuffer: {
         const VkBufferCreateInfo* info = nullptr;
         VkBuffer b = 0;
+        VkBuffer* output = nullptr;
         c.handle(d);
         c.list(info, 1);
+        c.room(output, 1);
         if (c.failed || !info) return false;
+        // The generated request includes output space before the private tag.
+        if (c.at != c.end) {
+            VkBool32 native = VK_FALSE;
+            c.raw(native);
+            if (c.failed || !native) return false;
+            NativePresentReply reply{};
+#ifdef __OHOS__
+            const uint64_t size = (info->size + 4095) & ~4095ull;
+            if (info->size && info->size <= INT32_MAX && size <= INT32_MAX) {
+                int fd = host_native_present(d, size, reply.buffer, reply.memory);
+                if (fd >= 0) {
+                    std::lock_guard g(g_memory_lock);
+                    const uint32_t id = g_next_map++;
+                    auto& m = g_memory[reply.memory];
+                    m.device = d, m.size = size, m.fd = fd, m.id = id;
+                    g_maps[id] = {fd, size, kNativePresent};
+                    reply.size = size, reply.id = id;
+                }
+            }
+#endif
+            out.raw(reply);
+            return true;
+        }
         VkBufferCreateInfo ci = *info;
         const VkExternalMemoryBufferCreateInfo ex{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, ci.pNext, uint32_t(g_kind)};
         if (g_way != Way::Copies && !(ci.flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT)) ci.pNext = &ex;
         r = vk.CreateBuffer(d, &ci, nullptr, &b);
+#ifdef __OHOS__
+        if (r == VK_SUCCESS) buffer_created(d, b, *info);
+#endif
         out.raw(r);
         const VkBuffer* made = &b;
         out.list(made, 1);
@@ -751,14 +1155,18 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
         c.list(all, n);
         if (c.failed || !all) return false;
         const bool in = call == Call::InvalidateMappedMemoryRanges;
-        in ? from_gpu() : to_gpu();
+        std::lock_guard g(g_memory_lock);
         for (uint32_t i = 0; i < n; ++i) {
-            {
-                std::lock_guard g(g_memory_lock);
-                auto m = g_memory.find(all[i].memory);
-                if (m == g_memory.end() || m->second.coherent || !m->second.host || !m->second.last.empty()) continue;
-            }
-            in ? vk.InvalidateMappedMemoryRanges(d, 1, &all[i]) : vk.FlushMappedMemoryRanges(d, 1, &all[i]);
+            const auto& range = all[i];
+            auto found = g_memory.find(range.memory);
+            if (found == g_memory.end()) continue;
+            auto& m = found->second;
+            if (!m.host || range.offset >= m.size) continue;
+            const auto bytes = range.size == VK_WHOLE_SIZE ? m.size - range.offset : range.size;
+            if (bytes > m.size - range.offset) continue;
+            if (in && !m.coherent) vk.InvalidateMappedMemoryRanges(d, 1, &range);
+            sync_copy(m, range.offset, bytes, in);
+            if (!in && !m.coherent) vk.FlushMappedMemoryRanges(d, 1, &range);
         }
         return true;
     }
@@ -808,14 +1216,19 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
         const VkFence* all = nullptr;
         VkBool32 every = 0;
         uint64_t time = 0;
+        VkBool32 sync_all = VK_TRUE;
         c.handle(d);
         c.raw(n);
         c.list(all, n);
         c.raw(every);
         c.raw(time);
+        if (c.at != c.end) c.raw(sync_all);
         if (c.failed) return false;
         r = vk.WaitForFences(d, n, all, every, time);
-        if (r == VK_SUCCESS) from_gpu(), came(d, n, all, every);
+        if (r == VK_SUCCESS) {
+            if (sync_all) from_gpu();
+            came(d, n, all, every);
+        }
         out.raw(r);
         return true;
     }
@@ -865,7 +1278,26 @@ bool run(Call call, Get& c, Put<false>& out) {
         ~In() { if (counts) --g_calls; }
     } in;
     t_call = call;
-    if (call == Call::QueueSubmit || call == Call::QueueSubmit2) to_gpu();
+#ifdef __OHOS__
+    if (call == Call::BindBufferMemory || call == Call::BindBufferMemory2 ||
+        call == Call::BindImageMemory || call == Call::BindImageMemory2)
+        track_bindings(call, c);
+    if (call == Call::DestroyBuffer || call == Call::QueueBindSparse) {
+        std::lock_guard g(g_memory_lock);
+        if (call == Call::DestroyBuffer) {
+            Get args;
+            args.start(c.at, c.end - c.at);
+            args.number();  // the device
+            VkBuffer buffer = 0;
+            args.raw(buffer);
+            if (!args.failed) g_buffer_access.erase(buffer);
+        } else {
+            // Sparse resources can change their backing without either bind call.
+            g_sparse_bindings = true;
+        }
+    }
+#endif
+    if (call == Call::QueueSubmit2) to_gpu();
     bool done = false;
     if (!own(call, c, out, done)) return false;
     if (!done && !carried(call, c, out, nullptr)) return false;
@@ -910,7 +1342,13 @@ void serve(Channel& ch) {
                 c.clear();
                 c.start(asked.data(), asked.size());
                 const uint64_t call = c.number();
-                if (call >= uint64_t(Call::Count) || !run(Call(call), c, out)) {
+                bool ok;
+#ifdef __OHOS__
+                if (call == kDirect3D12Call) ok = direct3d12(c, out);
+                else
+#endif
+                ok = call < uint64_t(Call::Count) && run(Call(call), c, out);
+                if (!ok) {
                     if (call < uint64_t(Call::Count)) fprintf(stderr, "[vulkan] %s was not understood\n", kNames[call]);
                     answer.clear();
                     out.number(0);
@@ -934,12 +1372,13 @@ void serve(Channel& ch) {
     }
 }
 
-void give_descriptor(const MapRequest& r) {
+void give_descriptor(int socket, const MapRequest& r) {
     uint32_t id = 0;
     int fd = -1;
     {
         std::lock_guard g(g_memory_lock);
-        if (auto i = g_maps.find(r.id); i != g_maps.end() && i->second.second == r.size) id = r.id, fd = dup(i->second.first);
+        if (auto i = g_maps.find(r.id); i != g_maps.end() && i->second.size == r.size && i->second.flags == r.flags)
+            id = r.id, fd = dup(i->second.fd);
     }
     iovec io{&id, sizeof id};
     alignas(cmsghdr) char room[CMSG_SPACE(sizeof(int))] = {};
@@ -957,7 +1396,7 @@ void give_descriptor(const MapRequest& r) {
     } else {
         id = 0;
     }
-    sendmsg(kSocketFd, &m, MSG_NOSIGNAL);
+    sendmsg(socket, &m, MSG_NOSIGNAL);
     if (fd >= 0) close(fd);
 }
 
@@ -978,18 +1417,17 @@ void give_descriptor(const MapRequest& r) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
-    if (argc > 1 && !strcmp(argv[1], "--probe")) {
-        if (!host_start(false)) return puts("no"), 1;
-        host_describe();
-        return puts("ok"), 0;
-    }
+int pocketnt_vulkan_run(int socket_fd, int memory_fd) {
     if (const char* v = getenv("POCKETNT_VK_DIAG")) g_say = *v == '1';
-    void* p = mmap(nullptr, kSharedBytes, PROT_READ | PROT_WRITE, MAP_SHARED, kMemoryFd, 0);
+    void* p = mmap(nullptr, kSharedBytes, PROT_READ | PROT_WRITE, MAP_SHARED, memory_fd, 0);
     if (p == MAP_FAILED) return 1;
     auto* header = static_cast<Header*>(p);
     auto* channels = reinterpret_cast<Channel*>(static_cast<uint8_t*>(p) + kHeaderBytes);
     header->version = kProtocolVersion;
+#ifdef __OHOS__
+    header->features = kNativePresent;
+    if (open_direct3d12()) header->features |= kDirect3D12;
+#endif
     const bool good = host_start(true);
     g_unproven = good && host_counted();
     struct sigaction s {};
@@ -1006,10 +1444,19 @@ int main(int argc, char** argv) {
     if (!good) return 1;
     for (;;) {
         MapRequest r;
-        const ssize_t n = recv(kSocketFd, &r, sizeof r, 0);
+        const ssize_t n = recv(socket_fd, &r, sizeof r, 0);
         if (n < 0 && errno == EINTR) continue;
         if (n != sizeof r) break;  // the program has ended
-        give_descriptor(r);
+        give_descriptor(socket_fd, r);
     }
     end();
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && !strcmp(argv[1], "--probe")) {
+        if (!host_start(false)) return puts("no"), 1;
+        host_describe();
+        return puts("ok"), 0;
+    }
+    return pocketnt_vulkan_run(kSocketFd, kMemoryFd);
 }

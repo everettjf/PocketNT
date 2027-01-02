@@ -5,6 +5,9 @@
 #else
 #include <vulkan/vulkan.h>
 #endif
+#ifdef __OHOS__
+#include "../common/ohos_memory.hpp"
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -61,3 +64,19 @@ void host_describe() {
     std::printf("gpu %s\nvulkan %u.%u.%u\n", p.deviceName, VK_API_VERSION_MAJOR(p.apiVersion), VK_API_VERSION_MINOR(p.apiVersion),
                 VK_API_VERSION_PATCH(p.apiVersion));
 }
+
+#ifdef __OHOS__
+int host_native_present(void* device, uint64_t size, uint64_t& buffer, uint64_t& memory) {
+    auto d = static_cast<VkDevice>(device);
+    auto props = reinterpret_cast<PFN_vkGetNativeBufferPropertiesOHOS>(vkGetDeviceProcAddr(d, "vkGetNativeBufferPropertiesOHOS"));
+    pnt_ohos::SharedBuffer shared;
+    const char* why = nullptr;
+    const int fd = pnt_ohos::share_buffer(d, props, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, shared, why);
+    if (fd < 0) return -1;
+    // Only win32k reads this mapping after the copy fence has signaled.
+    munmap(shared.map, size);
+    buffer = uint64_t(uintptr_t(shared.buffer));
+    memory = uint64_t(uintptr_t(shared.memory));
+    return fd;
+}
+#endif

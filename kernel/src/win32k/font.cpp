@@ -22,25 +22,29 @@
 
 namespace pn::win32k {
 
-FontFile::~FontFile() {
-    if (base_) munmap(const_cast<u8*>(base_), size_);
-}
-
-std::shared_ptr<FontFile> FontFile::open(const std::string& host_path, u32 face_index) {
-    // One in memory by its descriptor: Android lets no app open such a file once more.
-    int fd = host_path.starts_with(kFontInMemory) ? fcntl(std::atoi(host_path.c_str() + kFontInMemory.size()), F_DUPFD_CLOEXEC, 0)
-                                                  : ::open(host_path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return nullptr;
-    struct stat stt{};
-    fstat(fd, &stt);
-    void* p = mmap(nullptr, stt.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);
-    if (p == MAP_FAILED) return nullptr;
+std::shared_ptr<FontFile> FontFile::open(const std::string& host_path, u32 face_index,
+                                         std::shared_ptr<const u8[]> memory, size_t size) {
     auto f = std::make_shared<FontFile>();
-    f->base_ = static_cast<const u8*>(p);
-    f->size_ = stt.st_size;
+    if (memory) {
+        f->base_ = std::move(memory);
+        f->size_ = size;
+    } else {
+        int fd = open_file_data(host_path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return nullptr;
+        struct stat stt{};
+        if (fstat(fd, &stt) != 0 || stt.st_size <= 0) {
+            ::close(fd);
+            return nullptr;
+        }
+        size = static_cast<size_t>(stt.st_size);
+        void* p = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+        ::close(fd);
+        if (p == MAP_FAILED) return nullptr;
+        f->base_.reset(static_cast<const u8*>(p), [size](const u8* data) { munmap(const_cast<u8*>(data), size); });
+        f->size_ = size;
+        f->written = nt_time(stt.st_mtim);
+    }
     f->path = host_path;
-    f->written = nt_time(stt.st_mtim);
     f->index = face_index;
     u32 dir = 0;
     if (f->u32_(0) == 0x74746366) {  // 'ttcf'
@@ -823,7 +827,7 @@ const std::vector<std::shared_ptr<FontFile>>& all_fonts() { return font_list(); 
 
 static std::mutex g_added_mu;
 
-int add_fonts(const std::string& host_path, u32 flags) {
+int add_fonts(const std::string& host_path, u32 flags, std::shared_ptr<const u8[]> memory, size_t size) {
     std::lock_guard lk(g_added_mu);
     auto& list = font_list();
     const u32 way = flags >> 4 & 3;
@@ -831,11 +835,11 @@ int add_fonts(const std::string& host_path, u32 flags) {
     for (auto& f : list)
         if (f->path == host_path) ++f->added[way], ++n;
     if (n) return n;
-    auto first = FontFile::open(host_path, 0);
+    auto first = FontFile::open(host_path, 0, memory, size);
     if (!first || !first->num_glyphs || first->families.empty()) return 0;
     const u32 count = first->u32_(0) == 0x74746366 ? std::min(first->u32_(8), 16u) : 1;
     for (u32 i = 0; i < count && list.size() < list.capacity(); ++i)
-        if (auto f = i ? FontFile::open(host_path, i) : first) ++f->added[way], list.push_back(f), ++n;
+        if (auto f = i ? FontFile::open(host_path, i, memory, size) : first) ++f->added[way], list.push_back(f), ++n;
     return n;
 }
 

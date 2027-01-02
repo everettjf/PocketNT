@@ -100,4 +100,14 @@ inline std::vector<VkFormat> formats_of_views(uint32_t dxgi) {
     return all;
 }
 
+// DXGI typeless parents and their typed views share a sample-count mask.
+inline uint32_t multisample_family(uint32_t dxgi) {
+    static constexpr uint8_t first[] = {1, 5, 9, 15, 19, 23, 26, 27, 33, 39, 44, 48, 53, 60, 65};
+    for (unsigned i = 1; i < sizeof first; ++i)
+        if (dxgi < first[i]) return first[i - 1];
+    if (dxgi == 87 || dxgi == 91) return 90;
+    if (dxgi == 88 || dxgi == 93) return 92;
+    return dxgi;
+}
+
 }  // namespace gpu

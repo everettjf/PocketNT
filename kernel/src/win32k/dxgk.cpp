@@ -34,6 +34,9 @@
 #include "dcomp.hpp"
 #include "dxgk.hpp"
 #include "gpu.hpp"
+#ifdef __OHOS__
+#include "opengl.hpp"
+#endif
 #include "vulkan.hpp"
 #include "video.hpp"
 #include "draw.hpp"
@@ -1688,6 +1691,9 @@ NTSYS(NtGdiDdDDIEscape) {
     // WARP, about to use an allocation {what, hAllocation} that it has opened and not made.
     if ((code == 0 || code == 0xD) && size == 8) return find(gp<u32>(data)[1], Object::Allocation) ? st::SUCCESS : st::INVALID_PARAMETER;
     if (code == 4) return st::SUCCESS;
+#ifdef __OHOS__
+    if (code == ::pntgl::kMagic && vulkan_available()) return opengl_escape(data, size);
+#endif
     if (*gp<u32>(p) == kGpu && have_gpu() && code == ::gpu::Escape::kMagic && size >= sizeof(::gpu::Escape))
         return gpu_escape(*gp<::gpu::Escape>(data));
     if (*gp<u32>(p) == kGpu && have_gpu() && vulkan_available() && code == ::pntvk::Escape::kMagic && size >= sizeof(::pntvk::Escape))

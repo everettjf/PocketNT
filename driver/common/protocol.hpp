@@ -37,6 +37,12 @@ struct DirectFrame {
 constexpr u32 kDirectTail = 0x80000000;
 constexpr u32 direct_tail(u32 bytes) { return (bytes + 63) & ~63u; }
 
+constexpr u32 kPerFormatSamples = 1;
+constexpr u32 kLocalUavBuffers = 1;  // Header::buffer_caps
+constexpr u32 kLocalBuffer = 1u << 31;  // BufferCmd::bind; at is optional initial data
+constexpr u32 kDxgiFormats = 192;
+struct MultisampleCaps { u8 target, load; };
+
 struct Header {
     volatile u32 head;       // bytes written, ever
     volatile u32 tail;       // bytes read, ever
@@ -49,7 +55,7 @@ struct Header {
     u32 max_samples;         // bits: 2, 4, 8
     u32 level_11_1;          // the GPU has what feature level 11.1 asks for
     u64 timestamp_frequency;
-    u8 formats[192];         // Features of each DXGI format
+    u8 formats[kDxgiFormats];  // Features of each DXGI format
     u32 wireframe;           // it draws only the edges of triangles if told so
     u32 loads;               // shaders can read what they write to whatever its format
     volatile u32 answers, answer;  // Remote: how many arenas were asked for and answered, and the number of the last one or 0
@@ -61,6 +67,9 @@ struct Header {
     DirectFrame direct_read;
     u32 older;  // the kernel, before it starts this: the driver draws right only without the newer ways (DeviceInfo)
     volatile u32 crossed;  // how many textures of this program other processes have been given (Exchange)
+    u32 sample_caps_version;
+    MultisampleCaps samples[kDxgiFormats];  // optional per-format masks, using the same bits as max_samples
+    u32 buffer_caps;
 };
 // A texture that more than one process has: each has an image of its own, and what one draws goes to the others through this memory.
 // It begins with what somebody needs who opens the texture, and has the keyed mutex. Only processors use it: few drivers for phones
@@ -80,6 +89,7 @@ struct Exchange {
     u64 key, fence;
     u8 data[512];                // of Direct3D for the mutex
 };
+static_assert(sizeof(Header) <= kHeader);
 enum Features : u8 { Sampled = 1, Target = 2, Blendable = 4, Depth = 8, Vertex = 16, Storage = 32, NoBuffers = 64, Filtered = 128 };
 
 // D3DKMTEscape on the GPU adapter: driver-private data for the kernel.

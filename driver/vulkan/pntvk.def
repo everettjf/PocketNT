@@ -3,3 +3,7 @@ EXPORTS
     vk_icdNegotiateLoaderICDInterfaceVersion
     vk_icdGetInstanceProcAddr
     vk_icdGetPhysicalDeviceProcAddr
+    pntDirect3D12Call
+    pntDirect3D12Upload
+    pntDirect3D12Present
+    pntDirect3D12Extent

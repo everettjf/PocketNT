@@ -289,7 +289,7 @@ static void random_from_timer(u64 pc, u32 mrs) {
     const u32 less = *gp<u32>(pc + 4), both = *gp<u32>(pc + 8), n = less & 31, rt = mrs & 31;
     if ((less & 0xFFFFFC00) != 0x51000400) return;                                      // sub wN, w?, #1
     if (both != (0x0A000000 | rt << 16 | n << 5 | n) && both != (0x0A000000 | n << 16 | rt << 5 | n)) return;  // and wN, wN, wT
-    change_code(pc, 0xD53BE040 | rt);                                                     // mrs xT, CNTVCT_EL0
+    change_code(pc, mrs, 0xD53BE040 | rt);                                                // mrs xT, CNTVCT_EL0
 }
 
 // Windows lets user mode read (and a few runtimes write/probe) several ARM64 system registers

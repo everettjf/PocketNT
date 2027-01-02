@@ -4,6 +4,7 @@
 
 This takes a macOS or Linux computer with the Android NDK, SDK build tools, CMake, Ninja,
 [Zig](https://ziglang.org), [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (for the ARM64EC 64-bit graphics and audio drivers; release builds need it, others fall back to Zig's x64), Python 3 and a JDK.
+The APK is compiled against Android SDK Platform 37.0 for the absolute touchpad capture API.
 
 ```bash
 git clone https://github.com/everettjf/PocketNT.git && cd PocketNT
@@ -448,6 +449,20 @@ SIGN_AS="Developer ID Application: …" ./scripts/pack_macos.sh
 
 GitHub does nothing of this: its Macs offer no virtual machines. Build and test it on yours: `./scripts/test_macos.sh DIR` those of the command, and
 `BUSYBOX=FILE ./scripts/test_macos.sh DIR guest` the guest tests, where DIR is the unpacked archive after `setup.sh`.
+
+### HarmonyOS
+
+On HarmonyOS phones, tablets and 2-in-1 devices, `ohos/` holds the PocketNT host ([ohos.md](ohos.md)), built with the HarmonyOS
+Native SDK and DevEco's command line tools, and with Zig for the Windows components as on every host:
+
+```bash
+ohos/build_app.sh release       # build/ohos/hap/PocketNT-release-unsigned.hap
+ohos/sign_app.sh VERSION hap    # signed, with SIGNING_PROFILE; VERSION at least the installed one
+hdc install -r build/ohos/hap/PocketNT-release-signed.hap
+```
+
+[The HarmonyOS guest tests](ohos.md#for-developers) use a test HAP and a separate Windows installation. The app starts
+each test's kernel in a native child process. `ohos/README.md` has the rest.
 
 `OLD_LINUX=1 ./scripts/test_device.sh` runs the tests without what Linux got after 4.14, as on many phones with Android 10 to 12
 (`kernel/src/oldlinux.hpp`).

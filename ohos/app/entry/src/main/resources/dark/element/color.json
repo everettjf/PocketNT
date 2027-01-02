@@ -1,0 +1,15 @@
+{
+  "color": [
+    {"name": "workspace_background", "value": "#202020"},
+    {"name": "workspace_surface", "value": "#2C2C2C"},
+    {"name": "workspace_ink", "value": "#FFFFFF"},
+    {"name": "workspace_secondary", "value": "#C5C5C5"},
+    {"name": "workspace_line", "value": "#50FFFFFF"},
+    {"name": "workspace_control", "value": "#2B2B2B"},
+    {"name": "workspace_hero", "value": "#203734"},
+    {"name": "workspace_accent", "value": "#4CC2FF"},
+    {"name": "workspace_on_accent", "value": "#00202E"},
+    {"name": "setup_button", "value": "#3A3A3A"},
+    {"name": "setup_warning", "value": "#F2A541"}
+  ]
+}

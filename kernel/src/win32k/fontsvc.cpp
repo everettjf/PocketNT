@@ -1,11 +1,8 @@
 // Font services: enumeration, metrics, character maps, table data, glyph bitmaps.
-#include <sys/mman.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <new>
 
 #include "../boot.hpp"
 #include "../fs.hpp"
@@ -619,19 +616,26 @@ NTSYS(NtGdiRemoveFontResourceW) {
     return any;
 }
 
-// (memory, bytes, design vector, its size, how many*) -> a handle: here the descriptor of a file in memory, which stays, as
-// the font's name in the lists.
+// The caller can release its buffer on return. All faces share a copy,
+// which avoids reopening a memory file under the host's sandbox.
+constexpr u32 kMemoryFontFlags = 0x30;  // FR_PRIVATE | FR_NOT_ENUM
 NTSYS(NtGdiAddFontMemResourceEx) {
-    const u64 from = c.arg(0), size = c.arg32(1);
-    if (!size || !AddressSpace::get().readable(from, size)) return 0;
-    const int fd = static_cast<int>(syscall(SYS_memfd_create, "font", MFD_CLOEXEC));
-    if (fd < 0) return 0;
-    int n = pwrite(fd, gp<void>(from), size, 0) == static_cast<ssize_t>(size) ? add_fonts(std::string(kFontInMemory) + std::to_string(fd), 0) : 0;
-    if (c.arg(4)) *gp<u32>(c.arg(4)) = static_cast<u32>(n);
-    if (!n) return ::close(fd), 0;
-    return static_cast<u64>(fd) + 0x10000;
+    const u64 from = c.arg(0), count = c.arg(4);
+    const u32 size = c.arg32(1);
+    auto& vm = AddressSpace::get();
+    if (!size || !vm.readable(from, size) || (count && !vm.writable(count, sizeof(u32)))) return 0;
+    std::shared_ptr<u8[]> copy(new (std::nothrow) u8[size]);
+    if (!copy) return 0;
+    std::memcpy(copy.get(), gp<void>(from), size);
+    static std::atomic<u64> next{0x10000};
+    const u64 handle = next.fetch_add(1, std::memory_order_relaxed);
+    const int faces = add_fonts(std::string(kFontInMemory) + std::to_string(handle), kMemoryFontFlags, std::move(copy), size);
+    if (count) *gp<u32>(count) = static_cast<u32>(faces);
+    return faces ? handle : 0;
 }
-NTSYS(NtGdiRemoveFontMemResourceEx) { return remove_fonts(std::string(kFontInMemory) + std::to_string(static_cast<i64>(c.arg(0)) - 0x10000), 0); }
+NTSYS(NtGdiRemoveFontMemResourceEx) {
+    return remove_fonts(std::string(kFontInMemory) + std::to_string(c.arg(0)), kMemoryFontFlags);
+}
 
 // What GetFontResourceInfoW asks: (names, characters, files, bytes there are, bytes there would be*, buffer, what).
 NTSYS(NtGdiGetFontResourceInfoInternalW) {

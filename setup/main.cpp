@@ -302,6 +302,11 @@ int thread_count() {
 }
 
 const Wim::Edition& edition(const Wim& wim, const char* index) {
+    if (std::strcmp(index, "auto") == 0) {
+        for (const auto& item : wim.editions())
+            if (item.id == "Professional" && item.architecture == 12 && item.kind == "Client") return item;
+        fail("The image does not contain Windows Pro for ARM64.");
+    }
     for (auto& e : wim.editions())
         if (e.index == std::atoi(index)) {
             // The kernel runs the Windows of its own processor. On a computer of another kind this makes roots for both.
@@ -515,7 +520,11 @@ int run(int argc, char** argv) {
 }  // namespace
 }  // namespace setup
 
+#ifdef __OHOS__
+int pntsetup_main(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     try {
         return setup::run(argc, argv);
     } catch (const setup::Error& e) {

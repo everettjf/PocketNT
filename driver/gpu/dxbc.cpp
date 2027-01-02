@@ -120,7 +120,7 @@ private:
         u32 parts = 1;  // of a typed buffer
         u32 counter = 0;
     };
-    std::map<u32, u32> cbs_, samplers_;
+    std::map<u32, u32> cbs_, samplers_, white_border_;
     std::map<u32, Resource> srvs_, uavs_, groups_;
     std::map<u32, u32> uav_use_;  // 1 read, 2 atomic, 4 its counter
     u32 icb_ = 0, icb_rows_ = 0;  // one more row than that: zeros, for what is outside
@@ -546,9 +546,24 @@ private:
         }
         return v;
     }
+    u32 blend_args_ = 0, blend_input_ = 0;
+    u32 blend_argument(u32 i) {
+        if (!blend_args_) {
+            const u32 block = m_.own_type(OpTypeStruct, {m_.f32(4), m_.uint(), m_.uint(), m_.uint()});
+            m_.decorate(block, Block);
+            m_.decorate_member(block, 0, Offset, {0});
+            for (u32 j = 1; j < 4; ++j) m_.decorate_member(block, j, Offset, {12 + 4 * j});
+            blend_args_ = m_.global(PushConstant, block);
+        }
+        const u32 ty = i ? m_.uint() : m_.f32(4);
+        const u32 address = m_.op(OpAccessChain, m_.pointer(PushConstant, ty), {blend_args_, m_.cu(i)});
+        return m_.op(OpLoad, ty, {address});
+    }
+
     u32 builtin_uint(u32 b) {
         if (inner_ && b == BPrimitiveId) return get(primitive_);
         if (inner_ && b == BInvocationId) return get(copy_);
+        if (b == BPrimitiveId && stage_ == Stage::Pixel && key_.signed_blend.op) return blend_argument(1);
         u32 v = builtin(b, Input, m_.sint(), true);
         if (b == BPrimitiveId && stage_ == Stage::Pixel) m_.cap(g_no_geometry ? 3 : 2);  // Geometry, or Tessellation: either will do
         return m_.op(OpBitcast, m_.uint(), {m_.op(OpLoad, m_.sint(), {v})});
@@ -566,7 +581,7 @@ private:
         if (r.var || r.link) return r;
         T t = stage_ == Stage::Vertex && i < 32 ? T(key_.in[i] == 1 ? U : key_.in[i] == 2 ? I : F) : F;
         r.link_type = t;
-        if (inner_) {
+        if (inner_ || key_.stepped.contains(i)) {
             r.var = m_.global(Private, m_.f32(4));
             return r;
         }
@@ -613,7 +628,9 @@ private:
             return r;
         }
         bool linked = r.system.empty() || r.plain || key_.link_all || stage_ == Stage::Hull;
-        if (linked) {
+        const bool weighted = stage_ == Stage::Pixel && i < 2 && (key_.source_rgb || key_.source_alpha);
+        const bool blending = stage_ == Stage::Pixel && key_.signed_blend.op;
+        if (linked && !((weighted || blending) && i == 1)) {
             u32 ty = type(t, 4);
             if (stage_ == Stage::Hull) ty = m_.array(ty, std::max(out_points_, 1u));
             r.link = m_.global(Output, ty);
@@ -627,7 +644,8 @@ private:
             info_.outputs |= 1u << (i & 31);
         }
         if (stage_ == Stage::Hull) return r;
-        bool direct = r.system.empty() && t == F && !index_out_ && key_.so.empty();
+        const bool packed = stage_ == Stage::Pixel && i < 8 && (key_.signed_targets >> i & 1);
+        bool direct = !packed && !weighted && r.system.empty() && t == F && !index_out_ && key_.so.empty();
         if (direct) {
             r.var = r.link;
             r.storage = Output;
@@ -658,6 +676,53 @@ private:
         return m_.op(OpLoad, m_.f32(), {q});
     }
 
+    u32 indirect_arguments_ = 0, indirect_first_ = 0;
+    std::map<u32, u32> instance_buffers_;
+
+    u32 indirect_parameter(bool vertex) {
+        if (!indirect_arguments_) {
+            indirect_arguments_ = m_.global(StorageBuffer, words_block(true));
+            slot(Kind::Arguments, Buffer, 0, kArguments, indirect_arguments_);
+        }
+        // Both packet types put the vertex offset immediately before firstInstance.
+        if (vertex) return word(indirect_arguments_, m_.cu(key_.first_instance - 1));
+        if (!indirect_first_) indirect_first_ = word(indirect_arguments_, m_.cu(key_.first_instance));
+        return indirect_first_;
+    }
+
+    u32 stepped_input(const SteppedInput& e) {
+        if (!e.bytes) return m_.null(m_.f32(4));
+        const auto& a = e.attribute;
+        auto& buffer = instance_buffers_[a.binding];
+        if (!buffer) {
+            buffer = m_.global(StorageBuffer, words_block(true));
+            slot(Kind::Instance, Buffer, a.binding, kInstances, buffer);
+        }
+        const auto first = indirect_parameter(false);
+        auto index = first;
+        if (a.step) {
+            const auto instance = m_.op(OpBitcast, m_.uint(), {m_.op(OpLoad, m_.sint(), {builtin(BInstanceIndex, Input, m_.sint())})});
+            const auto relative = u(OpISub, instance, first);
+            index = u(OpIAdd, first, u(OpUDiv, relative, m_.cu(a.step)));
+        }
+        const auto words = m_.op(OpArrayLength, m_.uint(), {buffer, 0});
+        const auto end = u(OpISub, u(OpShiftLeftLogical, words, m_.cu(2)), m_.cu(e.padding));
+        auto at = m_.cu(a.offset);
+        u32 valid = 0;
+        if (e.stride) {
+            const auto room = u(OpISub, end, m_.cu(a.offset + e.bytes));
+            const auto last = u(OpUDiv, room, m_.cu(e.stride));
+            valid = is_true(OpULessThanEqual, index, last);
+            if (a.step) valid = m_.op(OpLogicalAnd, m_.bool_(), {valid, is_true(OpUGreaterThanEqual, index, first)});
+            at = u(OpIAdd, at, u(OpIMul, choose(valid, index, m_.cu(0)), m_.cu(e.stride)));
+        }
+        const u32 alignment = a.shape == Attribute::Even ? a.bits / 8 : 4;
+        const auto value = attribute(a, buffer, at, end, ((a.offset | e.stride) % alignment) != 0);
+        if (!valid) return value;
+        const auto vec = m_.f32(4);
+        return m_.op(OpSelect, vec, {m_.op(OpCompositeConstruct, m_.bool_(4), {valid, valid, valid, valid}), value, m_.null(vec)});
+    }
+
     void load_inputs() {
         if (arrayed_input()) {
             if (in_array_)
@@ -671,6 +736,8 @@ private:
         }
         for (auto& [i, r] : in_) {
             if (arrayed_input()) break;
+            if (const auto e = key_.stepped.find(i); e != key_.stepped.end())
+                m_.put(OpStore, {r.var, stepped_input(e->second)});
             if (r.link && r.var != r.link) {
                 u32 v = m_.op(OpLoad, type(T(r.link_type), 4), {r.link});
                 m_.put(OpStore, {r.var, as(v, T(r.link_type), F, 4)});
@@ -693,10 +760,17 @@ private:
                         break;
                     }
                     bool vertex = s.name == N_VERTEX_ID;
-                    m_.cap(4427);  // DrawParameters
                     u32 a = m_.op(OpLoad, m_.sint(), {builtin(vertex ? BVertexIndex : BInstanceIndex, Input, m_.sint())});
-                    u32 b = m_.op(OpLoad, m_.sint(), {builtin(vertex ? BBaseVertex : BBaseInstance, Input, m_.sint())});
-                    one(m_.op(OpISub, m_.sint(), {a, b}));
+                    u32 b;
+                    if (key_.first_instance) b = m_.op(OpBitcast, m_.sint(), {indirect_parameter(vertex)});
+                    else {
+                        m_.cap(4427);  // DrawParameters
+                        b = m_.op(OpLoad, m_.sint(), {builtin(vertex ? BBaseVertex : BBaseInstance, Input, m_.sint())});
+                    }
+                    u32 id = m_.op(OpISub, m_.sint(), {a, b});
+                    if (key_.split_primitive_ids)
+                        id = m_.op(OpIAdd, m_.sint(), {id, m_.op(OpBitcast, m_.sint(), {blend_argument(vertex ? 2 : 3)})});
+                    one(id);
                     break;
                 }
                 case N_PRIMITIVE_ID: one(builtin_uint(BPrimitiveId)); break;
@@ -763,6 +837,93 @@ private:
         return per_vertex_ ? m_.op(OpAccessChain, m_.pointer(Output, m_.f32(4)), {per_vertex_, m_.cu(0)}) : builtin(BPosition, Output, m_.f32(4));
     }
 
+    u32 weighted_source(u32 source) {
+        const u32 vec = m_.f32(4), zero = m_.null(vec), one = m_.splat(m_.cf(1), vec, 4);
+        u32 second = zero;
+        if (const auto it = out_.find(1); it != out_.end()) {
+            const u32 from = out_array_ ? m_.op(OpAccessChain, m_.pointer(Private, vec), {out_array_, m_.cu(1)}) : it->second.var;
+            second = m_.op(OpLoad, vec, {from});
+        }
+        if (key_.source_unorm) {
+            source = m_.glsl(NClamp, vec, {source, zero, one});
+            second = m_.glsl(NClamp, vec, {second, zero, one});
+        }
+        const auto factor = [&](u32 f) {
+            if (!f) return one;
+            u32 weight = f < 16 ? source : second;
+            if (f < 16 || f >= 18) weight = m_.op(OpVectorShuffle, vec, {weight, weight, 3, 3, 3, 3});
+            return (f == 6 || f == 17 || f == 19) ? m_.op(OpFSub, vec, {one, weight}) : weight;
+        };
+        const u32 scale = m_.op(OpVectorShuffle, vec, {factor(key_.source_rgb), factor(key_.source_alpha), 0, 1, 2, 7});
+        return m_.op(OpFMul, vec, {source, scale});
+    }
+
+    u32 blend_signed(u32 source) {
+        const u32 vec = m_.f32(4);
+        const u32 zero = m_.null(vec), one = m_.splat(m_.cf(1), vec, 4);
+        m_.cap(40);  // InputAttachment
+        const u32 image = m_.type(OpTypeImage, {m_.f32(), 6, 0, 0, 0, 2, 0});  // SubpassData
+        if (!blend_input_) {
+            blend_input_ = m_.global(UniformConstant, image);
+            m_.decorate(blend_input_, InputAttachmentIndex, {0});
+            slot(Kind::InputAttachment, Tex2D, 0, kAttachment, blend_input_);
+        }
+        const u32 tile = m_.op(OpLoad, image, {blend_input_});
+        u32 dest = m_.op(OpImageRead, vec, {tile, m_.null(m_.sint(2))});
+        const auto second_output = out_.find(1);
+        const u32 weight = second_output == out_.end() ? zero : m_.op(OpLoad, vec, {second_output->second.var});
+
+        dest = m_.glsl(UnpackSnorm4x8, vec, {m_.glsl(PackUnorm4x8, m_.uint(), {dest})});
+        const u32 low = m_.splat(m_.cf(-1.f), vec, 4);
+        const auto clamp = [&](u32 v) { return m_.glsl(NClamp, vec, {v, low, one}); };
+        source = clamp(source);
+        const u32 second = clamp(weight);
+        u32 blend_constant = 0;
+        const auto constant = [&] {
+            if (!blend_constant) blend_constant = clamp(blend_argument(0));
+            return blend_constant;
+        };
+        const auto alpha = [&](u32 v) { return m_.op(OpVectorShuffle, vec, {v, v, 3, 3, 3, 3}); };
+        const auto inverse = [&](u32 v) { return m_.op(OpFSub, vec, {one, v}); };
+        const auto factor = [&](u32 f) -> u32 {
+            switch (f) {
+            case 1: return zero;
+            case 2: return one;
+            case 3: return source;
+            case 4: return inverse(source);
+            case 5: return alpha(source);
+            case 6: return inverse(alpha(source));
+            case 7: return alpha(dest);
+            case 8: return inverse(alpha(dest));
+            case 9: return dest;
+            case 10: return inverse(dest);
+            case 11: {
+                u32 rgb = m_.glsl(NMin, vec, {alpha(source), inverse(alpha(dest))});
+                return m_.op(OpVectorShuffle, vec, {rgb, one, 0, 1, 2, 7});
+            }
+            case 14: return constant();
+            case 15: return inverse(constant());
+            case 16: return second;
+            case 17: return inverse(second);
+            case 18: return alpha(second);
+            case 19: return inverse(alpha(second));
+            default: return one;
+            }
+        };
+        const auto apply = [&](u32 sf, u32 df, u32 op) {
+            if (op == 4 || op == 5) return m_.glsl(op == 4 ? NMin : NMax, vec, {source, dest});
+            const u32 s = m_.op(OpFMul, vec, {source, factor(sf)});
+            const u32 d = m_.op(OpFMul, vec, {dest, factor(df)});
+            if (op == 2) return m_.op(OpFSub, vec, {s, d});
+            if (op == 3) return m_.op(OpFSub, vec, {d, s});
+            return m_.op(OpFAdd, vec, {s, d});
+        };
+        const auto& blend = key_.signed_blend;
+        const u32 rgb = apply(blend.src, blend.dst, blend.op);
+        const u32 a = apply(blend.src_alpha, blend.dst_alpha, blend.op_alpha);
+        return m_.op(OpVectorShuffle, vec, {rgb, a, 0, 1, 2, 7});
+    }
+
     // Copies the output registers to where Vulkan looks for them: at the end, or for each vertex emitted.
     void store_outputs() {
         if (stage_ == Stage::Hull) return;
@@ -772,7 +933,9 @@ private:
             for (auto& s : r.system)
                 if (is_distance(s.name) && !(s.name == N_CLIP ? g_no_clip : g_no_cull)) distances[s.name == N_CULL] += count(s.mask);
         if (!per_vertex_ && (distances[0] || distances[1])) declare_per_vertex(distances[0], distances[1]);
-        for (auto& [i, r] : out_) {
+        for (auto& entry : out_) {
+            const auto i = entry.first;
+            auto& r = entry.second;
             u32 value = 0;
             auto whole = [&] {
                 if (value) return value;
@@ -785,7 +948,14 @@ private:
                 (void)st;
                 return value = m_.op(OpLoad, m_.f32(4), {from});
             };
-            if (r.link && (r.link != r.var || out_array_)) m_.put(OpStore, {r.link, as(whole(), F, T(r.link_type), 4)});
+            if (r.link && (r.link != r.var || out_array_)) {
+                u32 v = whole();
+                if (i == 0 && (key_.source_rgb || key_.source_alpha)) v = weighted_source(v);
+                if (i == 0 && key_.signed_blend.op) v = blend_signed(v);
+                if (stage_ == Stage::Pixel && i < 8 && (key_.signed_targets >> i & 1))
+                    v = m_.glsl(UnpackUnorm4x8, m_.f32(4), {m_.glsl(PackSnorm4x8, m_.uint(), {v})});
+                m_.put(OpStore, {r.link, as(v, F, T(r.link_type), 4)});
+            }
             for (auto& s : r.system) {
                 switch (s.name) {
                 case N_POSITION: m_.put(OpStore, {position(), whole()}); break;
@@ -1058,15 +1228,25 @@ private:
     }
 
     // One attribute at this byte, as the four components of a register.
-    u32 attribute(const Attribute& a, u32 block, u32 at, u32 end) {
+    u32 unaligned_word(u32 block, u32 at, u32 end) {
+        const auto low = word_with(block, at, end);
+        const auto offset = u(OpBitwiseAnd, at, m_.cu(3));
+        const auto shift = u(OpShiftLeftLogical, offset, m_.cu(3));
+        const auto high = word_with(block, u(OpIAdd, u(OpBitwiseAnd, at, m_.cu(~3u)), m_.cu(4)), end);
+        const auto left = u(OpBitwiseAnd, u(OpISub, m_.cu(32), shift), m_.cu(31));
+        return u(OpBitwiseOr, u(OpShiftRightLogical, low, shift),
+                 choose(is_true(OpINotEqual, shift, m_.cu(0)), u(OpShiftLeftLogical, high, left), m_.cu(0)));
+    }
+
+    u32 attribute(const Attribute& a, u32 block, u32 at, u32 end, bool unaligned = false) {
         std::vector<u32> c;
-        u32 packed = a.shape != Attribute::Even ? word_with(block, at, end) : 0;
+        u32 packed = a.shape != Attribute::Even ? (unaligned ? unaligned_word(block, at, end) : word_with(block, at, end)) : 0;
         for (u32 i = 0; i < a.count; ++i) {
             u32 bits = a.bits, w, from;
             if (a.shape == Attribute::Even) {
                 u32 p = u(OpIAdd, at, m_.cu(i * bits / 8));
-                w = word_with(block, p, end);
-                from = u(OpShiftLeftLogical, u(OpBitwiseAnd, p, m_.cu(3)), m_.cu(3));
+                w = unaligned ? unaligned_word(block, p, end) : word_with(block, p, end);
+                from = unaligned ? m_.cu(0) : u(OpShiftLeftLogical, u(OpBitwiseAnd, p, m_.cu(3)), m_.cu(3));
             } else {
                 static constexpr u8 kBits[2][4] = {{10, 10, 10, 2}, {11, 11, 10, 0}}, kFrom[2][4] = {{0, 10, 20, 30}, {0, 11, 22, 0}};
                 bool floats = a.shape == Attribute::Floats11;
@@ -1716,6 +1896,80 @@ private:
         return m_.op(OpPhi, t, values);
     }
 
+    u32 white_border_image(Resource& r, u32 slot_index) {
+        const u32 sampler = m_.type(OpTypeSampler, {});
+        auto it = white_border_.find(slot_index);
+        if (it == white_border_.end()) {
+            if (samplers_.size() + white_border_.size() >= key_.sampler_limit) return 0;
+            const u32 var = m_.global(UniformConstant, sampler);
+            slot(Kind::Sampler, Unknown, slot_index, kBorder, var);
+            it = white_border_.emplace(slot_index, var).first;
+        }
+        return m_.op(OpSampledImage, m_.type(OpTypeSampledImage, {r.image}), {image(r), m_.op(OpLoad, sampler, {it->second})});
+    }
+
+    u32 depth_test(u32 compare, u32 reference, u32 depth) {
+        const auto t = m_.bool_();
+        switch (compare) {
+        case 2: return m_.op(OpFOrdLessThan, t, {reference, depth});
+        case 3: return m_.op(OpFOrdEqual, t, {reference, depth});
+        case 4: return m_.op(OpFOrdGreaterThanEqual, t, {depth, reference});
+        case 5: return m_.op(OpFOrdGreaterThan, t, {reference, depth});
+        case 6: return m_.op(OpFUnordNotEqual, t, {reference, depth});
+        case 7: return m_.op(OpFOrdGreaterThanEqual, t, {reference, depth});
+        default: fail("invalid border comparison");
+        }
+    }
+
+    u32 sample_depth(Op op, Resource& r, const Operand& smp, std::vector<u32>& args) {
+        const int n = op == OpImageDrefGather ? 4 : 1;
+        const u32 t = m_.f32(n), base = m_.op(op, t, args);
+        const u32 i = smp.idx[0].imm;
+        const auto border = key_.borders.find(i);
+        if (border == key_.borders.end() || !border->second.compare || r.dim == Cube || r.dim == CubeArray) return base;
+        const u32 white = white_border_image(r, i);
+        if (!white) return base;
+        const u32 compare = border->second.compare, reference = args[2];
+        const u32 pass = depth_test(compare, reference, float_bits(border->second.bits[0]));
+        if (compare != 3 && compare != 6) {
+            // For a monotone comparison either the zero or one border gives
+            // the same result before percentage-closer filtering.
+            args[0] = white;
+            const u32 other = m_.op(op, t, args);
+            const bool increasing = compare == 2 || compare == 4;
+            const u32 mask = n == 1 ? pass : m_.op(OpCompositeConstruct, m_.bool_(n), {pass, pass, pass, pass});
+            return m_.op(OpSelect, t, {mask, increasing ? other : base, increasing ? base : other});
+        }
+        // Equality and inequality need the border's weight. At reference
+        // one (equal) or zero (not equal), white passes and black fails.
+        args[2] = m_.cf(compare == 3 ? 1.f : 0.f);
+        const u32 black = m_.op(op, t, args);
+        args[0] = white;
+        const u32 weight = m_.op(OpFSub, t, {m_.op(op, t, args), black});
+        const u32 black_pass = depth_test(compare, reference, m_.cf(0));
+        const u32 delta = m_.op(OpFSub, m_.f32(), {m_.op(OpSelect, m_.f32(), {pass, m_.cf(1), m_.cf(0)}),
+                                                  m_.op(OpSelect, m_.f32(), {black_pass, m_.cf(1), m_.cf(0)})});
+        return m_.op(OpFAdd, t, {base, m_.op(n == 1 ? OpFMul : OpVectorTimesScalar, t, {weight, delta})});
+    }
+
+    u32 sample_color(Op op, Resource& r, const Operand& smp, std::vector<u32>& args) {
+        const u32 t = type(r.t, 4), base = m_.op(op, t, args);
+        if (key_.borders.empty() || r.t != F || r.dim == Cube || r.dim == CubeArray) return base;
+        const u32 i = smp.idx[0].imm;
+        const auto border = key_.borders.find(i);
+        if (border == key_.borders.end() || border->second.compare) return base;
+        const u32 white = white_border_image(r, i);
+        if (!white) return base;
+        args[0] = white;
+        // White minus transparent black gives the border weight with the
+        // original offsets, gradients and address modes.
+        const u32 weight = m_.op(OpFSub, t, {m_.op(op, t, args), base});
+        const auto& rgba = border->second.bits;
+        const u32 color = op == OpImageGather ? m_.splat(float_bits(rgba[smp.swizzle[0]]), t, 4) :
+            m_.constant(t, {float_bits(rgba[0]), float_bits(rgba[1]), float_bits(rgba[2]), float_bits(rgba[3])});
+        return m_.op(OpFAdd, t, {base, m_.op(OpFMul, t, {weight, color})});
+    }
+
     bool texture(u32 op, u32 token, const int* off) {
         bool offsets = off[0] || off[1] || off[2];
         auto offset_constant = [&](Dim d) {
@@ -1729,7 +1983,7 @@ private:
             Operand to = operand(), at = operand(), res = operand(), smp = operand();
             Resource& r = resource(res);
             u32 si = m_.op(OpSampledImage, m_.type(OpTypeSampledImage, {r.image}), {image(r), m_.op(OpLoad, m_.type(OpTypeSampler, {}), {samplers_[smp.idx[0].imm]})});
-            u32 xy = src(at, low(coords(r.dim)), F), t4 = type(r.t, 4);
+            u32 xy = src(at, low(coords(r.dim)), F);
             std::vector<u32> a{si, xy}, more;
             u32 bits = 0;
             bool lod = false;
@@ -1747,11 +2001,11 @@ private:
             if (offsets && r.dim != Cube && r.dim != CubeArray) bits |= 8, more.push_back(offset_constant(r.dim));
             if (bits) a.push_back(bits), a.insert(a.end(), more.begin(), more.end());
             if (op == SAMPLE_C || op == SAMPLE_C_LZ) {
-                u32 v = m_.op(lod ? OpImageSampleDrefExplicitLod : OpImageSampleDrefImplicitLod, m_.f32(), a);
+                u32 v = sample_depth(lod ? OpImageSampleDrefExplicitLod : OpImageSampleDrefImplicitLod, r, smp, a);
                 int n = count(to.mask);
                 store(to, n == 1 ? v : m_.op(OpCompositeConstruct, m_.f32(n), std::vector<u32>(n, v)), F);
             } else {
-                store4(to, res, m_.op(lod ? OpImageSampleExplicitLod : OpImageSampleImplicitLod, t4, a), r.t);
+                store4(to, res, sample_color(lod ? OpImageSampleExplicitLod : OpImageSampleImplicitLod, r, smp, a), r.t);
             }
             return true;
         }
@@ -1773,7 +2027,7 @@ private:
                 a.push_back(8);
                 a.push_back(offset_constant(r.dim));
             }
-            store4(to, res, m_.op(compare ? OpImageDrefGather : OpImageGather, type(r.t, 4), a), r.t);
+            store4(to, res, compare ? sample_depth(OpImageDrefGather, r, smp, a) : sample_color(OpImageGather, r, smp, a), r.t);
             return true;
         }
         case LD: case LD_MS: {

@@ -55,6 +55,7 @@ struct BootSpec {
     u64 debug_object_id = 0;
     bool no_debug_inherit = false;
     u64 token = 0;  // token_state()
+    u64 creator_token = 0;  // default security of the process object
     u64 protection = 0;  // PS_PROTECTION: what the service manager started it as. Services ask; nothing is kept from others.
     int cursor_x = -1, cursor_y = -1;
     u16 attr = 7;
@@ -62,6 +63,7 @@ struct BootSpec {
     std::u16string con_title;
     u32 console_flags = 0;  // of the parameters: how kernelbase is to use the console, that of a pseudoconsole above all
     bool console_windows = false;  // consoles are windows here (g_config.console_windows)
+    u8 priority = 0;  // apply in the child when the host restricts access to its thread IDs
     ConsoleState console_state() const { return {cursor_x, cursor_y, attr, in_cp, out_cp, in_mode, out_mode, con_title}; }
 };
 
@@ -76,6 +78,9 @@ bool decode_spec(const std::string& data, BootSpec& s);
 // Starts the zygote, which starts the session's processes: once, by the one that makes the session, before the
 // seccomp filter and before any thread.
 void zygote_start();
+#ifdef __OHOS__
+int spawn_program(const std::vector<std::string>& args, bool service);
+#endif
 // kernel_args are the options every child kernel gets (root, log, verbosity...).
 void spawn_init(const std::vector<std::string>& kernel_args);
 
@@ -84,7 +89,10 @@ void spawn_init(const std::vector<std::string>& kernel_args);
 int spawn_child(const std::vector<int>& fds);
 // Starts the process with the Vulkan driver, with these as its descriptors 0, 1 and 2.
 bool gpu_available();
-bool gpu_tried();  // the app, or the Mac's program, has made sure that it works before it started this
+bool gpu_tried();
+#ifdef __OHOS__
+bool set_gpu_launcher(int fd);
+#endif
 int spawn_gpu(const std::vector<int>& fds);
 // Runs pntgpu --info, which asks the Vulkan driver what the phone's GPU is and writes it to
 // descriptor 1 before ending. `fds` are its descriptors 0, 1 and 2.
@@ -93,6 +101,9 @@ int spawn_gpu_info(const std::vector<int>& fds);
 bool vulkan_available();
 bool vulkan_offered();  // whether programs are told of it: not with POCKETNT_VULKAN=0
 int spawn_vulkan(const std::vector<int>& fds);
+#ifdef __OHOS__
+int spawn_zink(const std::vector<int>& fds);
+#endif
 
 // Starts the Android media decoder with its control socket, transfer memfd and log.
 bool video_available();

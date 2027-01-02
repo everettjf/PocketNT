@@ -15,7 +15,6 @@
 #include <string>
 #include <semaphore.h>
 #include <vector>
-#include <unordered_map>
 
 #include "crash.hpp"
 #include "boot.hpp"
@@ -327,6 +326,14 @@ NTSTATUS user_callback(Call& c, u32 api, const void* in, u32 len, std::vector<u8
     th->callouts.pop_back();
     if (out) *out = std::move(co.out);
     return co.status;
+}
+
+NTSTATUS user_callback_word(Call& c, u32 api, const void* in, u32 len, u64& out) {
+    std::vector<u8> bytes;
+    const auto status = user_callback(c, api, in, len, &bytes);
+    out = 0;
+    if (bytes.size() >= sizeof(out)) std::memcpy(&out, bytes.data(), sizeof(out));
+    return status;
 }
 
 u64 guest_call(Call& c, u64 fn, std::initializer_list<u64> args) {
@@ -687,46 +694,6 @@ void trap_thread_init(Thread* th) {
 
 // ---- threads -----------------------------------------------------------------------------
 
-static std::mutex g_threads_mu;
-static std::unordered_map<u64, std::weak_ptr<Thread>> g_threads;
-
-void register_thread(const std::shared_ptr<Thread>& th) {
-    std::lock_guard lk(g_threads_mu);
-    g_threads[th->tid] = th;
-}
-
-void unregister_thread(Thread* th) {
-    std::lock_guard lk(g_threads_mu);
-    g_threads.erase(th->tid);
-}
-
-std::shared_ptr<Thread> find_thread(u64 tid) {
-    std::lock_guard lk(g_threads_mu);
-    auto it = g_threads.find(tid);
-    return it == g_threads.end() ? nullptr : it->second.lock();
-}
-
-std::vector<std::shared_ptr<Thread>> live_threads() {
-    std::vector<std::shared_ptr<Thread>> out;
-    {
-        std::lock_guard lk(g_threads_mu);
-        for (auto& [tid, w] : g_threads)
-            if (auto t = w.lock()) out.push_back(std::move(t));
-    }
-    std::sort(out.begin(), out.end(), [](auto& a, auto& b) { return a->tid < b->tid; });
-    return out;
-}
-
-size_t live_thread_count() {
-    std::lock_guard lk(g_threads_mu);
-    return g_threads.size();
-}
-
-u64 next_client_id() {
-    static std::atomic<u64> next{0x100};
-    return next.fetch_add(4);
-}
-
 void run_initial_thread(Thread* th, const Context& ctx) {
     if (JUMP_HERE(th->exit_jmp, true) == 0) {
         if (th->ending) exit_current_thread(th->ending_status);  // it never began: none of its code runs, which could take locks
@@ -844,12 +811,13 @@ static void* host_thread_main(void* p) {
     return nullptr;
 }
 
-NTSTATUS create_thread(u64 start, u64 param, bool suspended, u64 reserve, u64 commit, std::shared_ptr<Thread>& out) {
+NTSTATUS create_thread(u64 start, u64 param, u32 flags, u64 reserve, u64 commit, std::shared_ptr<Thread>& out) {
+    const bool suspended = flags & THREAD_CREATE_FLAGS_CREATE_SUSPENDED;
     auto th = std::make_shared<Thread>();
     th->start = start;
     th->param = param;
     th->suspend_count = suspended ? 1 : 0;
-    if (NTSTATUS s = setup_thread_memory(th.get(), reserve, commit); !nt_success(s)) {
+    if (NTSTATUS s = setup_thread_memory(th.get(), reserve, commit, flags); !nt_success(s)) {
         free_thread_memory(th.get());
         return s;
     }

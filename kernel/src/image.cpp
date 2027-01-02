@@ -1,5 +1,7 @@
 #include "image.hpp"
 #include "syscall.hpp"
+#include "explorer_startup.hpp"
+#include "image_template.hpp"
 
 #include "fs.hpp"
 
@@ -15,11 +17,13 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <bitset>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 
 #include "counter.hpp"
 #include "file.hpp"
@@ -35,12 +39,13 @@ Section::~Section() {
     if (fd >= 0) ::close(fd);
 }
 
-int reopen_file(int fd) {
+int reopen_file(int fd, bool append) {
     char path[32];
     std::snprintf(path, sizeof path, "/proc/self/fd/%d", fd);
     int mode = fcntl(fd, F_GETFL);
-    int own = mode < 0 ? -1 : ::open(path, (mode & O_ACCMODE) | O_CLOEXEC);
-    return own >= 0 ? own : dup(fd);
+    int own = mode < 0 ? -1 : ::open(path, (mode & O_ACCMODE) | O_CLOEXEC | (append ? O_APPEND : 0));
+    // A duplicate shares status flags with fd. It cannot serve as an independent append open.
+    return own >= 0 || append ? own : dup(fd);
 }
 
 void Section::use_file(int file) {
@@ -55,10 +60,11 @@ static T rd(const u8* p) {
     return v;
 }
 
-static bool full_pread(int fd, void* dst, size_t len, off_t off) {
+bool read_image_bytes(int fd, void* dst, size_t len, u64 off) {
     auto* p = static_cast<u8*>(dst);
     while (len) {
         ssize_t n = pread(fd, p, len, off);
+        if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return false;
         p += n;
         len -= n;
@@ -77,8 +83,13 @@ bool x64_allowed() {
     if (kX64) return false;  // no translator is needed
     static const bool yes = [] {
         const char* v = std::getenv("POCKETNT_X64");  // 0: do without
-        ResolvedPath rp;
-        return !(v && *v == '0') && nt_success(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\xtajit64.dll", rp)) && rp.exists;
+        if (v && *v == '0') return false;
+        for (const auto* path : {u"\\??\\C:\\Windows\\System32\\xtajit64.dll",
+                                 u"\\??\\C:\\Windows\\System32\\xtajit64se.dll"}) {
+            ResolvedPath rp;
+            if (nt_success(resolve_nt_path(path, rp)) && rp.exists) return true;
+        }
+        return false;
     }();
     return yes;
 }
@@ -103,7 +114,7 @@ std::vector<std::u16string> image_imports(int fd, const ImageInfo& img) {
     std::vector<std::u16string> names;
     auto read = [&](u32 rva, void* dst, size_t len) {
         for (auto& s : img.sections)
-            if (rva >= s.va && u64{rva} + len <= u64{s.va} + s.raw_size) return full_pread(fd, dst, len, s.raw_off + (rva - s.va));
+            if (rva >= s.va && u64{rva} + len <= u64{s.va} + s.raw_size) return read_image_bytes(fd, dst, len, s.raw_off + (rva - s.va));
         return false;
     };
     for (u32 at = img.imports_rva; at && names.size() < 1000; at += 20) {
@@ -146,6 +157,25 @@ static u64 chpe_of(u64 base) {
     const u64 m = *gp<u64>(base + cfg + 0xC8);
     return m >= base && m + 0x60 <= base + size ? m : 0;
 }
+#ifdef __OHOS__
+std::vector<std::pair<u64, u64>> ec_code_ranges(u64 base) {
+    const u64 metadata = chpe_of(base);
+    if (!metadata) return {};
+    const u64 oh = base + *gp<u32>(base + 0x3C) + 24;
+    const u32 size = *gp<u32>(oh + 56), table = *gp<u32>(metadata + 4), count = *gp<u32>(metadata + 8);
+    if (table > size || count > (size - table) / 8 ||
+        !AddressSpace::get().readable(base + table, u64(count) * 8)) return {};
+    std::vector<std::pair<u64, u64>> ranges;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 tag = *gp<u32>(base + table + 8 * i), length = *gp<u32>(base + table + 8 * i + 4);
+        const u32 start = tag & ~3u;
+        if ((tag & 3) == 1 && start < size && length <= size - start &&
+            AddressSpace::get().readable(base + start, length))
+            ranges.emplace_back(base + start, base + start + length);
+    }
+    return ranges;
+}
+#endif
 void ec_mark_image(u64 base) {
     const u64 m = chpe_of(base);
     if (!m) return;
@@ -160,7 +190,7 @@ void ec_mark_image(u64 base) {
 
 static bool read_rva(int fd, const ImageInfo& img, u32 rva, void* dst, u32 len) {
     for (auto& s : img.sections)
-        if (rva >= s.va && u64{rva} + len <= u64{s.va} + s.raw_size) return full_pread(fd, dst, len, s.raw_off + (rva - s.va));
+        if (rva >= s.va && u64{rva} + len <= u64{s.va} + s.raw_size) return read_image_bytes(fd, dst, len, s.raw_off + (rva - s.va));
     return false;
 }
 
@@ -262,6 +292,7 @@ static NTSTATUS parse_headers(int fd, const u8* hdr, ssize_t n, ImageInfo& out, 
     out.size_of_image = rd<u32>(oh + 0x38);
     out.size_of_headers = rd<u32>(oh + 0x3C);
     out.checksum = rd<u32>(oh + 0x40);
+    out.timestamp = rd<u32>(fh + 4);
     out.subsystem = rd<u16>(oh + 0x44);
     out.dll_characteristics = rd<u16>(oh + 0x46);
     out.stack_reserve = wide ? rd<u64>(oh + 0x48) : rd<u32>(oh + 0x48);
@@ -340,9 +371,9 @@ static u32 section_protection(u32 chars) {
 
 static bool runs_code(const ImageInfo::Sec& s) { return s.chars & 0x20000000; }
 
-// before(page) is called for each page that is going to change.
-template <class F>
-static void relocate(u8* image, const ImageInfo& img, u64 delta, F&& before) {
+// The page hook prepares an existing mapping for writes. The write hook records the bytes changed.
+template <class Page, class Write>
+static void relocate(u8* image, const ImageInfo& img, u64 delta, Page&& before, Write&& writing) {
     if (!img.reloc_rva || !img.reloc_size || u64{img.reloc_rva} + img.reloc_size > img.size_of_image) return;
     const u8 *p = image + img.reloc_rva, *end = p + img.reloc_size;
     while (p + 8 <= end) {
@@ -351,13 +382,23 @@ static void relocate(u8* image, const ImageInfo& img, u64 delta, F&& before) {
         if (page < img.size_of_image) before(page);
         for (const u8* e = p + 8; e + 2 <= p + block; e += 2) {
             const u16 v = rd<u16>(e);
-            const u32 rva = page + (v & 0xFFF);
-            if (u64{rva} + 8 > img.size_of_image) continue;
+            const u64 rva = u64{page} + (v & 0xFFF);
+            if (rva + 8 > img.size_of_image) continue;
             u8* at = image + rva;
             switch (v >> 12) {
                 case 0: break;  // IMAGE_REL_BASED_ABSOLUTE
-                case 3: { u32 x = rd<u32>(at) + static_cast<u32>(delta); std::memcpy(at, &x, 4); break; }  // HIGHLOW
-                case 10: { u64 x = rd<u64>(at) + delta; std::memcpy(at, &x, 8); break; }                   // DIR64
+                case 3: {  // HIGHLOW
+                    writing(static_cast<u32>(rva), 4);
+                    u32 x = rd<u32>(at) + static_cast<u32>(delta);
+                    std::memcpy(at, &x, 4);
+                    break;
+                }
+                case 10: {  // DIR64
+                    writing(static_cast<u32>(rva), 8);
+                    u64 x = rd<u64>(at) + delta;
+                    std::memcpy(at, &x, 8);
+                    break;
+                }
                 default: logf("[image] unsupported relocation type %u", v >> 12);
             }
         }
@@ -366,13 +407,15 @@ static void relocate(u8* image, const ImageInfo& img, u64 delta, F&& before) {
 }
 
 // The mapped headers carry the actual base, as the Windows memory manager does.
-static void write_base(u8* image, const ImageInfo& img, u64 base) {
-    u8* oh = image + rd<u32>(image + 0x3C) + 24;
+template <class F>
+static void write_base(u8* image, const ImageInfo& img, u64 base, F&& before) {
+    u8* field = image + rd<u32>(image + 0x3C) + 24 + (img.wide ? 0x18 : 0x1C);
+    before(static_cast<u32>(field - image), img.wide ? 8 : 4);
     if (!img.wide) {
         u32 low = static_cast<u32>(base);
-        std::memcpy(oh + 0x1C, &low, 4);
+        std::memcpy(field, &low, 4);
     } else {
-        std::memcpy(oh + 0x18, &base, 8);
+        std::memcpy(field, &base, 8);
     }
 }
 
@@ -454,9 +497,46 @@ static Arm64Code arm64_code(const u8* image, const ImageInfo& img) {
     }
     return out;
 }
-
 #endif
 
+static u32 raw_image_size(const ImageInfo& img, const ImageInfo::Sec& section) {
+    // Text and data beyond VirtualSize can still be in the last mapped page.
+    const u32 aligned = section.vsize ? static_cast<u32>(align_up(section.vsize, kPage)) : section.raw_size;
+    return std::min({section.raw_size, aligned, img.size_of_image - std::min(section.va, img.size_of_image)});
+}
+
+#ifdef __OHOS__
+static std::string template_install_dir;
+static std::pair<u64, u64> section_pages(u64 at, const ImageInfo& img, const ImageInfo::Sec& sc);
+
+static std::vector<ImageCopyRange> image_template_plan(const Section& sec, u32 bytes) {
+    const auto& img = sec.img;
+    constexpr u16 kDll = 0x2000;
+    if (template_install_dir.empty() || ec_view() || g_wow || no_atomics() ||
+        img.machine != IMAGE_FILE_MACHINE_ARM64 || !(img.characteristics & kDll) ||
+        bytes < kImageTemplateMinBytes || bytes > kImageTemplateMaxBytes ||
+        img.sections.size() >= kImageTemplateMaxRanges || !sec.host_path.starts_with(template_install_dir)) return {};
+    std::vector<ImageCopyRange> ranges;
+    ranges.reserve(img.sections.size() + 1);
+    const u32 headers = std::min<u32>(img.size_of_headers, img.file_size);
+    if (headers) ranges.push_back({0, 0, headers});
+    for (const auto& section : img.sections) {
+        const u32 raw = raw_image_size(img, section);
+        if (raw && section.raw_off) ranges.push_back({section.va, section.raw_off, raw});
+    }
+    // A sub-page data section can write to the same page as executable bytes.
+    for (const auto& section : img.sections) {
+        if (!runs_code(section)) continue;
+        const auto [start, end] = section_pages(0, img, section);
+        for (auto& range : ranges)
+            if (range.target_offset < end && u64{range.target_offset} + range.length > start) range.executable = 1;
+    }
+    return ranges;
+}
+#endif
+
+// The image as it is in memory, into writable zeros, but for the address it is at. `pieces` is what has to follow it
+// (oldcpu.hpp), from its last page on.
 #ifdef __x86_64__
 // Two of Windows' numbers are calls of Linux that no filter keeps from it: uretprobe (335, since 6.11) and uprobe (336, since 6.18). With
 // one more bit, which cpu_service does not look at, they are none of Linux'.
@@ -472,16 +552,37 @@ static void keep_from_linux(u8* image, const ImageInfo& img) {
 }
 #endif
 
-// The image as it is in memory, into writable zeros, but for the address it is at. `pieces` is what has to follow it
-// (oldcpu.hpp), from its last page on.
 static bool lay_out(const Section& sec, u8* image, std::vector<u32>& pieces) {
     const ImageInfo& img = sec.img;
-    if (!full_pread(sec.fd, image, std::min<u32>(img.size_of_headers, img.file_size), 0)) return false;
+    const bool measure = startup_services_enabled();
+    {
+        StartupSpan headers("image-header-read", measure);
+        if (!read_image_bytes(sec.fd, image, std::min<u32>(img.size_of_headers, img.file_size), 0)) return false;
+    }
     for (auto& sc : img.sections) {
-        // What the file has behind the section's size, up to the end of its page, is in memory, too: translations of games keep texts there.
-        u32 raw = std::min<u32>(sc.raw_size, sc.vsize ? static_cast<u32>(align_up(sc.vsize, kPage)) : sc.raw_size);
-        raw = std::min<u32>(raw, img.size_of_image - std::min(sc.va, img.size_of_image));
-        if (raw && sc.raw_off && !full_pread(sec.fd, image + sc.va, raw, sc.raw_off)) return false;
+        const u32 raw = raw_image_size(img, sc);
+        if (!raw || !sc.raw_off) continue;
+        u8* start = image + sc.va;
+#ifdef __OHOS__
+        // Fault in the destination pages of large sections before the file read.
+        // On HongMeng the copy to fresh pages inside pread is more expensive.
+        // Touch only bytes that this read will replace, leaving zero-fill pages lazy.
+        constexpr u32 kLargeSection = 64 * 1024;
+        if (raw >= kLargeSection) {
+            const auto address = reinterpret_cast<uintptr_t>(start);
+            const auto first_page = align_up(address, kPage);
+            char bytes[24]{};
+            if (measure) std::snprintf(bytes, sizeof bytes, "%llu",
+                                       static_cast<unsigned long long>(align_up(address + raw, kPage) - first_page));
+            StartupSpan prefault("image-prefault", measure, bytes);
+            for (auto page = first_page; page < address + raw; page += kPage)
+                *reinterpret_cast<volatile u8*>(page) = 0;
+        }
+#endif
+        char bytes[24]{};
+        if (measure) std::snprintf(bytes, sizeof bytes, "%u", raw);
+        StartupSpan read("image-source-read", measure, bytes);
+        if (!read_image_bytes(sec.fd, start, raw, sc.raw_off)) return false;
     }
     make_changes(image, img.size_of_image, img.changes);
 #ifdef __x86_64__
@@ -501,10 +602,11 @@ static bool lay_out(const Section& sec, u8* image, std::vector<u32>& pieces) {
     return true;
 }
 
-static void settle(u8* image, const ImageInfo& img, u64 base) {
+template <class F>
+static void settle(u8* image, const ImageInfo& img, u64 base, F&& before) {
     if (base == img.image_base) return;
-    relocate(image, img, base - img.image_base, [](u32) {});
-    write_base(image, img, base);
+    relocate(image, img, base - img.image_base, [](u32) {}, before);
+    write_base(image, img, base, before);
 }
 
 // The pieces are in memory behind the image that is at `at`.
@@ -515,12 +617,19 @@ static void pieces_ready(u64 at, const ImageInfo& img, u64 bytes) {
     pieces_mapped(start, bytes);
 }
 
-static void protect_section(u64 at, const ImageInfo& img, const ImageInfo::Sec& sc, u32 prot, bool image_cow = false) {
-    u64 sb = at + align_down(sc.va, kPage);
-    u64 ss = align_up(at + sc.va + std::max(sc.vsize, sc.raw_size), kPage) - sb;
+static std::pair<u64, u64> section_pages(u64 at, const ImageInfo& img, const ImageInfo::Sec& sc) {
+    const u64 start = at + align_down(sc.va, kPage);
+    const u64 end = std::min(at + img.size_of_image,
+                            align_up(at + sc.va + std::max(sc.vsize, sc.raw_size), kPage));
+    return {start, end};
+}
+
+static bool protect_section(u64 at, const ImageInfo& img, const ImageInfo::Sec& sc, u32 prot, bool image_cow = false) {
+    auto [start, end] = section_pages(at, img, sc);
+    if (start >= end) return true;
+    u64 size = end - start;
     u32 old;
-    if (sb + ss > at + img.size_of_image) ss = at + img.size_of_image - sb;
-    if (sb < at + img.size_of_image && ss) AddressSpace::get().protect(sb, ss, prot, old, image_cow);
+    return nt_success(AddressSpace::get().protect(start, size, prot, old, image_cow));
 }
 
 // ---- images that processes share ----
@@ -644,7 +753,7 @@ int make_shared_image(const Section& sec, const std::string& name, Origin& o) {
     pieces.resize(align_up(pieces.size() * 4, kPage) / 4);
     const u64 behind = pieces.size() * 4, end_of_all = size + behind;
     o.base = moves ? new_base(end_of_all) : img.image_base;
-    if (ok && o.base) settle(image, img, o.base);
+    if (ok && o.base) settle(image, img, o.base, [](u32, u32) {});
     ok = ok && o.base && (fd = mkostemp(temp.data(), O_CLOEXEC)) >= 0 &&
          ftruncate(fd, static_cast<off_t>(end_of_all + kPage)) == 0 &&
          (!behind || pwrite(fd, pieces.data(), behind, static_cast<off_t>(size)) == static_cast<ssize_t>(behind));
@@ -686,6 +795,13 @@ bool is_installed(const std::string& path) {
 
 int shared_image(const Section& sec, Origin& o) {
     if (g_images.empty() || !can_be_shared(sec.img) || sec.img.size_of_image < kPage) return -1;
+#ifdef __OHOS__
+    // The loader rewrites service stubs in these modules in every Windows process.
+    const char* filename = std::strrchr(sec.host_path.c_str(), '/');
+    if (!(sec.img.characteristics & IMAGE_FILE_DLL) || !filename ||
+        strcasecmp(filename + 1, "ntdll.dll") == 0 || strcasecmp(filename + 1, "win32u.dll") == 0 ||
+        (g_wow && strcasecmp(filename + 1, "wow64win.dll") == 0)) return -1;
+#endif
     if (!is_installed(sec.host_path) || !origin_of(sec.fd, sec.host_path, o)) return -1;
     const std::string name = shared_name(sec.host_path, ec_view() && sec.img.wide);
     int fd = ::open(name.c_str(), O_RDONLY | O_CLOEXEC);
@@ -714,7 +830,30 @@ NTSTATUS map_shared_image(const std::shared_ptr<Section>& sec, int fd, u64 made_
     u64 at = base ? base : made_for;
     struct stat sb;
     if (fstat(fd, &sb) != 0) return st::INVALID_IMAGE_FORMAT;
-    const u64 behind = static_cast<u64>(sb.st_size) - kPage - align_up(img.size_of_image, kPage);
+    const u64 aligned = align_up(img.size_of_image, kPage);
+    if (sb.st_size < 0 || static_cast<u64>(sb.st_size) < aligned + kPage) return st::INVALID_IMAGE_FORMAT;
+    const u64 behind = static_cast<u64>(sb.st_size) - kPage - aligned;
+    if (behind % kPage) return st::INVALID_IMAGE_FORMAT;
+#ifdef __OHOS__
+    if (at != made_for || (!base && below && at + img.size_of_image > below)) return st::CONFLICTING_ADDRESSES;
+    std::vector<AddressSpace::ImagePart> code;
+    for (const auto& sc : img.sections) {
+        if (!runs_code(sc)) continue;
+        const auto [start, end] = section_pages(0, img, sc);
+        if (start < end) code.push_back({start, align_up(end, kPage)});
+    }
+    if (behind) code.push_back({aligned, aligned + behind});
+    std::sort(code.begin(), code.end(), [](const auto& a, const auto& b) { return a.offset < b.offset; });
+    size_t merged = 0;
+    for (const auto part : code) {
+        if (merged && part.offset <= code[merged - 1].end)
+            code[merged - 1].end = std::max(code[merged - 1].end, part.end);
+        else code[merged++] = part;
+    }
+    code.resize(merged);
+    NTSTATUS s = as.map_cached_image(at, img.size_of_image, fd, sec, behind, code);
+    if (!nt_success(s)) return s;
+#else
     NTSTATUS s = !base && below && at + img.size_of_image > below
                      ? st::CONFLICTING_ADDRESSES
                      : as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READONLY, fd, 0, false, sec, 0, 0, behind);
@@ -727,10 +866,12 @@ NTSTATUS map_shared_image(const std::shared_ptr<Section>& sec, int fd, u64 made_
         s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READONLY, fd, 0, false, sec, below, 0, behind);
         if (!nt_success(s)) return s;
     }
+#endif
     pieces_ready(at, img, behind);
-    // Code first: it stays as it is in the file.
+    // Code first: relocations elsewhere must not change its final protection.
+    bool protected_all = true;
     for (auto& sc : img.sections)
-        if (runs_code(sc)) protect_section(at, img, sc, section_protection(sc.chars));
+        if (runs_code(sc)) protected_all &= protect_section(at, img, sc, section_protection(sc.chars));
     if (at != made_for) {
         u64 b = at, n = img.size_of_headers;
         u32 old;
@@ -743,16 +884,20 @@ NTSTATUS map_shared_image(const std::shared_ptr<Section>& sec, int fd, u64 made_
                 u64 p = at + page, two = 2 * kPage;  // a value may reach into the next page
                 as.protect(p, two, PAGE_READWRITE, old);
             }
-        });
-        write_base(gp<u8>(at), img, at);
+        }, [](u32, u32) {});
+        write_base(gp<u8>(at), img, at, [](u32, u32) {});
         for (auto& sc : img.sections)
             if (runs_code(sc)) protect_section(at, img, sc, section_protection(sc.chars));
         b = at, n = img.size_of_headers;
         as.protect(b, n, PAGE_READONLY, old);
     }
     for (auto& sc : img.sections)
-        if (!runs_code(sc)) protect_section(at, img, sc, section_protection(sc.chars));
-    if (ec_view()) ec_mark_image(at);
+        if (!runs_code(sc)) protected_all &= protect_section(at, img, sc, section_protection(sc.chars));
+    if (!protected_all) {
+        as.unmap_view(at);
+        return st::INVALID_PAGE_PROTECTION;
+    }
+    if (g_ec) ec_mark_image(at);
     base = at;
     return st::SUCCESS;
 }
@@ -852,6 +997,11 @@ void tidy_if_due(u64 made) {
 }  // namespace
 
 void images_init(const std::string& root, bool tidy) {
+#ifdef __OHOS__
+    if (image_templates_enabled()) template_install_dir = root + "/Windows/System32/";
+    const char* enabled = std::getenv("POCKETNT_SHARED_IMAGES");
+    if (!enabled || *enabled != '1') return;
+#endif
     if (const char* e = std::getenv("POCKETNT_SHARED_IMAGES"); e && *e == '0') return;
     g_images = root + (old_cpu() ? ".images-old-cpu" : ".images");
     if (mkdir(g_images.c_str(), 0700) != 0 && errno != EEXIST) return g_images.clear();
@@ -869,14 +1019,29 @@ void image_deleted(const std::string& path) {
 }
 
 static NTSTATUS map_image_impl(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bits) {
+    if (startup_initial_loader) startup_initial_loader.reset();
+    std::string_view file;
+    const bool count = startup_trace_enabled();
+    if (count) {
+        file = sec->host_path;
+        file.remove_prefix(file.find_last_of('/') + 1);
+    }
+    StartupSpan mapping("map-image", count, file);
     const ImageInfo& img = sec->img;
+    if (count && (sec->attrs & 0x11000000u) == 0x11000000u)
+        StartupSpan inspection("image-data-view", true, file);
     // A 32-bit program that looks into a 64-bit file has to get it where its pointers reach.
     const u64 below = img.wide ? zero_bits : 0xFFFFFFFF;
     Origin o;
-    if (int fd = shared_image(*sec, o); fd >= 0) {
-        NTSTATUS s = map_shared_image(sec, fd, o.base, base, below);
-        ::close(fd);
-        return s;
+    {
+        StartupSpan lookup("image-cache-lookup", count && !g_images.empty(), file);
+        if (int fd = shared_image(*sec, o); fd >= 0) {
+            lookup.finish();
+            StartupSpan view("image-shared-view", count, file);
+            NTSTATUS s = map_shared_image(sec, fd, o.base, base, below);
+            ::close(fd);
+            if (nt_success(s)) return s;
+        }
     }
     auto& as = AddressSpace::get();
     // How much follows the image is known once it is laid out, so that is done apart first where something does.
@@ -891,21 +1056,70 @@ static NTSTATUS map_image_impl(const std::shared_ptr<Section>& sec, u64& base, u
     // 10000000, and so do old ones that can be nowhere else: these found kernel32.dll there, and their programs did not start.
     const bool aside = !base && img.x86() && img.reloc_rva && img.dll_characteristics & 0x40 && img.characteristics & 0x2000;
     u64 at = base ? base : img.image_base;
-    if (aside && nt_success(as.map_view(at = 0, img.size_of_image, MEM_IMAGE | MEM_TOP_DOWN, PAGE_READWRITE, -1, 0, false, sec, 0x7FFFFFFF, 0, behind)))
-        base = at;
-    else at = base ? base : img.image_base;
-    NTSTATUS s = base && aside ? st::SUCCESS
-                 : !base && (!at || (below && at + img.size_of_image > below))
-                     ? st::CONFLICTING_ADDRESSES
-                     : as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, 0, 0, behind);
-    if (!nt_success(s)) {
-        if (base) return s;  // caller asked for a fixed address
-        if (!img.reloc_rva && !(img.dll_characteristics & 0x40) && !img.il_alone && img.image_base) return st::CONFLICTING_ADDRESSES;
-        at = 0;
-        s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, img.x86() ? 0x7FFFFFFF : below, 0, behind);
-        if (!nt_success(s)) return s;
+    StartupSpan reserve("image-reserve", startup_services_enabled(), file);
+    bool inherited = false;
+    NTSTATUS s;
+#ifdef __OHOS__
+    const u32 template_bytes = align_up(img.size_of_image, kPage);
+    const auto plan = image_template_plan(*sec, template_bytes);
+    if (inplace_image_templates_enabled() && !base && !below && !plan.empty() &&
+        (img.dll_characteristics & 0x40) && img.reloc_rva && img.reloc_size) {
+        StartupSpan lookup("image-template-adopt", count, file);
+        inherited = adopt_image_template(sec, template_bytes, plan, at);
+        if (inherited) StartupSpan adopted("image-template-in-place", count, file);
     }
-    if (apart) {
+#endif
+    if (!inherited) {
+        if (aside && nt_success(as.map_view(at = 0, img.size_of_image, MEM_IMAGE | MEM_TOP_DOWN, PAGE_READWRITE,
+                                            -1, 0, false, sec, 0x7FFFFFFF, 0, behind))) base = at;
+        else at = base ? base : img.image_base;
+        s = base && aside ? st::SUCCESS
+                         : !base && (!at || (below && at + img.size_of_image > below))
+                         ? st::CONFLICTING_ADDRESSES
+                         : as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, 0, 0, behind);
+        if (!nt_success(s)) {
+            if (base) return s;  // caller asked for a fixed address
+            if (!img.reloc_rva && !(img.dll_characteristics & 0x40) && !img.il_alone && img.image_base) return st::CONFLICTING_ADDRESSES;
+            at = 0;
+            s = as.map_view(at, img.size_of_image, MEM_IMAGE, PAGE_READWRITE, -1, 0, false, sec, img.x86() ? 0x7FFFFFFF : below, 0, behind);
+            if (!nt_success(s)) return s;
+        }
+    }
+    reserve.finish();
+    StartupSpan layout("image-layout", count, file);
+#ifdef __OHOS__
+    std::optional<std::bitset<kImageTemplateMaxBytes / kPage>> written_pages;
+    const auto writing = [&](u32 offset, u32 size) {
+        if (!written_pages || !size) return;
+        const u64 last = (u64{offset} + size - 1) / kPage;
+        if (last >= written_pages->size()) {
+            written_pages.reset();
+            return;
+        }
+        for (u64 page = offset / kPage; page <= last; ++page) written_pages->set(page);
+    };
+    if (!inherited && !plan.empty()) {
+        StartupSpan lookup("image-template-lookup", count, file);
+        s = use_image_template(sec->fd, at, template_bytes, plan, inherited);
+        if (!nt_success(s)) {
+            as.unmap_view(at);
+            return s;
+        }
+    }
+    if (inherited && image_template_code_synchronized()) written_pages.emplace();
+#else
+    const auto writing = [](u32, u32) {};
+#endif
+    if (inherited) {
+        StartupSpan hit("image-inherited-view", count, file);
+        make_changes(gp<u8>(at), img.size_of_image, img.changes);
+#ifdef __OHOS__
+        if (written_pages) {
+            for (const auto& change : img.changes)
+                if (u64{change.rva} + change.size <= img.size_of_image) writing(change.rva, change.size);
+        }
+#endif
+    } else if (apart) {
         std::memcpy(gp<void>(at), apart.get(), img.size_of_image);
         if (behind) std::memcpy(gp<u8>(at) + align_up(img.size_of_image, kPage), pieces.data(), pieces.size() * 4);
         apart.reset();
@@ -913,20 +1127,68 @@ static NTSTATUS map_image_impl(const std::shared_ptr<Section>& sec, u64& base, u
         as.unmap_view(at);
         return st::INVALID_IMAGE_FORMAT;
     }
-    settle(gp<u8>(at), img, at);
-    __builtin___clear_cache(gp<char>(at), gp<char>(at + align_up(img.size_of_image, kPage) + behind));
-    pieces_ready(at, img, behind);
-    // Page protections: headers read-only, then each section.
-    u64 hb = at, hs = align_up(img.size_of_headers, kPage);
-    u32 old;
-    as.protect(hb, hs, PAGE_READONLY, old);
-    for (auto& sc : img.sections) {
-        u32 prot = section_protection(sc.chars);
-        // These image pages are already private on the host. Keep the Windows
-        // copy-on-write protection until the guest actually writes a page.
-        const bool image_cow = img.x86() && prot == PAGE_WRITECOPY && !(sc.chars & 0x10000000 /* IMAGE_SCN_MEM_SHARED */);
-        protect_section(at, img, sc, prot, image_cow);
+    layout.finish();
+#ifdef __OHOS__
+    if (!inherited && !plan.empty()) offer_image_template(sec->fd, template_bytes, plan);
+#endif
+    StartupSpan relocate_image("image-relocate", count, file);
+    settle(gp<u8>(at), img, at, writing);
+    relocate_image.finish();
+    StartupSpan icache("image-instruction-cache", count, file);
+#ifdef __OHOS__
+    if (written_pages) StartupSpan reused("image-inherited-synced-code", count, file);
+#endif
+    // Data and resource pages will never be fetched as instructions at load time.
+    for (const auto& sc : img.sections) {
+        if (!runs_code(sc)) continue;
+        const auto [start, end] = section_pages(at, img, sc);
+#ifdef __OHOS__
+        if (written_pages) {
+            // Copy-on-write changes a whole physical page, including any unchanged instructions in it.
+            for (u64 page = start; page < end;) {
+                if (!written_pages->test((page - at) / kPage)) {
+                    page += kPage;
+                    continue;
+                }
+                const u64 dirty = page;
+                do page += kPage;
+                while (page < end && written_pages->test((page - at) / kPage));
+                __builtin___clear_cache(gp<char>(dirty), gp<char>(std::min(page, end)));
+            }
+            continue;
+        }
+#endif
+        if (start < end) __builtin___clear_cache(gp<char>(start), gp<char>(end));
     }
+    if (behind) {
+        const u64 start = at + align_up(img.size_of_image, kPage);
+        __builtin___clear_cache(gp<char>(start), gp<char>(start + behind));
+    }
+    icache.finish();
+    StartupSpan protect("image-protect", count, file);
+    pieces_ready(at, img, behind);
+    // The new anonymous view is private to this loader. Apply identical
+    // protections for adjacent PE ranges together to reduce host VM updates.
+    u64 start = at, end = at + align_up(img.size_of_headers, kPage);
+    u32 prot = PAGE_READONLY;
+    const auto apply_protection = [&] {
+        if (start == end) return;
+        u64 b = start, n = end - start;
+        u32 old;
+        as.protect(b, n, prot, old);
+    };
+    for (const auto& sc : img.sections) {
+        const auto [section_start, section_end] = section_pages(at, img, sc);
+        if (section_start >= section_end) continue;
+        const u32 next = section_protection(sc.chars);
+        if (end != section_start || prot != next) {
+            apply_protection();
+            start = section_start;
+            prot = next;
+        }
+        end = section_end;
+    }
+    apply_protection();
     base = at;
     if (ec_view()) ec_mark_image(at);
     return st::SUCCESS;
@@ -1106,7 +1368,7 @@ std::vector<u8> pe_section_bytes(const std::string& host_path, const char* name)
         for (auto& s : img.sections) {
             if (std::strncmp(s.name, name, 8) == 0) {
                 out.resize(std::max(s.vsize, s.raw_size));
-                full_pread(fd, out.data(), std::min<u32>(s.raw_size, out.size()), s.raw_off);
+                read_image_bytes(fd, out.data(), std::min<u32>(s.raw_size, out.size()), s.raw_off);
                 break;
             }
         }

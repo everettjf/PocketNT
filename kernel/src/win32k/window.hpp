@@ -571,6 +571,20 @@ bool raw_key(u8 vk, u32 scan, bool down);
 void raw_pad(int i, u32 seq);  // a game controller has another state (nt/pad.cpp)
 void raw_pad_came(int i, bool there);
 void raw_gone(u32 pid);
+
+struct PointerButton {
+    u32 bit, down_message;
+    u8 key;
+    u32 extra;  // XBUTTON number in the high word
+};
+inline constexpr PointerButton kPointerButtons[] = {
+    {1, 0x201, 1, 0}, {2, 0x204, 2, 0}, {4, 0x207, 4, 0},
+    {8, 0x20B, 5, 0x10000}, {16, 0x20B, 6, 0x20000},
+};
+constexpr bool is_extra_button(u32 message) {
+    return (message >= 0x20B && message <= 0x20D) || (message >= 0xAB && message <= 0xAD);
+}
+
 // One line of input from outside (host.cpp): see the format there.
 void input_line(const std::string& line);
 // Fingers as touches (touch.cpp). The screen takes them so only where the user said so in the app; otherwise a finger is a mouse, and
@@ -739,12 +753,19 @@ private:
     struct State;
     State* s_;
 };
+bool has_text_caret(u64 hwnd);
+u64 text_focus(bool& password);  // focused text control, if any
 u32 clipboard_sequence();  // for the outside: another number when new text or a new picture has come
 u32 clipboard_format(const std::u16string& name);  // atom.cpp
 std::string clipboard_image();
 void clipboard_set_image(const std::string& line);
-bool clipboard_text(std::u16string& s);  // for the outside
+bool clipboard_text(std::u16string& s, u64 max_bytes = ~u64{0});  // for the outside
 void clipboard_set_text(const std::u16string& s);
+#ifdef __OHOS__
+bool clipboard_busy();
+bool paste_clipboard_text(const std::u16string& text);
+#endif
+std::u16string clipboard_unescape(std::string_view text, bool files = false);
 void clipboard_set_files(const std::u16string& paths);  // one on each line
 void clipboard_render_all(Call& c, Window* w);  // w is about to go: if the clipboard is its own, it is asked for what it only offered
 void clipboard_owner_gone(u64 hwnd);            // the clipboard is nobody's now, and what was not supplied is no longer there

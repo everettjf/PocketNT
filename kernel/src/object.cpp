@@ -5,8 +5,10 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <optional>
 
 #include "ke.hpp"
+#include "registry.hpp"
 #include "thread.hpp"
 
 namespace pn {
@@ -299,6 +301,7 @@ bool Semaphore::add(int32_t n, int32_t* before) {
 
 u64 Mutant::owner_now() const { return cell ? cell->owner : owner; }
 u32 Mutant::depth() const { return cell ? cell->recursion : recursion; }
+bool Mutant::was_abandoned() const { return cell ? cell->abandoned : abandoned; }
 
 bool Mutant::signaled(Thread* t) const {
     u64 o = owner_now();
@@ -308,9 +311,11 @@ bool Mutant::signaled(Thread* t) const {
 void Mutant::consume(Thread* t) {
     u64 tid = t ? t->tid : 0;
     if (cell) {
+        cell->abandoned = false;
         cell->owner = tid;
         cell->recursion++;
     } else {
+        abandoned = false;
         owner = tid;
         ++recursion;
     }
@@ -401,6 +406,24 @@ bool HandleTable::entry(u64 handle, HandleEntry& out) {
     out = entries_[idx];
     return true;
 }
+
+#ifdef __OHOS__
+bool HandleTable::try_poll_event(u64 handle, NTSTATUS& result) {
+    return try_with_object(handle, [&](Object& object) {
+        if (object.type != ObjType::Event) return false;
+        auto& event = static_cast<Event&>(object);
+        std::optional<ke::Guard> shared;
+        if (event.cell) {
+            shared.emplace(std::try_to_lock);
+            if (!shared->on) return false;
+        }
+        const bool signaled = event.get();
+        if (signaled) event.consume(nullptr);
+        result = signaled ? st::SUCCESS : st::TIMEOUT;
+        return true;
+    });
+}
+#endif
 
 bool HandleTable::holds(const Object* obj) {
     std::lock_guard lk(mu_);

@@ -170,6 +170,13 @@ struct Client {
     u32 seen_buttons = ~0u;
     Rect clip;             // where the mouse can go, as last told
     bool mouse_held = false;  // whether a game holds it, as last told
+#ifdef __OHOS__
+    std::atomic_bool playback{false};
+    u64 ime_target = 0;
+    bool ime_password = false;
+    u32 clipboard_revision = 0;
+    std::string clipboard_reply;  // Under UserGuard, like the clipboard itself.
+#endif
     Rect unseen;           // of a view: what changed since it was drawn
     u64 told_at = 0;
     bool late = false;     // it took too long to copy, and is not waited for until it has caught up
@@ -1172,6 +1179,27 @@ struct Outside {
 
 // What each connection is told of its own part.
 void look_at(Client& c, std::vector<std::string>& out) {
+#ifdef __OHOS__
+    if (!c.view && ready() && session_has(SLOT_CLIPBOARD)) {
+        const u32 revision = clipboard_sequence();
+        if (revision != c.clipboard_revision) {
+            c.clipboard_revision = revision;
+            out.push_back("C " + std::to_string(revision));
+        }
+    }
+    if (!c.clipboard_reply.empty()) out.push_back(std::exchange(c.clipboard_reply, {}));
+#endif
+#ifdef __OHOS__
+    if (!c.view) {
+        bool password;
+        const u64 target = text_focus(password);
+        if (target != c.ime_target || password != c.ime_password) {
+            c.ime_target = target;
+            c.ime_password = password;
+            out.push_back("I " + std::to_string(target) + (password ? " 1" : " 0"));
+        }
+    }
+#endif
     if (!ready()) return;
     if (c.view) {
         Window* w = window(c.view);
@@ -1246,6 +1274,7 @@ void look_at(Client& c, std::vector<std::string>& out) {
     out.push_back(numbers('o', {static_cast<i32>(h), size}) + " " + hex(px));
 }
 
+bool send_memory(Client& c, int memory, std::string s);
 bool send_frame(Client& c, int memory, i32 w, i32 h);
 
 void swap_rb_rect(u32* dst, const u32* src, i32 stride, const Rect& r) {
@@ -1355,6 +1384,39 @@ pid_t run_program(const std::string& line, bool service = false);
 
 // The program that has Android's audio (driver/sound), next to the kernel under its own name or the
 // one files need to be unpacked from an app. It runs while something plays or records.
+#ifdef __OHOS__
+// The app owns OHAudio. A desktop that accepts playback sends A once on
+// connection. Give it the session rings only when a stream actually starts.
+struct SoundProcess {
+    sound::Shared* shared = nullptr;
+    u64 last_send = 0, last_sweep = 0;
+
+    bool playing() const { return shared && shared->alive; }
+
+    void look(u64 now) {
+        if (!shared) {
+            void* p = mmap(nullptr, sound::kHeader, PROT_READ | PROT_WRITE, MAP_SHARED, kSoundFd, 0);
+            if (p == MAP_FAILED) return;
+            shared = static_cast<sound::Shared*>(p);
+        }
+        if (now - last_sweep >= 1000) {
+            last_sweep = now;
+            for (auto& s : shared->streams) {
+                u32 pid = s.pid;
+                if (pid && kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH && s.pid == pid) {
+                    s.running = 0;
+                    s.pid.compare_exchange_strong(pid, 0);
+                }
+            }
+        }
+        if (!shared->wanted || shared->alive || now - last_send < 500) return;
+        last_send = now;
+        for (auto& c : clients()) {
+            if (c->playback && c->known && !c->view && send_memory(*c, kSoundFd, "A\n")) break;
+        }
+    }
+};
+#else
 struct SoundProcess {
     sound::Shared* shared = nullptr;
     pid_t pid = -1;
@@ -1397,6 +1459,7 @@ struct SoundProcess {
         _exit(127);
     }
 };
+#endif
 
 struct CameraProcess {
     camera::Shared* shared = nullptr;
@@ -1406,6 +1469,7 @@ struct CameraProcess {
     bool playing() const { return pid > 0 && shared && shared->running.load(std::memory_order_acquire); }
 
     void look(u64 now) {
+#ifndef __OHOS__
         if (!shared) {
             void* p = mmap(nullptr, camera::kHeader, PROT_READ | PROT_WRITE, MAP_SHARED, kCameraFd, 0);
             if (p == MAP_FAILED) return;
@@ -1449,6 +1513,7 @@ struct CameraProcess {
         close_from(4);
         execl(path.c_str(), "pntcamera", nullptr);
         _exit(127);
+#endif
     }
 };
 
@@ -1861,6 +1926,9 @@ pid_t run_program(const std::string& line, bool service) {
         at = next;
     }
     if (args.size() == g_args.size() + 1) return -1;
+#ifdef __OHOS__
+    return spawn_program(args, service);
+#else
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
@@ -1875,10 +1943,70 @@ pid_t run_program(const std::string& line, bool service) {
     }
     execv("/proc/self/exe", argv.data());
     _exit(127);
+#endif
 }
+
+#ifdef __OHOS__
+constexpr size_t kClipboardPayloadLimit = 64 * 1024;
+
+// P id reads text, P id text pastes, and P! id revision text replaces the clipboard if it has not changed.
+void clipboard_request(Client& client, const std::string& line) {
+    unsigned id = 0;
+    unsigned expected = 0;
+    int end = 0;
+    const bool set_only = line.starts_with("P! ");
+    if (set_only ? std::sscanf(line.c_str(), "P! %u %u%n", &id, &expected, &end) != 2 :
+                   std::sscanf(line.c_str(), "P %u%n", &id, &end) != 1) return;
+    if (!id || (set_only && size_t(end) >= line.size())) return;
+    const bool has_text = size_t(end) < line.size();
+    if (has_text && line[end] != ' ') return;
+
+    UserGuard lock;
+    if (client.view) return;
+    std::string result;
+    const u32 revision = session_has(SLOT_CLIPBOARD) ? clipboard_sequence() : 0;
+    if (!ready()) result = "unavailable";
+    else if (set_only && revision != expected) result = "changed";
+    else if (clipboard_busy()) result = "busy";
+    else if (has_text) {
+        const auto text = std::string_view(line).substr(end + 1);
+        if (text.empty() || text.find('\0') != std::string_view::npos) result = "no-text";
+        else if (text.size() > kClipboardPayloadLimit) result = "too-large";
+        else if (set_only) {
+            clipboard_set_text(clipboard_unescape(text));
+            result = "set " + std::to_string(clipboard_sequence());
+        } else if (paste_clipboard_text(clipboard_unescape(text))) {
+            result = "pasted " + std::to_string(clipboard_sequence());
+        } else {
+            result = "no-target";
+        }
+    } else {
+        std::u16string text;
+        if (clipboard_text(text, kClipboardPayloadLimit * 2 + 2) && !text.empty()) {
+            result = escape(text);
+            result = result.size() > kClipboardPayloadLimit ? "too-large" : "text " + result;
+        } else {
+            result = "no-text";
+        }
+    }
+    client.clipboard_reply = "P " + std::to_string(id) + ' ' + result;
+    display().ev.notify_all();
+}
+#endif
 
 void take_line(const std::string& line, Client* from = nullptr) {
     if (line.empty()) return;
+#ifdef __OHOS__
+    if (from && line == "A") {
+        from->playback = true;
+        display().ev.notify_all();
+        return;
+    }
+    if (from && (line.starts_with("P ") || line.starts_with("P! "))) {
+        clipboard_request(*from, line);
+        return;
+    }
+#endif
     if (line[0] == 'r') {
         int edge = 0;
         if (std::sscanf(line.c_str(), "r\tpntshell.exe\tedge\t%d", &edge) == 1) g_edge = edge;
@@ -1933,7 +2061,7 @@ void take_line(const std::string& line, Client* from = nullptr) {
     }
     if (line[0] == 'j' || line[0] == 'U') return input_line(line);  // a controller is there before the desktop is, and the touch screen
     if (line[0] == 'N') {
-        // N <Android's number> [<its IPv4 gateway>]. It waits for a service.
+        // N <host network ID> [<its IPv4 gateway>]. It waits for a service.
         char* rest = nullptr;
         const u64 network = std::strtoull(line.c_str() + 1, &rest, 10);
         in_addr gateway{};
@@ -2048,6 +2176,10 @@ void follow_input_file(std::string p) {
 bool send_frame(Client& c, int memory, i32 w, i32 h) {
     std::string s = c.rgba ? numbers('f', {w, h, w * 4, static_cast<i32>(kFrameHeader), 1}) + "\n"
                            : numbers('f', {w, h, w * 4, static_cast<i32>(kFrameHeader)}) + "\n";
+    return send_memory(c, memory, std::move(s));
+}
+
+bool send_memory(Client& c, int memory, std::string s) {
     iovec io{s.data(), s.size()};
     char ctl[CMSG_SPACE(sizeof(int))] = {};
     msghdr m{};

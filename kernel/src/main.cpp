@@ -13,6 +13,7 @@
 
 #include "boot.hpp"
 #include "console.hpp"
+#include "explorer_startup.hpp"
 #include "fs.hpp"
 #include "hostinfo.hpp"
 #include "linux.hpp"
@@ -35,7 +36,7 @@ static void usage() {
                  "  --root DIR     Windows root directory (contains Windows\\System32); drive C:\n"
                  "  --drive D=DIR[=LABEL]  another drive\n"
                  "  --card F=DIR   a drive for cards that come and go: DIR/at is a link to the card's folder, DIR/label its name\n"
-                 "  --iso FILE     put this disc image into drive E:, where it stays\n"
+                 "  --iso FILE     mount this image as a persistent optical drive\n"
                  "  --usb-drive E=SOCKET   mount a physical USB optical drive via Android bridge\n"
                  "  --cwd PATH     current directory (default C:\\Users\\user)\n"
                  "  --acp N        ANSI code page (default: detected)\n"
@@ -65,7 +66,12 @@ static bool host_file(const std::string& p) {
     return stat(p.c_str(), &sb) == 0 && S_ISREG(sb.st_mode);
 }
 
-int main(int argc, char** argv) {
+int pocketnt_main(int argc, char** argv, bool worker) {
+    if (sysconf(_SC_PAGESIZE) != kPage) fatal("PocketNT requires 4096-byte host pages");
+#ifdef __OHOS__
+    // Snapshot the pristine kernel before command-line parsing or any NT session state.
+    if (!worker) zygote_start();
+#endif
     signal(SIGPIPE, SIG_IGN);  // a write to a closed pipe fails with EPIPE (STATUS_PIPE_BROKEN)
     std::string root;
     int i = 1;
@@ -116,9 +122,12 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "pocketnt: --child without a parent\n");
             return 2;
         }
+        if (spec.priority) set_priority_class(getpid(), spec.priority);
     } else if (i >= argc && session_socket.empty()) {
         usage();
     }
+    const char* program = startup_program(spec.image, spec.cmdline);
+    StartupSpan worker_init("worker-init", program, program ? program : "");
     if (child || as_system) {
         char prefix[24];
         std::snprintf(prefix, sizeof(prefix), "<%d> ", static_cast<int>(getpid()));
@@ -165,14 +174,18 @@ int main(int argc, char** argv) {
         setenv("POCKETNT_SCREEN", (root + "/../screen.bmp").c_str(), 1);
     // Where the GPU's process keeps the pipelines it has made: an app's own directory is /, where nothing can be written.
     if (!child) setenv("POCKETNT_GPU_CACHE", (root + ".pipelines").c_str(), 0);
-    // First: what serves a desktop reads the keyboard's layout from Windows' files, and text that ANSI programs copy in its code page.
     fs_init(root);
+    const bool new_session = win32k::session_init(g_config.screen_w, g_config.screen_h);
+    // The desktop host needs the Windows keyboard layout and ANSI code page.
+    // Language discovery shares its answer through the session we just mapped.
+    StartupSpan detect_language("worker-language", program);
     const Language& language = installed_language();
+    detect_language.finish();
     g_config.lcid = language.lcid;
     g_config.acp = acp ? acp : language.acp;
     g_config.oemcp = acp ? acp : language.oemcp;
     // The desktop this program shares with others. Serving a socket, this does not return.
-    win32k::session_init(g_config.screen_w, g_config.screen_h, session_socket, kernel_args);
+    if (new_session) win32k::session_start(g_config.screen_w, g_config.screen_h, session_socket, kernel_args);
     linux_allow_peers();  // on phones, too: some kernels have Yama. Not earlier: the first program goes on in a process of its own
     // Before any thread exists and before the seccomp filter: the zygote that starts children.
     spawn_init(kernel_args);
@@ -230,9 +243,26 @@ int main(int argc, char** argv) {
 
     // The system account, with the privileges a service starts with (all but a few).
     if (as_system) set_process_token(system_token_state());
+    StartupSpan host_setup("worker-host-setup", program);
+#ifdef __OHOS__
+    auto host_executable = AddressSpace::get().init();
+#else
     AddressSpace::get().init();
+#endif
     win32k::session_register();
+#ifdef __OHOS__
+    trap_init(std::move(host_executable));  // before any Windows code is mapped
+#else
     trap_init();  // before any Windows code is mapped
+#endif
     cards_may_go();
+    host_setup.finish();
+    worker_init.finish();
     boot(spec);
 }
+
+#ifndef __OHOS__
+int main(int argc, char** argv) {
+    return pocketnt_main(argc, argv, false);
+}
+#endif

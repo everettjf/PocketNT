@@ -114,7 +114,8 @@ class Request : public Put<true> {
 public:
     Back back;
 
-    explicit Request(Call call) : Request(call, take()) {}
+    explicit Request(Call call) : Request(uint32_t(call), take()) {}
+    explicit Request(uint32_t call) : Request(call, take()) {}
     ~Request() { ReleaseSRWLockExclusive(&g_lanes[lane_].lock); }
 
     bool go() {
@@ -146,7 +147,7 @@ public:
 private:
     uint32_t lane_;
 
-    Request(Call call, uint32_t lane) : Put<true>(g_lanes[lane].out), lane_(lane) {
+    Request(uint32_t call, uint32_t lane) : Put<true>(g_lanes[lane].out), lane_(lane) {
         to.clear();
         number(uint64_t(call));
     }
@@ -526,7 +527,7 @@ VkResult wait(uint64_t timeout, F&& once) {
         if (r != VK_TIMEOUT || !left) return r;
     }
 }
-VkResult VKAPI_CALL pnt_vkWaitForFences(VkDevice d, uint32_t count, const VkFence* fences, VkBool32 all, uint64_t timeout) {
+VkResult wait_fences(VkDevice d, uint32_t count, const VkFence* fences, VkBool32 all, uint64_t timeout, VkBool32 sync_all) {
     return wait(timeout, [&](uint64_t t) {
         Request c(Call::WaitForFences);
         c.handle(d);
@@ -534,11 +535,15 @@ VkResult VKAPI_CALL pnt_vkWaitForFences(VkDevice d, uint32_t count, const VkFenc
         c.list(fences, count);
         c.raw(all);
         c.raw(t);
+        if (!sync_all) c.raw(sync_all);
         VkResult r{};
         if (!c.go()) return VK_ERROR_DEVICE_LOST;
         c.back.raw(r);
         return r;
     });
+}
+VkResult VKAPI_CALL pnt_vkWaitForFences(VkDevice d, uint32_t count, const VkFence* fences, VkBool32 all, uint64_t timeout) {
+    return wait_fences(d, count, fences, all, timeout, VK_TRUE);
 }
 VkResult VKAPI_CALL pnt_vkWaitSemaphores(VkDevice d, const VkSemaphoreWaitInfo* info, uint64_t timeout) {
     return wait(timeout, [&](uint64_t t) {
@@ -742,6 +747,7 @@ struct Frame {
     VkDeviceMemory memory = 0;
     void* pixels = nullptr;
     bool flush = false;
+    uint32_t native = 0;
     VkFence copied = 0;
     VkCommandBuffer commands = nullptr;
     enum { Free, Acquired, Presented } state = Free;
@@ -774,13 +780,23 @@ void show(Swapchain& s) {
     std::unique_lock lk(s.lock);
     for (;;) {
         s.changed.wait(lk, [&] { return s.ends || !s.waiting.empty(); });
-        if (s.waiting.empty()) return;
+        if (s.ends) return;
         const uint32_t i = s.waiting.front();
         s.waiting.pop_front();
         Frame& f = s.frames[i];
         const bool skip = s.mode == VK_PRESENT_MODE_MAILBOX_KHR && !s.waiting.empty();
         lk.unlock();
-        const VkResult r = pnt_vkWaitForFences(s.device, 1, &f.copied, 1, 5000000000ull);
+        // This private fence covers the copy into f.memory, which is invalidated below before use.
+        VkResult r;
+        do {
+            r = wait_fences(s.device, 1, &f.copied, VK_TRUE, 1000000000ull, VK_FALSE);
+            if (r == VK_TIMEOUT) {
+                // The GPU still owns this slot. Destruction joins this
+                // thread and waits for the device before freeing the buffer.
+                std::lock_guard check(s.lock);
+                if (s.ends) return;
+            }
+        } while (r == VK_TIMEOUT);
         if (r == VK_SUCCESS && !skip) {
             if (f.flush) {
                 const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, f.memory, 0, VK_WHOLE_SIZE};
@@ -800,10 +816,11 @@ void show(Swapchain& s) {
                     last = now;
                 }
             }
-            pntvk::PresentWindow w{uint64_t(uintptr_t(s.window)), uint64_t(uintptr_t(f.pixels)), s.size.width, s.size.height, s.size.width * 4,
+            const uint64_t pixels = f.native ? f.native : uint64_t(uintptr_t(f.pixels));
+            pntvk::PresentWindow w{uint64_t(uintptr_t(s.window)), pixels, s.size.width, s.size.height, s.size.width * 4,
                                    red_first(s.format)};
             pntvk::Escape e;
-            e.op = pntvk::Escape::Present;
+            e.op = f.native ? pntvk::Escape::PresentNative : pntvk::Escape::Present;
             e.p = uint64_t(uintptr_t(&w));
             escape(e);
         }
@@ -819,6 +836,52 @@ uint32_t memory_type(const VkPhysicalDeviceMemoryProperties& all, uint32_t bits,
     return ~0u;
 }
 
+bool native_readback(VkDevice d, const VkBufferCreateInfo& info, Frame& frame) {
+    if (!g_header || !(g_header->features & pntvk::kNativePresent)) return false;
+    pntvk::NativePresentReply reply{};
+    {
+        Request c(Call::CreateBuffer);
+        c.handle(d);
+        c.list(&info, 1);
+        c.room(&reply.buffer, 1);
+        const VkBool32 native = VK_TRUE;
+        c.raw(native);
+        if (!c.go()) return false;
+        c.back.raw(reply);
+    }
+    if (!reply.id) return false;
+    pntvk::Escape e;
+    e.op = pntvk::Escape::MapPresent;
+    e.a = reply.id;
+    e.p = reply.size;
+    if (escape(e) < 0) {
+        pnt_vkDestroyBuffer(d, reply.buffer, nullptr);
+        pnt_vkFreeMemory(d, reply.memory, nullptr);
+        return false;
+    }
+    frame.buffer = reply.buffer;
+    frame.memory = reply.memory;
+    frame.native = reply.id;
+    return true;
+}
+
+VkResult readback_buffer(VkDevice d, const VkPhysicalDeviceMemoryProperties& types, const VkBufferCreateInfo& info, Frame& frame) {
+    if (native_readback(d, info, frame)) return VK_SUCCESS;
+    if (const auto r = pnt_vkCreateBuffer(d, &info, nullptr, &frame.buffer); r != VK_SUCCESS) return r;
+    VkMemoryRequirements need;
+    pnt_vkGetBufferMemoryRequirements(d, frame.buffer, &need);
+    // It is read here: from memory that no cache is for, that would take a long time.
+    uint32_t type = memory_type(types, need.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (type == ~0u) type = memory_type(types, need.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (type == ~0u) type = memory_type(types, need.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    if (type == ~0u) return VK_ERROR_FEATURE_NOT_PRESENT;
+    const VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, need.size, type};
+    if (const auto r = pnt_vkAllocateMemory(d, &alloc, nullptr, &frame.memory); r != VK_SUCCESS) return r;
+    if (const auto r = pnt_vkBindBufferMemory(d, frame.buffer, frame.memory, 0); r != VK_SUCCESS) return r;
+    frame.flush = true;
+    return pnt_vkMapMemory(d, frame.memory, 0, VK_WHOLE_SIZE, 0, &frame.pixels);
+}
+
 void free_swapchain(Swapchain* s) {
     {
         std::lock_guard lk(s->lock);
@@ -828,6 +891,12 @@ void free_swapchain(Swapchain* s) {
     if (s->thread.joinable()) s->thread.join();
     pnt_vkDeviceWaitIdle(s->device);
     for (auto& f : s->frames) {
+        if (f.native) {
+            pntvk::Escape e;
+            e.op = pntvk::Escape::UnmapPresent;
+            e.a = f.native;
+            escape(e);
+        }
         pnt_vkDestroyFence(s->device, f.copied, nullptr);
         pnt_vkDestroyBuffer(s->device, f.buffer, nullptr);
         pnt_vkFreeMemory(s->device, f.memory, nullptr);
@@ -840,8 +909,10 @@ void free_swapchain(Swapchain* s) {
 
 VkResult VKAPI_CALL pnt_vkCreateSwapchainKHR(VkDevice d, const VkSwapchainCreateInfoKHR* info, const VkAllocationCallbacks*, VkSwapchainKHR* out) {
     if (info->oldSwapchain) {
-        std::lock_guard lk(chain_of(info->oldSwapchain)->lock);
-        chain_of(info->oldSwapchain)->retired = true;
+        auto& old = *chain_of(info->oldSwapchain);
+        std::lock_guard lk(old.lock);
+        old.retired = true;
+        old.changed.notify_all();
     }
     auto* s = new Swapchain;
     s->device = d;
@@ -883,17 +954,7 @@ VkResult VKAPI_CALL pnt_vkCreateSwapchainKHR(VkDevice d, const VkSwapchainCreate
         bc.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bc.size = uint64_t(info->imageExtent.width) * info->imageExtent.height * 4;
         bc.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if (!must(pnt_vkCreateBuffer(d, &bc, nullptr, &f.buffer))) break;
-        pnt_vkGetBufferMemoryRequirements(d, f.buffer, &need);
-        // It is read here: from memory that no cache is for, that would take a long time.
-        type = memory_type(types, need.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (type == ~0u) type = memory_type(types, need.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-        if (type == ~0u) type = memory_type(types, need.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-        f.flush = true;
-        ma = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, need.size, type};
-        if (!must(pnt_vkAllocateMemory(d, &ma, nullptr, &f.memory)) || !must(pnt_vkBindBufferMemory(d, f.buffer, f.memory, 0)) ||
-            !must(pnt_vkMapMemory(d, f.memory, 0, VK_WHOLE_SIZE, 0, &f.pixels)))
-            break;
+        if (!must(readback_buffer(d, types, bc, f))) break;
         const VkFenceCreateInfo fc{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, nullptr, 0};
         if (!must(pnt_vkCreateFence(d, &fc, nullptr, &f.copied))) break;
     }
@@ -917,15 +978,17 @@ VkResult VKAPI_CALL pnt_vkAcquireNextImageKHR(VkDevice d, VkSwapchainKHR which, 
     const VkExtent2D now = client_size(s.window);
     if (!IsWindow(s.window)) return VK_ERROR_SURFACE_LOST_KHR;
     std::unique_lock lk(s.lock);
-    if (s.retired || (now.width && now.height && (now.width != s.size.width || now.height != s.size.height))) return VK_ERROR_OUT_OF_DATE_KHR;
+    if (s.ends || s.retired || (now.width && now.height && (now.width != s.size.width || now.height != s.size.height))) return VK_ERROR_OUT_OF_DATE_KHR;
     uint32_t best = ~0u;
     auto look = [&] {
+        if (s.ends || s.retired) return true;
         for (uint32_t i = 0; i < s.frames.size(); ++i)
             if (s.frames[i].state == Frame::Free && (best == ~0u || s.frames[i].since < s.frames[best].since)) best = i;
         return best != ~0u;
     };
     if (timeout > 10000000000ull) timeout = 10000000000ull;
     if (!s.changed.wait_for(lk, std::chrono::nanoseconds(timeout), look)) return timeout ? VK_TIMEOUT : VK_NOT_READY;
+    if (s.ends || s.retired) return VK_ERROR_OUT_OF_DATE_KHR;
     s.frames[best].state = Frame::Acquired;
     lk.unlock();
     *out = best;
@@ -974,6 +1037,21 @@ VkResult record_copy(Swapchain& s, Frame& f, uint32_t family) {
     return pnt_vkEndCommandBuffer(f.commands);
 }
 
+VkResult submit_present_copy(VkQueue queue, const VkSubmitInfo& info, VkFence fence) {
+    Request c(Call::QueueSubmit);
+    const uint32_t count = 1;
+    const VkBool32 upload = VK_FALSE;
+    c.handle(queue);
+    c.raw(count);
+    c.list(&info, count);
+    c.raw(fence);
+    c.raw(upload);  // neither the swapchain image nor the readback buffer has guest writes
+    if (!c.go()) return VK_ERROR_DEVICE_LOST;
+    VkResult r{};
+    c.back.raw(r);
+    return r;
+}
+
 VkResult VKAPI_CALL pnt_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* info) {
     VkResult all = VK_SUCCESS;
     std::vector<VkPipelineStageFlags> stages(info->waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
@@ -988,7 +1066,7 @@ VkResult VKAPI_CALL pnt_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR*
             if (!i) si.waitSemaphoreCount = info->waitSemaphoreCount, si.pWaitSemaphores = info->pWaitSemaphores, si.pWaitDstStageMask = stages.data();
             si.commandBufferCount = 1;
             si.pCommandBuffers = &f.commands;
-            r = pnt_vkQueueSubmit(queue, 1, &si, f.copied);
+            r = submit_present_copy(queue, si, f.copied);
         }
         {
             std::lock_guard lk(s.lock);
@@ -1057,6 +1135,93 @@ PFN_vkVoidFunction VKAPI_CALL pnt_vkGetDeviceProcAddr(VkDevice, const char* name
 }  // namespace
 
 extern "C" {
+int pntDirect3D12Call(uint32_t op, const void* input, uint32_t size, void* output, uint32_t* room) {
+    using namespace pntvk;
+    if (!room || size > kDirect3D12Limit || *room > kDirect3D12Limit || (size && !input) || (*room && !output)) return 0;
+    if (!connect() || !(g_header->features & kDirect3D12)) return 0;
+    Request call(kDirect3D12Call);
+    call.number(op);
+    call.number(size);
+    if (size) std::memcpy(call.to.add(size), input, size);
+    if (!call.go()) return 0;
+    const auto bytes = call.back.number();
+    if (bytes > *room) return 0;
+    const auto* p = call.back.take(bytes);
+    if (call.back.failed) return 0;
+    if (bytes) std::memcpy(output, p, bytes);
+    *room = uint32_t(bytes);
+    return 1;
+}
+
+void* pntDirect3D12Upload() {
+    using namespace pntvk;
+    MapReply reply{};
+    uint32_t room = sizeof reply;
+    if (!pntDirect3D12Call(uint32_t(Direct3D12Call::Upload), nullptr, 0, &reply, &room) || room != sizeof reply)
+        return nullptr;
+    pntvk::Escape e;
+    e.op = pntvk::Escape::Map;
+    e.a = reply.id;
+    e.p = reply.size;
+    return escape(e) < 0 ? nullptr : reinterpret_cast<void*>(uintptr_t(e.p));
+}
+
+int32_t pntDirect3D12Present(uint64_t window, const pntvk::Direct3D12Frame* frame, uint32_t style) {
+    using namespace pntvk;
+    if (!frame) return int32_t(0x80070057);
+    static std::mutex lock;
+    std::lock_guard lk(lock);
+    Direct3D12Present result{};
+    uint32_t room = sizeof result;
+    if (!pntDirect3D12Call(uint32_t(Direct3D12Call::Present), frame, sizeof *frame, &result, &room) || room != sizeof result)
+        return int32_t(0x887a0005);
+    if (result.result < 0) return result.result;
+
+    // The renderer owns one staging buffer. Replace the mapped view only
+    // after it has returned a completed copy in the new view.
+    static uint32_t mapped_id = 0;
+    static uint64_t mapped_pixels = 0;
+    static bool mapped_native = false;
+    if (mapped_id != result.id) {
+        pntvk::Escape map;
+        map.op = result.native ? pntvk::Escape::MapPresent : pntvk::Escape::Map;
+        map.a = result.id;
+        map.p = result.size;
+        if (escape(map) < 0) return int32_t(0x8007000e);
+        if (mapped_id) {
+            if (mapped_native) {
+                pntvk::Escape drop;
+                drop.op = pntvk::Escape::UnmapPresent;
+                drop.a = mapped_id;
+                escape(drop);
+            } else {
+                UnmapViewOfFile(reinterpret_cast<void*>(uintptr_t(mapped_pixels)));
+            }
+        }
+        mapped_id = result.id;
+        mapped_pixels = result.native ? result.id : map.p;
+        mapped_native = result.native != 0;
+    }
+    PresentWindow picture{window, mapped_pixels, frame->width, frame->height, frame->width * 4, frame->format == 37};
+    pntvk::Escape show;
+    show.op = pntvk::Escape::PresentDirect3D12;
+    show.a = result.native;
+    show.b = style;
+    show.p = reinterpret_cast<uintptr_t>(&picture);
+    if (escape(show) < 0) return int32_t(0x887a0001);
+    return show.b ? 0x087a0001 : result.result;
+}
+
+int32_t pntDirect3D12Extent(uint64_t window, uint32_t* width, uint32_t* height) {
+    pntvk::Escape extent;
+    extent.op = pntvk::Escape::SurfaceExtent;
+    extent.p = window;
+    if (escape(extent) < 0) return int32_t(0x887a0001);
+    *width = extent.a;
+    *height = extent.b;
+    return extent.a && extent.b ? 0 : 0x087a0001;
+}
+
 VkResult VKAPI_CALL vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t* version) {
     if (*version > 5) *version = 5;
     return VK_SUCCESS;

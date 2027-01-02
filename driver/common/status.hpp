@@ -24,6 +24,7 @@ constexpr uint32_t kManyProcesses = 1u << 13;  // not Android, which ends apps w
 constexpr uint32_t kHostDesktop = 1u << 14;    // Linux/macOS desktop host (not Android)
 constexpr uint32_t kBrightnessPresent = 1u << 15;
 constexpr uint32_t kBatterySaverPresent = 1u << 16;
+constexpr uint32_t kBrightnessPositionUnknown = 1u << 17;
 
 constexpr uint32_t kNetOffline = 0;
 constexpr uint32_t kNetWifi = 1;

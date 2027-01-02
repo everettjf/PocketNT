@@ -65,6 +65,12 @@ bool caret_position(Rect& r, Rect* in) {
     return !r.empty();
 }
 
+bool has_text_caret(u64 hwnd) {
+    if (!session_has(SLOT_CARET)) return false;
+    const auto& k = caret();
+    return k.hwnd == hwnd && k.hidden <= 0 && !place(k).empty();
+}
+
 // NtUserConsoleControl(what, info, size): what a console host tells of its window: the caret, the foreground, which
 // program the window belongs to. Only the caret matters here: a phone's keyboard is to come when the console is touched.
 NTSYS(NtUserConsoleControl) {

@@ -28,13 +28,13 @@ struct FontSignature {
 
 class FontCode;
 
-// The path of a font that a program has in memory: this and a descriptor.
-constexpr std::string_view kFontInMemory = "/proc/self/fd/";
+// Memory fonts have a registration handle in place of a file name.
+constexpr std::string_view kFontInMemory = ":memory:";
 
 class FontFile {
 public:
-    static std::shared_ptr<FontFile> open(const std::string& host_path, u32 face_index);
-    ~FontFile();
+    static std::shared_ptr<FontFile> open(const std::string& host_path, u32 face_index,
+                                          std::shared_ptr<const u8[]> memory = {}, size_t size = 0);
 
     u16 glyph_index(u32 cp) const;
     u16 units_per_em = 2048;
@@ -90,7 +90,7 @@ public:
     };
     Size size_for(i32 height) const;
 
-    const u8* bytes() const { return base_; }
+    const u8* bytes() const { return base_.get(); }
     size_t size() const { return size_; }
     u8 b(u32 o) const { return o < size_ ? base_[o] : 0; }
     u16 u16_(u32 o) const { return static_cast<u16>((b(o) << 8) | b(o + 1)); }
@@ -98,7 +98,7 @@ public:
     u32 u32_(u32 o) const { return (u32(u16_(o)) << 16) | u16_(o + 2); }
 
 private:
-    const u8* base_ = nullptr;
+    std::shared_ptr<const u8[]> base_;
     size_t size_ = 0;
     u32 cmap_ = 0, cmap_format_ = 0, glyf_ = 0, loca_ = 0, hmtx_ = 0;
     u16 num_hmetrics_ = 0;
@@ -173,7 +173,8 @@ std::shared_ptr<FontInstance> turned_font(const std::shared_ptr<FontInstance>& f
 // Every face in C:\\Windows\\Fonts, and after them those the program added for itself. Its order stays, as programs know a face
 // by its place.
 const std::vector<std::shared_ptr<FontFile>>& all_fonts();
-int add_fonts(const std::string& host_path, u32 flags);  // how many faces the file has
+int add_fonts(const std::string& host_path, u32 flags,
+              std::shared_ptr<const u8[]> memory = {}, size_t size = 0);  // how many faces the file has
 bool remove_fonts(const std::string& host_path, u32 flags);
 // The character sets (LOGFONT.lfCharSet) a font covers.
 std::vector<u8> font_charsets(const FontFile& f);

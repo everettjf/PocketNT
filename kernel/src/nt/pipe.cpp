@@ -17,7 +17,6 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -82,10 +81,8 @@ std::u16string folded(const std::u16string& name) {
 }
 
 std::string address_base(const std::u16string& name) {
-    static const u64 session = [] {
-        struct stat sb;
-        return fstat(win32k::kSessionFd, &sb) == 0 ? static_cast<u64>(sb.st_ino) : static_cast<u64>(getpid());
-    }();
+    // HarmonyOS can deny fstat on the shared memory descriptor. Use the identity shared by both endpoints.
+    const u64 session = win32k::session_id();
     u64 h = 0xCBF29CE484222325;
     for (char16_t ch : folded(name)) h = (h ^ ch) * 0x100000001B3;
     char buf[80];
@@ -332,11 +329,26 @@ NTSTATUS not_connected(File& f) {
     return f.pipe->state == PipeState::Listening ? PIPE_LISTENING : PIPE_DISCONNECTED;
 }
 
-// How many bytes the next message has, -1 for none yet, -2 for a broken pipe.
-long next_message(int fd) {
+// The next record's length, or room for a read when only a bound is needed.
+// Returns -1 for an empty queue and -2 for a broken pipe.
+long next_message(int fd, bool exact = false) {
     char ch;
+    iovec first{&ch, 1};
     for (;;) {
-        ssize_t n = ::recv(fd, &ch, 1, MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT);
+        msghdr message{};
+        message.msg_iov = &first;
+        message.msg_iovlen = 1;
+        ssize_t n = ::recvmsg(fd, &message, MSG_PEEK | MSG_TRUNC | MSG_DONTWAIT);
+        if (n == 1 && (message.msg_flags & MSG_TRUNC)) {
+            // HarmonyOS reports only the copied byte. The queued byte count
+            // can include more than one record, so use it to size the buffer.
+            int queued = 0;
+            if (::ioctl(fd, FIONREAD, &queued) != 0) return -2;
+            if (!queued) return -1;
+            if (!exact) return queued;
+            std::string record(static_cast<size_t>(queued), 0);
+            n = ::recv(fd, record.data(), record.size(), MSG_PEEK | MSG_DONTWAIT);
+        }
         if (n > 0) return n;
         if (n == 0) return -2;
         if (errno != EINTR) return errno == EAGAIN ? -1 : -2;
@@ -530,13 +542,20 @@ bool read_once(File& f, u64 buf, u32 len, NTSTATUS& s, u64& info, bool sync, Wai
         if (size == -1) return false;
         if (size == -2) return s = PIPE_IS_BROKEN, true;
         if (static_cast<u64>(size) > len) {
-            std::string whole(static_cast<size_t>(size), 0);
-            ssize_t n = ::recv(f.fd, whole.data(), whole.size(), MSG_DONTWAIT);
-            if (n < static_cast<ssize_t>(len)) return n < 0 && errno == EAGAIN ? false : (s = PIPE_IS_BROKEN, true);
-            std::memcpy(gp<void>(buf), whole.data(), len);
-            f.rest.assign(whole, len, static_cast<size_t>(n) - len);
-            info = len;
-            if (f.read_messages) s = MESSAGE_CUT;
+            std::string tail(static_cast<size_t>(size) - len, 0);
+            iovec buffers[] = {{gp<void>(buf), len}, {tail.data(), tail.size()}};
+            msghdr message{};
+            message.msg_iov = buffers;
+            message.msg_iovlen = std::size(buffers);
+            ssize_t n;
+            do n = ::recvmsg(f.fd, &message, MSG_DONTWAIT);
+            while (n < 0 && errno == EINTR);
+            if (n < 0 && errno == EAGAIN) return false;
+            if (n <= 0) return s = n < 0 && errno == EFAULT ? st::ACCESS_VIOLATION : PIPE_IS_BROKEN, true;
+            info = std::min<u64>(len, n);
+            tail.resize(static_cast<size_t>(n) - info);
+            f.rest.swap(tail);
+            if (f.read_messages && !f.rest.empty()) s = MESSAGE_CUT;
             return true;
         }
     } else if (!len) {  // asks whether there is anything
@@ -891,7 +910,7 @@ NTSTATUS peek(File& f, u64 out, u32 out_len, u64& info) {
     if (f.fd >= 0) {
         if (ioctl(f.fd, FIONREAD, &avail) != 0) avail = 0;
         if (f.rest.empty() || (!f.messages && data.size() < room)) {
-            long n = f.sock ? next_message(f.fd) : avail;
+            long n = f.sock ? next_message(f.fd, f.messages) : avail;
             if (n == -2 && data.empty()) return PIPE_IS_BROKEN;
             if (f.messages && n > 0) message = n;
             if (n > 0 && room > data.size() && f.sock) {

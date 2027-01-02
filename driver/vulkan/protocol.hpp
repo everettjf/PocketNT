@@ -22,12 +22,28 @@ constexpr u32 kHeaderBytes = 4096;
 constexpr u32 kChannels = 16, kChannelBytes = 1u << 20;
 constexpr u32 kSharedBytes = kHeaderBytes + kChannels * kChannelBytes;
 constexpr u64 kMaxMapBytes = 8ull << 30;
+constexpr u32 kNativePresent = 1;  // Header::features
+constexpr u32 kDirect3D12 = 2;
+constexpr u32 kDirect3D12Call = 0x12000000;
+constexpr u32 kDirect3D12Limit = 65536;
+constexpr u32 kDirect3D12Upload = 2u << 20;
+enum class Direct3D12Call : u32 { Command, Upload, Present };
+struct Direct3D12Frame {
+    u32 queue, image, width, height, format;
+};
+struct Direct3D12Present {
+    i32 result;
+    u32 id;
+    u64 size;
+    u32 native, reserved;
+};
+constexpr u32 kUnscaled = 1u << 31;  // low 24 bits are the background RGB
 
 struct Header {
     volatile u32 lost;   // the host's program has ended, or does not answer
     volatile u32 ready;  // it can be asked
     u32 version;
-    u32 reserved;
+    u32 features;
 };
 
 struct Channel {
@@ -51,6 +67,11 @@ struct Escape {
         Wake = 3,     // a: which channel's `asked`
         Wait = 4,     // a: a channel, b: until its `answered` is not this, p: milliseconds
         Present = 5,  // p: a PresentWindow
+        MapPresent = 6,      // a: native buffer's number, p: size
+        PresentNative = 7,   // p: a PresentWindow with its native buffer number in pixels
+        UnmapPresent = 8,    // a: native buffer's number
+        PresentDirect3D12 = 9,  // p: a PresentWindow, a: native, b: style in, occluded out
+        SurfaceExtent = 10,     // p: HWND, a and b: physical client extent
     };
     u32 magic = kMagic;
     u32 op = 0;
@@ -72,7 +93,7 @@ static_assert(sizeof(PresentWindow) == 32);
 struct MapRequest {
     u64 size;
     u32 id;
-    u32 reserved;
+    u32 flags;
 };
 
 // What the host says of memory that a program maps.
@@ -80,6 +101,14 @@ struct MapReply {
     u64 size;
     u32 id;      // for Escape::Map; 0: it cannot be mapped
     u32 flush;   // the host wants to know of what is written there, and of what is to be read
+};
+
+struct NativePresentReply {
+    u64 buffer;
+    u64 memory;
+    u64 size;
+    u32 id;
+    u32 reserved;
 };
 
 }  // namespace pntvk
