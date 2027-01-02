@@ -157,6 +157,7 @@ if command -v zig >/dev/null; then
     guest earlystop
     guest known -luser32 tests/guest/src/known.rc
     guest objectinfo -luser32
+    guest stations -luser32
     guest sameserial
     guest monitorof -luser32
     guest windowevents -luser32
