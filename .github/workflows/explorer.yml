@@ -1,0 +1,21 @@
+name: Build explorer Win10/Win11
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/pocketnt-win10-win11-explorer]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          pip install ziglang
+          mkdir -p "$RUNNER_TEMP/bin"
+          printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' > "$RUNNER_TEMP/bin/zig"
+          chmod +x "$RUNNER_TEMP/bin/zig"
+          PATH="$RUNNER_TEMP/bin:$PATH" bash scripts/build_shell.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: explorer-win10-win11
+          path: build/guest/explorer_win*.exe
+          if-no-files-found: error
