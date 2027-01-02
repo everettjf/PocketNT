@@ -226,6 +226,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `loopback` | Low-latency WASAPI buffers, loopback capture of what plays, smooth start/stop ramps, and no sound from memory that a program never wrote |
 | `speech` | Windows speaks a text aloud |
 | `shortdib` | Bitmaps with less memory than their headers say |
+| `rop2` | Mix modes (`SetROP2`): a frame or a crosshair that is drawn twice is gone, in all shapes and on a monochrome bitmap |
 | `stackend` | The end of a stack is an exception that programs can handle |
 | `nesting` | Messages from the kernel inside each other, 60 deep |
 | `objectinfo` | `GetUserObjectInformation`: the name, the kind and the flags of a desktop, and the error when there is too little room |

@@ -345,6 +345,7 @@ if command -v zig >/dev/null; then
     guest nesting -luser32
     guest stackend -fms-extensions -Wno-infinite-recursion
     guest shortdib -lgdi32 -luser32
+    guest rop2 -lgdi32 -luser32
     guest resample
     cpu=x86_64 dir=build/guest/x64 guest x64 -lole32 -lopengl32 -lgdi32 -luser32 -fexceptions  # always for x64
     cpu=x86_64 dir=build/guest/x64 guest splitlock  # always for x64

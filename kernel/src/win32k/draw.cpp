@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 
 #include "../log.hpp"
 #include "../nls.hpp"
@@ -152,15 +153,19 @@ bool clipped_out(const Dc& d, i32 x, i32 y) {
     return true;
 }
 
-void draw_line(Dc& d, i32 x0, i32 y0, i32 x1, i32 y1, u32 pixel) {
+void draw_line(Dc& d, i32 x0, i32 y0, i32 x1, i32 y1, u32 pixel, u32 rop) {
     if (!d.surface) return;
     Bitmap& bm = *d.surface;
+    const u32 code = rop >> 16 & 0xFF;
     Rect done = intersect(Rect{std::min(x0, x1), std::min(y0, y1), std::max(x0, x1) + 1, std::max(y0, y1) + 1}, dc_bounds(d));
     i32 dx = std::abs(x1 - x0), dy = -std::abs(y1 - y0);
     i32 sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
     // The end point is not drawn, as GDI does.
     while (x0 != x1 || y0 != y1) {
-        if (!clipped_out(d, x0, y0)) bm.row(y0)[x0] = pixel;
+        if (!clipped_out(d, x0, y0)) {
+            u32& at = bm.row(y0)[x0];
+            at = code == 0xF0 ? pixel : rop3(code, pixel, 0, at);
+        }
         i32 e2 = 2 * err;
         if (e2 >= dy) { err += dy; x0 += sx; }
         if (e2 <= dx) { err += dx; y0 += sy; }
@@ -840,16 +845,12 @@ Rects polygon_rects(const std::vector<Point>& v) {
     return polygon_rects(v.data(), &n, 1, false);
 }
 
-static void fill_polygon(Dc& d, const std::vector<Point>& v, u64 hbrush) {
-    for (const Rect& r : polygon_rects(v)) fill_brush(d, r, hbrush);
-}
-
-static void stroke(Dc& d, const std::vector<Point>& v, bool closed, u32 px, i32 width) {
+static void stroke(Dc& d, const std::vector<Point>& v, bool closed, u32 px, i32 width, u32 rop) {
     size_t n = v.size();
     for (size_t i = 0; i + 1 < n + (closed && n > 2 ? 1 : 0); ++i) {
         Point a = v[i], b = v[(i + 1) % n];
         if (width <= 1) {
-            draw_line(d, a.x, a.y, b.x, b.y, px);
+            draw_line(d, a.x, a.y, b.x, b.y, px, rop);
             continue;
         }
         double len = std::hypot(b.x - a.x, b.y - a.y), h = width / 2.0;
@@ -858,7 +859,7 @@ static void stroke(Dc& d, const std::vector<Point>& v, bool closed, u32 px, i32 
         auto pt = [](double x, double y) { return Point{static_cast<i32>(std::lround(x)), static_cast<i32>(std::lround(y))}; };
         for (const Rect& r : polygon_rects({pt(a.x - ex + nx, a.y - ey + ny), pt(b.x + ex + nx, b.y + ey + ny),
                                             pt(b.x + ex - nx, b.y + ey - ny), pt(a.x - ex - nx, a.y - ey - ny)}))
-            fill(d, r, px);
+            fill(d, r, px, rop);
     }
 }
 
@@ -877,20 +878,129 @@ std::vector<Point> ellipse_points(const Rect& r, i32 round_w, i32 round_h) {
     return v;
 }
 
-static u64 rounded(Dc& d, Rect r, i32 w, i32 h) {
+// A mix mode, 1 to 16, as the ternary operation with the pen or the brush for the pattern. The bits of mode - 1 are what comes of 0 and
+// 0, of 0 and 1 on the surface, of 1 in the pen and 0, and of 1 and 1.
+static constexpr u32 rop_of_mode(u32 mode) { return (((mode - 1) & 3) * 0x05 | ((mode - 1) >> 2) * 0x50) << 16; }
+static constexpr u32 kCopyPen = 0xF00000;  // the plain way, and the fast one
+static_assert(rop_of_mode(13 /*R2_COPYPEN*/) == kCopyPen && rop_of_mode(6 /*R2_NOT*/) == 0x550000 && rop_of_mode(7 /*R2_XORPEN*/) == 0x5A0000);
+
+// The DC's (SetROP2).
+static u32 mix_rop(const Dc& d) {
+    const u32 mode = *gp<u8>(d.user + dca::jROP2);
+    return mode < 1 || mode > 16 || !d.surface || d.surface->flat ? kCopyPen : rop_of_mode(mode);
+}
+
+// A monochrome bitmap has no colours to mix: a pen is 1 there if it is white, and else 0, even in the lightest grey. So it is on
+// Windows 11; for a brush that was not measured.
+static u32 mix_pixel(const Dc& d, u32 pixel) { return d.surface->bpp != 1 || pixel == 0xFFFFFF ? pixel : 0; }
+
+// A part of the inside of a shape.
+static void mix_brush(Dc& d, const Rect& r, u64 hbrush, u32 rop) {
+    if (rop == kCopyPen) return fill_brush(d, r, hbrush);
+    const auto b = gdi_get_as<Brush>(hbrush, GDI_BRUSH);
+    if (b && (b->pattern || b->style == 2)) return fill_brush(d, r, hbrush, rop);
     bool null = false;
-    u32 px = pen_pixel(d, null);
+    const u32 pixel = brush_pixel(d, hbrush, null);
+    if (!null) fill(d, r, mix_pixel(d, pixel), rop);  // other operations have a use for no brush, as PatBlt's DSTINVERT
+}
+
+namespace {
+// A shape with the program's pen and brush, somewhere about the given points: the inside first, and then the outline over it. Mixed with
+// what is there (SetROP2), a thin outline does go over the inside, and where its lines cross they are mixed twice; only the last pixel of
+// each is left out, so that joints are not. A wide outline is one area and mixed once, with no inside under it: it is drawn on a sheet
+// of its own first. So it is on Windows 11, but for shapes of a few lines in height. A Rectangle is another matter, see there.
+struct Shape {
+    static constexpr u32 kInside = 1, kOutline = 6, kBoth = 2;  // on the sheet
+    Dc& to;
+    u64 brush;
+    bool no_pen = false;
+    u32 pen;
+    i32 width;
+    u32 rop;
+    std::optional<Dc> sheet;
+
+    Shape(Dc& d, const Point* p, size_t n, bool round = false)
+        : to(d), brush(*gp<u64>(d.user + dca::hbrush)), pen(pen_pixel(d, no_pen)), width(pen_width(d)), rop(mix_rop(d)) {
+        if (rop == kCopyPen) return;
+        pen = mix_pixel(d, pen);
+        const auto b = gdi_get_as<Brush>(brush, GDI_BRUSH);
+        if (no_pen || (width <= 1 && (!round || (b && b->style == 1)))) return;
+        sheet.emplace();
+        const Rect all = dc_bounds(d);
+        if (!n || all.empty()) return;
+        i64 left = p->x, top = p->y, right = left, bottom = top;
+        for (size_t i = 1; i < n; ++i) {
+            left = std::min<i64>(left, p[i].x), right = std::max<i64>(right, p[i].x);
+            top = std::min<i64>(top, p[i].y), bottom = std::max<i64>(bottom, p[i].y);
+        }
+        const i64 more = width + 1;  // a wide line goes beyond its points, the most at the corners of its ends
+        const Rect box{i32(std::clamp<i64>(left - more, all.left, all.right)), i32(std::clamp<i64>(top - more, all.top, all.bottom)),
+                       i32(std::clamp<i64>(right + more, all.left, all.right)), i32(std::clamp<i64>(bottom + more, all.top, all.bottom))};
+        if (box.empty()) return;
+        auto paper = std::make_shared<Bitmap>();
+        paper->width = box.width();
+        paper->height = box.height();
+        paper->pixels = Pixels(size_t(paper->width) * paper->height);
+        paper->external = paper->pixels.data() - (i64(box.top) * paper->width + box.left);  // a pixel has the same place on both
+        sheet->surface = std::move(paper);
+        sheet->clips = {box};
+    }
+    void inside(const std::vector<Point>& v) {
+        for (const Rect& r : polygon_rects(v)) {
+            if (sheet) fill(*sheet, r, kInside);
+            else mix_brush(to, r, brush, rop);
+        }
+    }
+    void outline(const std::vector<Point>& v, bool closed) {
+        if (no_pen) return;
+        if (sheet) stroke(*sheet, v, closed, kOutline, width, kCopyPen);
+        else stroke(to, v, closed, pen, width, rop);
+    }
+    // A thin outline that is round: how much of it lies over the inside. On Windows 11 that is half of its pixels, and here, too, if the
+    // inside ends at the line itself. They are not the same ones.
+    void under(const std::vector<Point>& v) {
+        if (!sheet || width > 1) return;
+        for (const Rect& r : polygon_rects(v)) fill(*sheet, r, kInside | kBoth, rop_of_mode(9 /*R2_MASKPEN*/));  // of the outline, kBoth is left
+    }
+    void finish() {
+        if (!sheet || !sheet->surface) return;
+        Rect done;
+        for (const Rect& k : to.clips) {
+            const Rect r = intersect(sheet->clips[0], k);
+            for (i32 y = r.top; y < r.bottom; ++y) {
+                const u32* drawn = sheet->surface->row(y);
+                u32* row = to.surface->row(y);
+                for (i32 x = r.left, end; x < r.right; x = end) {
+                    const u32 what = drawn[x];
+                    for (end = x + 1; end < r.right && drawn[end] == what;) ++end;
+                    const Rect run{x, y, end, y + 1};
+                    if (what == kInside || what == kBoth) mix_brush(to, run, brush, rop);
+                    if (!(what & kBoth)) continue;
+                    fill_rop_row(row + x, end - x, pen, rop >> 16);
+                    done = unite(done, run);
+                }
+            }
+        }
+        touched(to, done);
+    }
+};
+}  // namespace
+
+static u64 rounded(Dc& d, Rect r, i32 w, i32 h) {
     if (r.left > r.right) std::swap(r.left, r.right);
     if (r.top > r.bottom) std::swap(r.top, r.bottom);
     r = on_surface(d, r);
     if (w < 0) w = r.width();
     if (h < 0) h = r.height();
-    fill_polygon(d, ellipse_points(r, w, h), *gp<u64>(d.user + dca::hbrush));
-    if (!null) {
-        i32 k = pen_width(d) / 2;
-        Rect in{r.left + k, r.top + k, r.right - 1 - k, r.bottom - 1 - k};
-        stroke(d, ellipse_points(in, w - 1, h - 1), true, px, pen_width(d));
-    }
+    const Point corners[] = {{r.left, r.top}, {r.right, r.bottom}};
+    Shape s(d, corners, 2, true);
+    const i32 k = s.width / 2;
+    const Rect in{r.left + k, r.top + k, r.right - 1 - k, r.bottom - 1 - k};
+    const std::vector<Point> line = s.no_pen ? std::vector<Point>{} : ellipse_points(in, w - 1, h - 1);
+    s.inside(ellipse_points(r, w, h));
+    s.outline(line, true);
+    s.under(line);
+    s.finish();
     return 1;
 }
 
@@ -963,13 +1073,23 @@ NTSYS(NtGdiRectangle) {
     bool pnull = false;
     u32 pen = pen_pixel(*d, pnull);
     i32 w = pnull ? 0 : pen_width(*d);
-    fill_brush(*d, Rect{r.left + w, r.top + w, r.right - w, r.bottom - w}, *gp<u64>(d->user + dca::hbrush));
-    if (!pnull) {
-        fill(*d, Rect{r.left, r.top, r.right, r.top + w}, pen);
-        fill(*d, Rect{r.left, r.bottom - w, r.right, r.bottom}, pen);
-        fill(*d, Rect{r.left, r.top, r.left + w, r.bottom}, pen);
-        fill(*d, Rect{r.right - w, r.top, r.right, r.bottom}, pen);
+    const u64 hbrush = *gp<u64>(d->user + dca::hbrush);
+    const u32 rop = mix_rop(*d);
+    const Rect in{r.left + w, r.top + w, r.right - w, r.bottom - w};
+    const Rect sides[] = {{r.left, r.top, r.right, r.top + w}, {r.left, r.bottom - w, r.right, r.bottom},
+                          {r.left, r.top, r.left + w, r.bottom}, {r.right - w, r.top, r.right, r.bottom}};
+    if (rop == kCopyPen) {
+        fill_brush(*d, in, hbrush);
+        if (!pnull)
+            for (const Rect& k : sides) fill(*d, k, pen);
+        return 1;
     }
+    // Each pixel once, with a thin pen as well (Windows 11): the sides meet at the corners, and are wider than the whole if the pen is.
+    Rects frame, rest{in};
+    if (!pnull)
+        for (const Rect& k : sides) add(frame, k), subtract(rest, k);
+    for (const Rect& k : rest) mix_brush(*d, k, hbrush, rop);
+    for (const Rect& k : frame) fill(*d, k, mix_pixel(*d, pen), rop);
     return 1;
 }
 
@@ -981,7 +1101,8 @@ NTSYS(NtGdiLineTo) {
     i32 x0 = *gp<i32>(d->user + dca::ptlCurrent), y0 = *gp<i32>(d->user + dca::ptlCurrent + 4);
     bool null = false;
     u32 px = pen_pixel(*d, null);
-    if (!null) draw_line(*d, pixel_x(*d, x0), d->org_y + y0, pixel_x(*d, x), d->org_y + y, px);
+    const u32 rop = mix_rop(*d);
+    if (!null) draw_line(*d, pixel_x(*d, x0), d->org_y + y0, pixel_x(*d, x), d->org_y + y, rop == kCopyPen ? px : mix_pixel(*d, px), rop);
     *gp<i32>(d->user + dca::ptlCurrent) = x;
     *gp<i32>(d->user + dca::ptlCurrent + 4) = y;
     return 1;
@@ -994,16 +1115,16 @@ NTSYS(NtGdiPolyPolyDraw) {
     if (!d) return 0;
     u64 pts = c.arg(1), counts = c.arg(2);
     u32 nc = c.arg32(3), type = c.arg32(4);
-    bool null = false;
-    u32 px = pen_pixel(*d, null);
     u64 p = pts;
     for (u32 k = 0; k < nc; ++k) {
         u32 n = gp<u32>(counts)[k];
         std::vector<Point> v;
         for (u32 i = 0; i < n; ++i) v.push_back({pixel_x(*d, gp<i32>(p)[2 * i]), gp<i32>(p)[2 * i + 1] + d->org_y});
         if (type == 3) v = flatten_bezier(v);
-        if (type == 1) fill_polygon(*d, v, *gp<u64>(d->user + dca::hbrush));
-        if (!null) stroke(*d, v, type == 1, px, pen_width(*d));
+        Shape s(*d, v.data(), v.size());
+        if (type == 1) s.inside(v);
+        s.outline(v, type == 1);
+        s.finish();
         if (type == 4 && n) {
             *gp<i32>(d->user + dca::ptlCurrent) = gp<i32>(p)[2 * (n - 1)];
             *gp<i32>(d->user + dca::ptlCurrent + 4) = gp<i32>(p)[2 * (n - 1) + 1];
