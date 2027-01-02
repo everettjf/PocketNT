@@ -741,7 +741,13 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
     if (exe && exe->img.runs() && !exe->img.reloc_rva && !nt_success(map_image(exe, eb))) eb = 0;
     if (g_ec) {
         proc.peb = alloc_guest(0x1000);
-        *gp<u64>(proc.peb + kPebEcCodeBitMap) = alloc_guest(AddressSpace::get().limit() >> 15);  // a bit for every page; only what is written takes memory
+        // A bit for every page; only what is written takes memory. Windows has 4 GB for it, and what writes a crash dump walks
+        // them all: it would store what else is there, and not end if there is committed memory right behind them.
+        u64 map = 0, size = (1ull << 32) + 0x10000, used = AddressSpace::get().limit() >> 15;
+        if (!nt_success(AddressSpace::get().allocate(map, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE)) ||
+            !nt_success(AddressSpace::get().allocate(map, used, MEM_COMMIT, PAGE_READWRITE)))
+            fatal("out of memory");
+        *gp<u64>(proc.peb + kPebEcCodeBitMap) = map;
         const u64 info = alloc_guest(0x1000);
         *gp<u16>(info + 4) = IMAGE_FILE_MACHINE_ARM64, *gp<u16>(info + 6) = IMAGE_FILE_MACHINE_AMD64;
         *gp<u64>(proc.peb + kPebChpeV2ProcessInfo) = info;

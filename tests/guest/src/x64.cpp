@@ -375,6 +375,40 @@ static int section_views(const char* inherited) {
     return here && there ? 0 : 5;
 }
 
+// What writes a crash dump walks 4 GB from the start of the map of ARM64 code. If other memory of the program lies there, it goes
+// into the dump, and if some is right behind them, it does not end.
+static int dump_of_child(const char* ready) {
+    if (ready) {
+        BYTE* map = *reinterpret_cast<BYTE**>(__readgsqword(0x60) + 0x368);
+        VirtualAlloc(map + (1ull << 32), 65536, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        SetEvent(reinterpret_cast<HANDLE>(strtoull(ready, nullptr, 10)));
+        Sleep(20000);
+        return 0;
+    }
+    using Write = BOOL (WINAPI*)(HANDLE, DWORD, HANDLE, int, void*, void*, void*);
+    auto write = reinterpret_cast<Write>(GetProcAddress(LoadLibraryW(L"dbghelp.dll"), "MiniDumpWriteDump"));
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE event = CreateEventW(&sa, TRUE, FALSE, nullptr);
+    wchar_t path[MAX_PATH], line[MAX_PATH + 48], file[MAX_PATH];
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    swprintf(line, MAX_PATH + 48, L"\"%ls\" dump %llu", path, static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(event)));
+    PROCESS_INFORMATION pi{};
+    STARTUPINFOW si{sizeof si};
+    if (!write || !CreateProcessW(path, line, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi)) return 1;
+    WaitForSingleObject(event, 15000);
+    GetTempPathW(MAX_PATH, file);
+    wcscat(file, L"pnt-x64.dmp");
+    HANDLE f = CreateFileW(file, GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    const ULONGLONG from = GetTickCount64();
+    BOOL ok = write(pi.hProcess, pi.dwProcessId, f, 0, nullptr, nullptr, nullptr);
+    LARGE_INTEGER size{};
+    GetFileSizeEx(f, &size);
+    printf("a dump of an x64 program: %d, soon %d, small %d\n", ok, GetTickCount64() - from < 12000, size.QuadPart > 0 && size.QuadPart < 64 << 20);
+    TerminateProcess(pi.hProcess, 0);
+    CloseHandle(f);
+    return 0;
+}
+
 int main(int count, char **argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     int id[4];
@@ -386,6 +420,7 @@ int main(int count, char **argv) {
         if (native != IMAGE_FILE_MACHINE_ARM64) return 1;
         return section_views(count == 3 ? argv[2] : nullptr);
     }
+    if (count >= 2 && !strcmp(argv[1], "dump")) return native == IMAGE_FILE_MACHINE_ARM64 ? dump_of_child(count == 3 ? argv[2] : nullptr) : 0;
     printf("sse4.2 %d, process %x on %x, %s\n", id[2] >> 20 & 1, machine, native, getenv("PROCESSOR_ARCHITECTURE"));
     if (count > 1) return 5;
     SYSTEM_INFO info{}, real{};
