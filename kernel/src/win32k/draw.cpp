@@ -436,12 +436,12 @@ void blit(Dc& dst, i32 x, i32 y, i32 cx, i32 cy, Dc* src, i32 xs, i32 ys, i32 cx
     const Rect part = src ? on_surface(*src, Rect{xs, ys, xs + cxs, ys + cys}) : Rect{};
     if (src && dst.mirrored() != src->mirrored() && !(dst.dir & 8 /*LAYOUT_BITMAPORIENTATIONPRESERVED*/)) mx = !mx;
     Bitmap* sb = src ? src->surface.get() : nullptr;
-    // Monochrome sources map 0 to the destination's text colour and 1 to its background.
+    // Monochrome sources map 0 to the destination's text colour and 1 to its background. A DIB of one bit has two colours of its own.
     u32 fg = to_pixel(plain_color(*gp<u32>(dst.user + dca::crForeground)));
     u32 bg = to_pixel(plain_color(*gp<u32>(dst.user + dca::crBackground)));
     Bitmap& db = *dst.surface;
     if (sb && sb == screen().get() && &db != sb) sb = shown_screen();
-    bool mono = sb && sb->bpp == 1 && db.bpp != 1;
+    bool mono = sb && sb->bpp == 1 && sb->colors.empty() && db.bpp != 1;
     bool to_mono = sb && sb->bpp != 1 && db.bpp == 1;  // the source's background becomes 1, the rest 0
     u32 src_bg = to_mono && src->user ? to_pixel(plain_color(*gp<u32>(src->user + dca::crBackground))) : 0;
     if (sb && code == 0xCC && !mono && !to_mono && !op && !mx && !my && *gp<u8>(dst.user + dca::jStretchBltMode) == 4 &&
