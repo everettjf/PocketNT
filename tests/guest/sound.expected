@@ -9,6 +9,16 @@ released without a buffer: 88890007, no frames 00000000
 released with flag 2: silent
 released with flag 80000000: played
 released with flag 80000002: played
+asked of the speakers: the pair takes, 5.1 takes, 7.1 takes, six that do not name theirs offers the pair
+asked of the microphone: 5.1 offers the pair
+front left: all, none
+front right: none, all
+front centre: most, most
+bass: a tenth, a tenth
+back left: half, none
+back right: none, half
+side left: most, none
+side right: none, most
 waveOut: ok
 close: 0
 PlaySound: ok

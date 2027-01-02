@@ -267,7 +267,9 @@ struct Client final : Object<IAudioClient3> {
         if (!f || (mode == AUDCLNT_SHAREMODE_SHARED && !closest)) return E_POINTER;
         if (mode == AUDCLNT_SHAREMODE_EXCLUSIVE) return AUDCLNT_E_UNSUPPORTED_FORMAT;
         Format parsed;
-        if (parsed.parse(f) && parsed.rate == sound::kRate && parsed.channels <= 2) return S_OK;
+        // What plays from a surround layout is heard from the phone's two speakers, folded by where each of them
+        // sits; what is recorded comes in the two of a pair, so a microphone says no to the rest.
+        if (parsed.parse(f) && parsed.rate == sound::kRate && (parsed.channels <= 2 || (!recording && parsed.around()))) return S_OK;
         HRESULT hr = copy_mix_format(closest);
         return FAILED(hr) ? hr : S_FALSE;
     }

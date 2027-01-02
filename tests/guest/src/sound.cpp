@@ -8,6 +8,8 @@
 #include <audiopolicy.h>
 #include <dsound.h>
 #include <endpointvolume.h>
+#include <ks.h>
+#include <ksmedia.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <math.h>
@@ -128,6 +130,105 @@ static void render_answers() {
     control->Release();
     r->Release();
     c->Release();
+}
+
+// A wave format of the phone's own rate, in float, naming which speaker each channel is for.
+static WAVEFORMATEXTENSIBLE layout(DWORD speakers, WORD channels) {
+    WAVEFORMATEXTENSIBLE f{};
+    f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    f.Format.nChannels = channels;
+    f.Format.nSamplesPerSec = 48000;
+    f.Format.wBitsPerSample = 32;
+    f.Format.nBlockAlign = static_cast<WORD>(channels * 4);
+    f.Format.nAvgBytesPerSec = 48000u * channels * 4;
+    f.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    f.Samples.wValidBitsPerSample = 32;
+    f.dwChannelMask = speakers;
+    f.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+    return f;
+}
+
+// How loud one of them arrives at an ear, of what the program played there.
+static const char* ear(float peak, float full) {
+    const float v = peak / full;
+    return v < 0.05f ? "none" : v < 0.3f ? "a tenth" : v < 0.6f ? "half" : v < 0.85f ? "most" : "all";
+}
+
+// What is said of a format, and what is offered instead of it.
+static const char* says(IAudioClient* c, const WAVEFORMATEX* f) {
+    WAVEFORMATEX* closest = nullptr;
+    const HRESULT hr = c->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, f, &closest);
+    if (closest) CoTaskMemFree(closest);
+    return hr == S_OK ? "takes" : hr == S_FALSE ? "offers the pair" : "refuses";
+}
+
+// A program that made its sound for a room with speakers all around it: whether the device takes it, and how
+// much of each of them reaches each of the phone's two ears. Peaks are what the sound process found in the
+// stream before volumes, so the numbers are the folding itself.
+static void surround() {
+    static const DWORD each[] = {SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT, SPEAKER_FRONT_CENTER, SPEAKER_LOW_FREQUENCY,
+                                 SPEAKER_BACK_LEFT, SPEAKER_BACK_RIGHT, SPEAKER_SIDE_LEFT, SPEAKER_SIDE_RIGHT};
+    static const char* called[] = {"front left", "front right", "front centre", "bass",
+                                   "back left", "back right", "side left", "side right"};
+    const DWORD seven = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER | SPEAKER_LOW_FREQUENCY |
+                        SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT | SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT;
+    const WAVEFORMATEXTENSIBLE around = layout(seven, 8), five = layout(seven & ~(SPEAKER_SIDE_LEFT | SPEAKER_SIDE_RIGHT), 6),
+                                   pair = layout(SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT, 2),
+                                   blind = layout(0, 6);
+    IMMDevice *speakers = device(eRender), *microphone = device(eCapture);
+    if (!speakers || !microphone) return (void)puts("no device to ask");
+    IAudioClient *c, *mic;
+    CK(speakers->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&c));
+    CK(microphone->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&mic));
+    printf("asked of the speakers: the pair %s, 5.1 %s, 7.1 %s, six that do not name theirs %s\n",
+           says(c, &pair.Format), says(c, &five.Format), says(c, &around.Format), says(c, &blind.Format));
+    printf("asked of the microphone: 5.1 %s\n", says(mic, &five.Format));
+    GUID group;  // a session of its own, so that the meter sees nothing else
+    CoCreateGuid(&group);
+    IAudioRenderClient* r;
+    IAudioSessionControl* control;
+    IAudioMeterInformation* meter;
+    CK(c->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2000000, 0, &around.Format, &group));
+    CK(c->GetService(__uuidof(IAudioRenderClient), (void**)&r));
+    CK(c->GetService(__uuidof(IAudioSessionControl), (void**)&control));
+    CK(control->QueryInterface(__uuidof(IAudioMeterInformation), (void**)&meter));
+    constexpr float soft = 0.0005f;  // as everywhere in this test: too softly to be heard
+    for (int k = 0; k < 8; ++k) {
+        float best[2] = {}, now[2] = {};
+        // The first of them twice: the sound process sleeps when nothing has played for a while, and what is
+        // written to it then reaches the ear later than the round it was measured in.
+        for (int rounds = k ? 1 : 2; rounds--;) {
+            best[0] = best[1] = 0;  // of this round only
+            BYTE* p;
+            CK(r->GetBuffer(4800, &p));  // of a tenth of a second
+            float* f = reinterpret_cast<float*>(p);
+            WORD slot = 0;  // where this speaker sits among the channels, which come in the order of the layout's bits
+            for (DWORD bit = 1; bit < each[k]; bit <<= 1) if (seven & bit) ++slot;
+            for (UINT32 i = 0; i < 4800; ++i)
+                for (WORD ch = 0; ch < 8; ++ch) f[i * 8 + ch] = ch == slot ? soft : 0.f;
+            CK(r->ReleaseBuffer(4800, 0));
+            CK(c->Start());
+            for (int i = 0; i < 80; ++i) {
+                Sleep(2);
+                meter->GetChannelsPeakValues(2, now);
+                best[0] = fmaxf(best[0], now[0]), best[1] = fmaxf(best[1], now[1]);
+            }
+            c->Stop();
+            c->Reset();
+            // And wait for the last of it to be heard, so that the next speaker is not measured over it.
+            for (int i = 0; i < 250; ++i) {
+                meter->GetChannelsPeakValues(2, now);
+                if (!now[0] && !now[1]) break;
+                Sleep(2);
+            }
+        }
+        printf("%s: %s, %s\n", called[k], ear(best[0], soft), ear(best[1], soft));
+    }
+    meter->Release();
+    control->Release();
+    r->Release();
+    c->Release();
+    mic->Release();
 }
 
 static void wave_out() {
@@ -311,6 +412,7 @@ int main() {
     CloseHandle(f);
     wasapi();
     render_answers();
+    surround();
     wave_out();
     DWORD t = GetTickCount();
     BOOL ok = PlaySoundW(L"C:\\t\\tone.wav", nullptr, SND_FILENAME | SND_SYNC | SND_NODEFAULT);
