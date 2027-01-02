@@ -28,8 +28,9 @@ The reasons are in `docs/roadmap.md` under *Compatibility: repairs that stay rep
 - **A pull request is merged when it is finished and its CI has passed**, not earlier. `scripts/pr_ready.py NUMBER` says so, and is asked right before each merge:
   - It is no draft, no changes are asked for, and no question to its author is open.
   - Its last commit is at least 6 hours old, or its author has said that it is finished. If commits came after our review or our tests, they are looked at and tested, too.
-  - All jobs of the CI passed on its last commit. **No checks at all means that they have not run**: a new contributor's run has to be approved first, after
-    reading what it changes.
+  - All jobs of the CI passed on its last commit. **No checks at all means that they have not run**. They start by themselves, except for somebody whose
+    first contribution this is and whose GitHub account is new: that run has to be approved, after reading what it changes. So the CI must never have secrets, a token
+    that can write, or a computer of our own.
   - The one exception for the CI: a failure that main had as well. Then the same jobs have to pass with the pull request merged into a branch of ours, and the merge says so.
 - **A full table refuses the one request**, as Windows does. It does not end the program or the session.
 
