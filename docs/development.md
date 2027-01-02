@@ -332,6 +332,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `earlystop` | Threads can be suspended and looked at from their first moment on, while the processors are busy |
 | `firsthand` | A program that hears of every exception first, as Java does, hears of none from Windows' own libraries |
 | `layered` | A window with a picture from `UpdateLayeredWindow` shows that picture, whatever is painted into it |
+| `movingpos` | While a window is dragged, `GetMessagePos` follows the pointer, for programs that place their window by it |
 | `menuvisuals` | What DirectComposition draws in a layered child without a bitmap is seen, as in the menus of Edge |
 | `memorydc` | A memory DC says that it is one, and GDI+ draws on all of its bitmap, the right way up and in its colours, also past the size of the screen |
 | `hiddendc` | The DC of a hidden window: nothing is drawn there, it takes no longer for a large window, and a program that keeps it draws once the window shows |
