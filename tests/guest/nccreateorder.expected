@@ -1,0 +1,6 @@
+WM_NCCREATE self with sibling: parent=parent first=child1 last=child1 next=null prev=null owner=null child=null
+WM_CREATE self with sibling: parent=parent first=child1 last=self next=null prev=child1 owner=null child=null
+WM_NCCREATE self as only child: parent=parent first=null last=null next=null prev=null owner=null child=null
+WM_CREATE self as only child: parent=parent first=self last=self next=null prev=null owner=null child=null
+child link order: deferred until after WM_NCCREATE ok
+[exit 0]
