@@ -148,6 +148,10 @@ out=$(printf 'b\r\na\r\n' | "$pnt" sort.exe | tr -d '\r' | tr '\n' ' ')
 [ "$out" = "a b " ] && say 0 "standard input" || say 1 "standard input" "$out"
 [ "$("$pnt" cmd.exe /c 'echo out& echo err>&2' 2>/dev/null | tr -d '\r')" = out ] && [ "$("$pnt" cmd.exe /c 'echo out& echo err>&2' 2>&1 >/dev/null | tr -d '\r ')" = err ] &&
     say 0 "output and errors apart" || say 1 "output and errors apart"
+# The Mac's folders keep no attributes but read-only. That stops no program.
+mkdir -p "$work/names/in"; echo a >"$work/names/plain"; echo c >"$work/names/in/c"
+out=$("$pnt" cmd.exe /c "xcopy /e /i /q $(win "$work/names") C:\\names >nul & robocopy C:\\names $(win "$work/robo") /e /r:0 >nul & cd /d $(win "$work/names") & attrib +h +r plain & attrib plain & (echo b>plain) & attrib -r plain & attrib plain & (echo b>plain) & type plain" </dev/null 2>/dev/null | tr -d '\r' | sed 's/Z:.*//' | xargs)
+[ "$out" = "A R A b" ] && [ -e "$work/robo/in/c" ] && say 0 "attributes on drive Z:" || say 1 "attributes on drive Z:" "$out"
 head -c 100000000 /dev/urandom >"$work/big"
 copy='$i=[Console]::OpenStandardInput();$o=[Console]::OpenStandardOutput();$i.CopyTo($o)'
 cmp -s "$work/big" <("$pnt" powershell.exe -NoProfile -Command "$copy" <"$work/big") && say 0 "100 MB in and out" || say 1 "100 MB in and out"

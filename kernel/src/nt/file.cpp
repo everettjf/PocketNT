@@ -113,7 +113,8 @@ static std::string base_name(const std::string& p) {
     return s == std::string::npos ? p : p.substr(s + 1);
 }
 
-// Attributes that programs set are kept beside the file, in an extended attribute of the host's.
+// Attributes that programs set are kept beside the file, in an extended attribute of the host's. Where it has none, as in the folders of
+// a Mac, only "read-only" is kept, as the file's mode, and the others are not. That is no error, or nothing could be copied there.
 constexpr char kAttributes[] = "user.nt.attributes";
 constexpr u32 kKeptAttributes = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x2000;  // read-only, hidden, system, archive, temporary, not indexed
 
@@ -144,7 +145,14 @@ static bool set_attributes(const std::string& path, u32 a) {
     a &= kKeptAttributes;
     // Only FSCTL_SET_SPARSE changes this one.
     if (u32 was = 0; getxattr(path.c_str(), kAttributes, &was, sizeof was) == sizeof was) a |= was & FILE_ATTRIBUTE_SPARSE_FILE;
-    return setxattr(path.c_str(), kAttributes, &a, sizeof a, 0) == 0;
+    struct stat sb;
+    const bool file = ::stat(path.c_str(), &sb) == 0 && S_ISREG(sb.st_mode), locked = file && !(sb.st_mode & S_IWUSR);
+    if (locked) ::chmod(path.c_str(), (sb.st_mode & 07777) | S_IWUSR);  // else it takes no extended attribute either
+    const bool kept = setxattr(path.c_str(), kAttributes, &a, sizeof a, 0) == 0;
+    const int error = kept || errno == EOPNOTSUPP ? 0 : errno;
+    if (error ? locked : file && a & FILE_ATTRIBUTE_READONLY && (locked || !kept)) ::chmod(path.c_str(), sb.st_mode & 07555);
+    errno = error;
+    return !error;
 }
 
 struct BasicInfo {
@@ -328,8 +336,6 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
             ::close(fd);
         }
         info = FILE_CREATED;
-        if (attributes & kKeptAttributes & ~FILE_ATTRIBUTE_ARCHIVE)
-            set_attributes(rp.host, attributes | (options & FILE_DIRECTORY_FILE ? 0 : FILE_ATTRIBUTE_ARCHIVE));
         if (u64 sd = gp<ObjectAttributes>(attrs)->SecurityDescriptor) set_file_security(rp.host, sd, 0x17);  // owner, group, DACL, label
         stat(rp.host.c_str(), &sb);
         journal(rp.host, kCreated);
@@ -362,6 +368,8 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         if (attributes & kKeptAttributes) set_attributes(rp.host, attributes | FILE_ATTRIBUTE_ARCHIVE);
         info = disposition == FILE_SUPERSEDE ? FILE_SUPERSEDED : FILE_OVERWRITTEN;
     }
+    // Now that it is open: one that is read-only can still be written by who makes it.
+    if (info == FILE_CREATED && attributes & kKeptAttributes & ~FILE_ATTRIBUTE_ARCHIVE) set_attributes(rp.host, attributes | (dir ? 0 : FILE_ATTRIBUTE_ARCHIVE));
     auto f = make_fd_file(fd, true, Device::Disk);
     f->host_path = rp.host;
     f->nt_path = path;
