@@ -892,7 +892,7 @@ static NTSTATUS map_image_impl(const std::shared_ptr<Section>& sec, u64& base, u
     const bool aside = !base && img.x86() && img.reloc_rva && img.dll_characteristics & 0x40 && img.characteristics & 0x2000;
     // Nearly all DLLs for x64 would like to be at 180000000. One that can be anywhere leaves it to one that can be nowhere else, as on Windows:
     // what loads mods takes the place of a DLL of the system and is such a one, and UnityPlayer.dll was there before it (#1784).
-    const bool elsewhere = !base && ec_view() && img.wide && img.reloc_rva && img.dll_characteristics & 0x40 && img.characteristics & 0x2000;
+    const bool elsewhere = !base && x64_view() && img.wide && img.reloc_rva && img.dll_characteristics & 0x40 && img.characteristics & 0x2000;
     u64 at = base ? base : elsewhere ? 0 : img.image_base;
     if (aside && nt_success(as.map_view(at = 0, img.size_of_image, MEM_IMAGE | MEM_TOP_DOWN, PAGE_READWRITE, -1, 0, false, sec, 0x7FFFFFFF, 0, behind)))
         base = at;

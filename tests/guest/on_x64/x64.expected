@@ -1,3 +1,6 @@
+System32\cmd.exe: 0, context 1, set 1 (0), thread 1
+System32\WindowsPowerShell\v1.0\powershell.exe: 0, context 1, set 1 (0), thread 1
+explorer.exe: 0, context 1, set 1 (0), thread 1
 sse4.2 1, process 0 on 8664, AMD64
 processor 9, native 9
 raised, and went on
@@ -13,6 +16,7 @@ hot code that changed: 0 old results
 code that was replaced: 0 old results; data beside code: 1200000, fast enough
 kept while others throw: 6666666666666666 7777777777777777 1515151515151515, through Windows' code 4444444444444444 5555555555555555
 libraries at one place 1: 105 205 105 205
+a library that cannot be moved, beside another one: 1 (0), where it asks 1, 205
 unaligned: 1
 unaligned, four threads at once: 0 wrong
 a fault behind unaligned accesses: 3 of 3 at its place, 0 wrong

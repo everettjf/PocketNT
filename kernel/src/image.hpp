@@ -114,6 +114,11 @@ extern bool g_ec;                                // this is one
 #endif
 extern constinit thread_local bool t_arm64_view;           // this thread maps a DLL as ARM64 programs see it, all the same
 inline bool ec_view() { return g_ec && !t_arm64_view; }
+#ifdef __x86_64__
+inline bool x64_view() { return true; }  // programs for x64 see everything as such, also where that is what the computer is
+#else
+inline bool x64_view() { return ec_view(); }
+#endif
 bool x64_allowed();                              // the translator is there
 void ec_mark(u64 at, u64 size, bool native);     // in the map of what is ARM64 code
 void ec_mark_image(u64 base);
