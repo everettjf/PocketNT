@@ -1000,7 +1000,13 @@ NTSYS(NtCreateSymbolicLinkObject) {
     if (!nt_success(s)) return s;
     auto l = std::make_shared<SymbolicLink>(read_ustr(c.arg(3)));
     std::shared_ptr<Object> ex;
-    if (!path.empty() && !Namespace::get().insert(path, l, ex)) return st::OBJECT_NAME_COLLISION;
+    if (!path.empty() && !Namespace::get().insert(path, l, ex)) {
+        // Windows makes those of an app container again for each program in it. XtaCache's compiler is one, and keeps nothing without them.
+        if (!(gp<ObjectAttributes>(c.arg(2))->Attributes & OBJ_OPENIF)) return st::OBJECT_NAME_COLLISION;
+        if (!ex || ex->type != ObjType::SymbolicLink) return st::OBJECT_TYPE_MISMATCH;
+        put_word(c.arg(0), handles().insert(ex, c.arg32(1)));
+        return st::OBJECT_NAME_EXISTS;
+    }
     put_word(c.arg(0), handles().insert(l, c.arg32(1)));
     return st::SUCCESS;
 }
