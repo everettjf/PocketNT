@@ -6,7 +6,9 @@ if "%1"=="" (
     start /b /wait /machine arm64 cmd.exe /c c:\t\machine.cmd inner
     goto :eof
 )
+echo the command prompt: %PROCESSOR_ARCHITECTURE%
 machine_anycpu.exe anycpu
+start /b /wait machine_anycpu.exe "anycpu by start"
 for %%m in (amd64 arm64 x86) do start /b /wait /machine %%m machine_anycpu.exe "anycpu as %%m"
 machine_anycpu32bitpreferred.exe anycpu32bitpreferred
 start /b /wait /machine x86 machine_anycpu32bitpreferred.exe "anycpu32bitpreferred as x86"
