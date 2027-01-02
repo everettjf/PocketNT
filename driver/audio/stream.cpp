@@ -11,12 +11,22 @@
 
 using sound::Frame;
 
+static int bits_of(DWORD v) {
+    int n = 0;
+    for (; v; v &= v - 1) ++n;
+    return n;
+}
+
 bool Format::parse(const WAVEFORMATEX* f) {
     if (!f) return false;
     WORD tag = f->wFormatTag;
-    if (tag == WAVE_FORMAT_EXTENSIBLE) {
+    const bool named = tag == WAVE_FORMAT_EXTENSIBLE;
+    DWORD speakers = 0;
+    if (named) {
         if (f->cbSize < sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) return false;
-        const GUID& sub = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(f)->SubFormat;
+        const WAVEFORMATEXTENSIBLE& e = *reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(f);
+        speakers = e.dwChannelMask;
+        const GUID& sub = e.SubFormat;
         if (IsEqualGUID(sub, KSDATAFORMAT_SUBTYPE_PCM)) tag = WAVE_FORMAT_PCM;
         else if (IsEqualGUID(sub, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT)) tag = WAVE_FORMAT_IEEE_FLOAT;
     }
@@ -25,7 +35,35 @@ bool Format::parse(const WAVEFORMATEX* f) {
     channels = f->nChannels, bits = f->wBitsPerSample, rate = f->nSamplesPerSec;
     align = static_cast<WORD>(channels * bits / 8);
     if (real ? bits != 32 && bits != 64 : bits != 8 && bits != 16 && bits != 24 && bits != 32) return false;
-    return channels >= 1 && channels <= 16 && f->nBlockAlign == align && rate >= 1000 && rate <= 768000;
+    if (!(channels >= 1 && channels <= 16 && f->nBlockAlign == align && rate >= 1000 && rate <= 768000)) return false;
+    // Which speaker is which is only of use when there is one of them for every channel; a program that filled the
+    // one and not the other gets the channels read in the order they come.
+    mask = speakers && bits_of(speakers) == channels ? speakers : 0;
+    return true;
+}
+
+// More than the two of a pair, in a layout that says where each of them sits: what a program brings when it made
+// its sound for a room with speakers all around it.
+bool Format::around() const { return channels >= 3 && channels <= 8 && mask; }
+
+// Where the sound of one of them goes when there are two places to put it, and how much of it. What is beside
+// comes in harder than what is behind, so that a room with sound behind it is still heard that way; the low
+// channel comes in at a tenth because the phone's two speakers cannot make what it holds, and what they do
+// make of it would only cover the voices.
+struct Fold { float left, right; };
+
+static Fold fold_of(DWORD speaker) {
+    switch (speaker) {
+        case SPEAKER_FRONT_LEFT: return {1, 0};
+        case SPEAKER_FRONT_RIGHT: return {0, 1};
+        case SPEAKER_FRONT_CENTER: return {0.7071f, 0.7071f};
+        case SPEAKER_LOW_FREQUENCY: return {0.1f, 0.1f};
+        case SPEAKER_SIDE_LEFT: case SPEAKER_FRONT_LEFT_OF_CENTER: return {0.7071f, 0};
+        case SPEAKER_SIDE_RIGHT: case SPEAKER_FRONT_RIGHT_OF_CENTER: return {0, 0.7071f};
+        case SPEAKER_BACK_LEFT: return {0.5f, 0};
+        case SPEAKER_BACK_RIGHT: return {0, 0.5f};
+        default: return {0.5f, 0.5f};
+    }
 }
 
 // From this on, in times full scale, a value is no sound to Windows, whatever the volume.
@@ -58,19 +96,30 @@ static float sample(const BYTE* p, WORD bits, bool real) {
     }
 }
 
+// The channels come in the order of the bits of the layout, which is the order Windows puts them in.
 void Format::decode(const BYTE* p, UINT32 frames, Frame* to) const {
     const WORD size = bits / 8;
+    Fold where[16];
+    if (mask) {
+        WORD c = 0;
+        for (DWORD bit = 1; c < channels && bit; bit <<= 1)
+            if (mask & bit) where[c++] = fold_of(bit);
+    } else {
+        where[0] = {1, 0};
+        if (channels > 1) where[1] = {0, 1};
+        for (WORD c = 2; c < channels; ++c)
+            where[c] = channels == 4 || c >= 4 ? Fold{c & 1 ? 0.f : 0.7071f, c & 1 ? 0.7071f : 0.f}
+                                               : c == 2 ? Fold{0.7071f, 0.7071f} : Fold{0, 0};
+    }
     for (UINT32 i = 0; i < frames; ++i, p += align) {
         if (channels == 1) {
             to[i].left = to[i].right = sample(p, bits, real);
             continue;
         }
-        float left = sample(p, bits, real), right = sample(p + size, bits, real);
-        // Front left, front right, centre, bass, then pairs.
-        for (WORD c = 2; c < channels; ++c) {
-            float v = sample(p + c * size, bits, real) * 0.7071f;
-            if (channels == 4 || c >= 4) (c & 1 ? right : left) += v;
-            else if (c == 2) left += v, right += v;
+        float left = 0, right = 0;
+        for (WORD c = 0; c < channels; ++c) {
+            const float v = sample(p + c * size, bits, real);
+            left += v * where[c].left, right += v * where[c].right;
         }
         to[i] = {left, right};
     }

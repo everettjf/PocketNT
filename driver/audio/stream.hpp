@@ -12,9 +12,10 @@
 // number of channels, any rate.
 struct Format {
     WORD channels = 0, bits = 0, align = 0;
-    DWORD rate = 0;
+    DWORD rate = 0, mask = 0;  // the speakers it names (SPEAKER_* bits); 0: it does not say which
     bool real = false;
     bool parse(const WAVEFORMATEX* f);  // false: not one of these
+    bool around() const;                // more than the two of a stereo pair, in a layout this library can fold
     void decode(const BYTE* from, UINT32 frames, sound::Frame* to) const;  // any channels to two
     void encode(const sound::Frame* from, UINT32 frames, BYTE* to) const;
 };
