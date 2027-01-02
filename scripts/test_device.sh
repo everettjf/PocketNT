@@ -256,6 +256,7 @@ if command -v zig >/dev/null; then
     guest vk_draw
     guest v4options -lws2_32
     guest dragtaken -luser32
+    guest flush -ldwmapi
     guest iconicbitmap -ldwmapi -lgdi32 -luser32
     guest workgroup -lnetapi32
     guest sectiontail
