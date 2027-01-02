@@ -112,6 +112,43 @@ if not exist "%SystemRoot%\System32\OpenSSH\ssh.exe" goto failed
 del openssh.zip
 goto done
 
+:dosbox
+rem Two builds are in the archive, with SDL 1 and 2. What the user has set in dosbox-x.conf stays.
+rd /s /q dosbox 2>nul
+%Z% x -y -bso0 -bsp1 dosbox.zip -odosbox || goto failed
+if not exist "dosbox\bin\ARM64\Release SDL2\dosbox-x.exe" goto failed
+md "%ProgramFiles%\DOSBox-X" 2>nul
+if exist "%ProgramFiles%\DOSBox-X\dosbox-x.conf" del "dosbox\bin\ARM64\Release SDL2\dosbox-x.conf"
+xcopy /e /i /q /y "dosbox\bin\ARM64\Release SDL2" "%ProgramFiles%\DOSBox-X" >nul || goto failed
+copy /y dosbox\COPYING "%ProgramFiles%\DOSBox-X" >nul
+call :icon "DOSBox-X" "%ProgramFiles%\DOSBox-X\dosbox-x.exe"
+rd /s /q dosbox
+del dosbox.zip
+goto done
+
+:otvdm
+rem No icon: it starts with a program for 16-bit Windows. It needs Microsoft's libraries for 32-bit programs, whose installer shows
+rem its terms, so it is not told to be quiet.
+if exist vcredist.exe if not exist "%SystemRoot%\SysWOW64\vcruntime140.dll" (
+    echo   Microsoft's installer opens now. It asks whether you agree to its terms.
+    start "" /wait vcredist.exe
+)
+if not exist "%SystemRoot%\SysWOW64\vcruntime140.dll" (
+    echo.
+    echo   Microsoft's Visual C++ libraries were not installed. Programs for 16-bit Windows need them.
+    pause
+    exit /b 1
+)
+del vcredist.exe 2>nul
+rd /s /q otvdm 2>nul
+%Z% x -y -bso0 -bsp1 otvdm.zip -ootvdm || goto failed
+md "%ProgramFiles%\otvdm" 2>nul
+for /d %%d in (otvdm\*) do xcopy /e /i /q /y "%%d" "%ProgramFiles%\otvdm" >nul
+if not exist "%ProgramFiles%\otvdm\otvdmw.exe" goto failed
+rd /s /q otvdm
+del otvdm.zip
+goto done
+
 :icon
 rem On the desktop and in the Start menu.
 powershell -NoProfile -Command "$s = New-Object -ComObject WScript.Shell; foreach ($d in 'Desktop', 'Programs') { $l = $s.CreateShortcut((Join-Path ([Environment]::GetFolderPath($d)) '%~1.lnk')); $l.TargetPath = '%~2'; $l.Arguments = '%~3'; $l.WorkingDirectory = Split-Path '%~2'; $l.Save() }"

@@ -307,6 +307,10 @@
     <string name="program_there">installed</string>
     <string name="program_size">%1$d MB</string>
     <string name="program_about">It is downloaded from %1$s (about %2$d MB) and then installed in Windows. Installing needs up to %3$d MB of free space; part of it is free again afterwards.</string>
+    <string name="programs_old">Old programs</string>
+    <string name="program_dos">Run programs for MS-DOS</string>
+    <string name="program_win16">Run programs for 16-bit Windows, such as 3.1</string>
+    <string name="program_runtime">It needs Microsoft\'s Visual C++ libraries, which come from Microsoft (about %1$d MB). Their installer opens next and asks whether you agree to Microsoft\'s terms.</string>
     <string name="program_get">Install</string>
     <string name="program_again">Install again</string>
     <string name="program_loading">Downloading…</string>

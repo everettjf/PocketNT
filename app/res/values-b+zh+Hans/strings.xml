@@ -290,6 +290,10 @@
     <string name="program_there">已安装</string>
     <string name="program_size">%1$d MB</string>
     <string name="program_about">将从 %1$s 下载（约 %2$d MB），然后安装到 Windows。安装时最多需要 %3$d MB 可用空间，完成后会释放一部分。</string>
+    <string name="programs_old">旧程序</string>
+    <string name="program_dos">运行 MS-DOS 程序</string>
+    <string name="program_win16">运行 16 位 Windows（如 3.1）的程序</string>
+    <string name="program_runtime">它需要 Microsoft 的 Visual C++ 库，将从 Microsoft 下载（约 %1$d MB）。随后会打开其安装程序，询问您是否同意 Microsoft 的条款。</string>
     <string name="program_get">安装</string>
     <string name="program_again">重新安装</string>
     <string name="program_loading">正在下载…</string>

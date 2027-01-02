@@ -119,6 +119,23 @@ final class Programs {
         {"Google Chrome", "Program Files/Google/Chrome/Application/chrome.exe"},
     };
 
+    private static final Program DOSBOX = new Program("dosbox", "DOSBox-X", R.string.program_dos, "dosbox.zip", "DOSBox-X/dosbox-x.exe",
+            39, 110, "8ebd269186dd313e4692db1f067ca1a5ffee13876db9e470d4357e94e31b001a",
+            "https://github.com/joncampbell123/dosbox-x/releases/download/dosbox-x-v2027.01.01/dosbox-x-vsbuild-arm64-2027.01.01-portable.zip");
+
+    /** A 32-bit program, there is no other. */
+    private static final Program OTVDM = new Program("otvdm", "otvdm", R.string.program_win16, "otvdm.zip", "otvdm/otvdmw.exe",
+            2, 10, "842b11aed5fa81f3e1d4272e0ee7d37f1a5a8f936de825309dda672835e16fd4",
+            "https://github.com/otya128/winevdm/releases/download/v0.9.0/otvdm-v0.9.0.zip");
+
+    /** What otvdm needs of Microsoft's, in no list. Its own installer asks the user to agree to Microsoft's terms. */
+    private static final Program VC_REDIST = new Program("vcredist", "Visual C++ Redistributable", 0, "vcredist.exe", "",
+            14, 60, "0c09f2611660441084ce0df425c51c11e147e6447963c3690f97e0b25c55ed64",
+            "https://download.visualstudio.microsoft.com/download/pr/ced55bd0-7b56-4221-832d-ba87f2f40e8c/0C09F2611660441084CE0DF425C51C11E147E6447963C3690F97E0B25C55ED64/VC_redist.x86.exe");
+
+    /** The kernel starts a program for MS-DOS or 16-bit Windows with these (old_program_handler in kernel/src/nt/spawn.cpp). */
+    private static final Program[] OLD = { DOSBOX, OTVDM };
+
     private final PanelActivity a;
     private final File root;
     private volatile boolean cancelled;
@@ -145,11 +162,17 @@ final class Programs {
         return new File(root, "Program Files/" + p.exe).isFile();
     }
 
+    /** Whether the program needs Microsoft's libraries for 32-bit programs and they are not there. */
+    private boolean wantsRuntime(Program p) {
+        return p == OTVDM && !new File(root, "Windows/SysWOW64/vcruntime140.dll").isFile();
+    }
+
     private void show() {
         List<CharSequence> rows = new ArrayList<>();
         List<Program> of = new ArrayList<>();  // null for a heading
         list(R.string.programs_basics, BASICS, rows, of);
         list(R.string.programs_everyday, EVERYDAY, rows, of);
+        list(R.string.programs_old, OLD, rows, of);
         list(R.string.programs_web, WEB, rows, of);
         list(R.string.programs_craft, CRAFT, rows, of);
         new AlertDialog.Builder(a).setTitle(R.string.bar_programs).setAdapter(new Rows(a, rows, of), (d, i) -> ask(of.get(i), null))
@@ -226,16 +249,24 @@ final class Programs {
             open(p);
             return;
         }
+        if (p == OTVDM && !new File(root, "Windows/SysWOW64/ntdll.dll").isFile()) {
+            Programs32.show(a);  // first the part of Windows for 32-bit programs
+            return;
+        }
         String from = Newest.host(p.id, p.address);
-        new AlertDialog.Builder(a).setTitle(p.name).setMessage(a.getString(R.string.program_about, from, p.mb, p.needs))
+        String about = a.getString(R.string.program_about, from, p.mb, p.needs);
+        if (wantsRuntime(p)) about += "\n\n" + a.getString(R.string.program_runtime, VC_REDIST.mb);
+        new AlertDialog.Builder(a).setTitle(p.name).setMessage(about)
                 .setPositiveButton(has(p) ? R.string.program_again : R.string.program_get, (d, w) -> get(p, then))
                 .setNegativeButton(R.string.cancel, null).show();
     }
 
     @SuppressWarnings("deprecation")
     private void get(Program p, Runnable then) {
-        if (root.getUsableSpace() < (p.needs + p.mb) * 1_000_000L) {
-            fail(p, a.getString(R.string.program_space, p.needs + p.mb));
+        boolean runtime = wantsRuntime(p);
+        int space = p.needs + p.mb + (runtime ? VC_REDIST.needs + VC_REDIST.mb : 0);
+        if (root.getUsableSpace() < space * 1_000_000L) {
+            fail(p, a.getString(R.string.program_space, space));
             return;
         }
         ProgressDialog shown = new ProgressDialog(a);
@@ -265,12 +296,14 @@ final class Programs {
             try {
                 File to = new File(SevenZip.folder(a, root), p.file);
                 String first = p == SEVEN_ZIP ? "" : SevenZip.first(a, root, (done, all) -> !cancelled);
-                Newest.get(a, p.id, p.address, p.sha256, to, (done, all) -> {
+                Download.Progress progress = (done, all) -> {
                     flow.at(done);
                     if (all > 0) shown.setMax((int) (all >> 20));
                     shown.setProgress((int) (done >> 20));
                     return !cancelled;
-                });
+                };
+                Newest.get(a, p.id, p.address, p.sha256, to, progress);
+                if (runtime) Newest.get(a, VC_REDIST.id, VC_REDIST.address, VC_REDIST.sha256, new File(to.getParentFile(), VC_REDIST.file), progress);
                 line = first + SevenZip.install(p.id) + (p.exe.startsWith("ArtCraft/") ? " " + p.name.replace(' ', '_') : "");
             } catch (IOException e) {
                 wrong = String.valueOf(e.getMessage());

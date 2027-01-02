@@ -266,13 +266,16 @@ static size_t first_word(const std::u16string& line) {
 
 // A program for MS-DOS or for 16-bit Windows: Windows has nothing that runs it, on no 64-bit processor. The user may have installed an
 // emulator that does, and named it in POCKETNT_DOS or POCKETNT_WIN16, as the beginning of a command line: that one is started, with the
-// program's path and arguments behind it. By default neither is set, and Windows says what it says on a computer.
+// program's path and arguments behind it. Not set, it is the one that the app's *Get programs* has installed (res/raw/get.cmd). Set to
+// nothing, or with none installed, Windows says what it says on a computer.
 static bool old_program_handler(NTSTATUS why, std::u16string& image_nt, const std::u16string& line, std::u16string& handed) {
     const bool dos = why == st::INVALID_IMAGE_PROTECT || (why == st::INVALID_IMAGE_NOT_MZ && upcase(image_nt).ends_with(u".COM"));
     if (!dos && why != st::INVALID_IMAGE_WIN_16) return false;
     const char* named = getenv(dos ? "POCKETNT_DOS" : "POCKETNT_WIN16");
-    if (!named || !*named) return false;
-    const std::u16string with = widen(named);
+    if (named && !*named) return false;
+    const std::u16string with = named ? widen(named)
+                                : dos ? u"\"C:\\Program Files\\DOSBox-X\\dosbox-x.exe\" -fastlaunch"
+                                      : u"\"C:\\Program Files\\otvdm\\otvdmw.exe\"";
     std::u16string handler = with.substr(0, first_word(with));
     std::erase(handler, u'"');
     handler.erase(0, handler.find_first_not_of(u' '));
