@@ -316,7 +316,8 @@ extern "C" __attribute__((visibility("default"))) void PntOhosTest(NativeChildPr
             trace = value == "1";
         } else if (key == "POCKETNT_INPUT") {
             if (value != "input.txt" && value != "net.in" && value != "pad.in" && value != "live_dpi.in" &&
-                value != "bar.in" && value != "keypoll.in" && value != "startscale.in") _exit(2);
+                value != "bar.in" && value != "keypoll.in" && value != "startscale.in" &&
+                value != "bartip.in" && value != "turn.in" && value != "wallpaper.in") _exit(2);
             const auto input = root + "/t/" + value;
             const int fd = open(input.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
             if (fd < 0) _exit(2);

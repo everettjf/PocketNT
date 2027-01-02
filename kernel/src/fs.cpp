@@ -401,7 +401,7 @@ std::shared_ptr<const DirectoryNames> cached_directory_names(const std::string& 
 }
 
 static bool device_name(const std::u16string& name, std::u16string& dev) {
-    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSound", u"PntAndroid", u"FltMgr", u"WFPDev", u"NXTIPSECDevice", u"IPSECDOSPDevice", u"MPSDevice", u"WfpAle"};
+    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSound", u"PntCamera", u"PntCapture", u"PntAndroid", u"FltMgr", u"WFPDev", u"NXTIPSECDevice", u"IPSECDOSPDevice", u"MPSDevice", u"WfpAle"};
     for (auto* d : devs) {
         if (ieq(name, d)) {
             dev = d;
@@ -515,10 +515,18 @@ static NTSTATUS resolve_once(const std::u16string& nt_in, ResolvedPath& out, str
     // passes the rest on to it, by the name pntsxs1.dll. So with winmmbase.dll (driver/audio), by the name pntwinmm1.dll.
     const bool system = drive == u'C' && comps.size() == 3 && (ieq(comps[1], u"System32") || ieq(comps[1], u"SysWOW64"));
     const bool own_sxs = system && ieq(comps[2], u"pntsxs1.dll"), own_winmm = system && ieq(comps[2], u"pntwinmm1.dll");
+    const bool own_mf = system && ieq(comps[2], u"pntmf1.dll"), own_devenum = system && ieq(comps[2], u"pntdevenum1.dll");
     if (own_sxs) comps[2] = u"sxs.dll";
     if (own_winmm) comps[2] = u"winmmbase.dll";
+    if (own_mf) comps[2] = u"mf.dll";
+    if (own_devenum) comps[2] = u"devenum.dll";
     const bool sxs = system && !own_sxs && ieq(comps[2], u"sxs.dll");
     const bool audio = system && !own_winmm && (ieq(comps[2], u"MMDevAPI.dll") || ieq(comps[2], u"winmmbase.dll"));
+    // Same pattern for mf.dll: pntmf.dll (when generated via scripts/gen_mf_forwarders.py) intercepts
+    // video capture enumeration/source creation and passes everything else to pntmf1.dll (Windows' mf.dll).
+    const bool mf = system && !own_mf && ieq(comps[2], u"mf.dll");
+    // Same pattern for DirectShow's devenum.dll (video input devices -> pntcamera.dll).
+    const bool devenum = system && !own_devenum && ieq(comps[2], u"devenum.dll");
 
     // Resolve the replacement before the original leaf. The Android decoder
     // does not require the Windows decoder DLL to exist in the system image.
@@ -625,6 +633,9 @@ static NTSTATUS resolve_once(const std::u16string& nt_in, ResolvedPath& out, str
             redirect(cur.substr(0, cur.rfind('.')) + "64.dll");  // if there is one
     }
     if (sxs) redirect(cur.substr(0, cur.rfind('/') + 1) + (ec_view() && ieq(comps[1], u"System32") ? "pntsxs64.dll" : "pntsxs.dll"));
+    // Only where Windows has them: ours pass almost everything on to them.
+    if (mf && out.exists) redirect(cur.substr(0, cur.rfind('/') + 1) + (ec_view() && ieq(comps[1], u"System32") ? "pntmf64.dll" : "pntmf.dll"));
+    if (devenum && out.exists) redirect(cur.substr(0, cur.rfind('/') + 1) + (ec_view() && ieq(comps[1], u"System32") ? "pntdevenum64.dll" : "pntdevenum.dll"));
     // The Windows Update Agent ends the program that asks it if its other files are missing, as in a root made before 0.2.6:
     // there, there is no such agent, which programs take for an answer.
     struct stat agent;

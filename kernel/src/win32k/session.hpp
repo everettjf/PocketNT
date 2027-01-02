@@ -22,19 +22,20 @@
 
 namespace pn::win32k {
 
-// Creates the session, or joins the one this process was started into. Call first in main,
-// before the zygote starts and while there is one thread. In the session host this does not
-// return. socket: serve programs that connect to this abstract socket (see host.cpp).
-void session_init(int screen_w, int screen_h, const std::string& socket, const std::vector<std::string>& kernel_args);
+// Map the session before using its shared state. Returns true for a new session.
+bool session_init(int screen_w, int screen_h);
+// Start the host of a new session before other threads start. With a socket, this does not return.
+void session_start(int screen_w, int screen_h, const std::string& socket, const std::vector<std::string>& kernel_args);
 // How many processors the session has: what its first process found. A container's limit may change while Windows runs, and
 // programs that were told different numbers would not agree on which processors there are.
 u32 session_processors(u32 found);
 // Descriptors of the session that a child kernel keeps (fixed numbers).
 constexpr int kSessionFd = 180, kLivenessFd = 181, kFrameFd = 182, kSoundFd = 183, kZygoteFd = 184, kTimeFd = 185,
+              kCameraFd = 186,
 #ifdef __OHOS__
-              kGpuLauncherFd = 186, kSessionFdEnd = 187;
+              kGpuLauncherFd = 187, kSessionFdEnd = 188;
 #else
-              kSessionFdEnd = 186;
+              kSessionFdEnd = 187;
 #endif
 // After AddressSpace::init: records the mapping, so Windows code sees it as memory.
 void session_register();

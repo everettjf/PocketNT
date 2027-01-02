@@ -30,6 +30,9 @@ Upgrading PocketNT keeps the existing Windows installation.
 - PocketNT probes the GPU before opening Windows and can fall back to software graphics.
 - Choose **Shut down Windows** in the desktop menu to end the session.
 
+Windows uses the host's network connection. Switch networks in HarmonyOS. Host microphones, cameras and automatic
+mounting of removable media are currently unavailable.
+
 ## For developers
 
 `ohos/` holds what runs only on HarmonyOS, as `app/` does for Android and `linux/` and `macos/` for computers: the hvigor project (`app/`),

@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "../../../driver/common/camera.hpp"
 #include "../../../driver/common/sound.hpp"
 #include "../counter.hpp"
 #include "../log.hpp"
@@ -466,11 +467,14 @@ static void keep_as(int fd, int want) {
     ::close(fd);
 }
 
-void session_init(int w, int h, const std::string& socket, const std::vector<std::string>& kernel_args) {
+bool session_init(int w, int h) {
     const char* joined = getenv("POCKETNT_SESSION");
     if (joined && fcntl(kSessionFd, F_GETFD) >= 0) {
         join_session(joined);
-        if (root()->magic == kMagic) return check_counter(root()->counter, false);
+        if (root()->magic == kMagic) {
+            check_counter(root()->counter, false);
+            return false;
+        }
         fatal("the session's memory is not ours");
     }
     int fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-session", 0));
@@ -482,6 +486,15 @@ void session_init(int w, int h, const std::string& socket, const std::vector<std
     fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-sound", 0));
     if (fd < 0 || ftruncate(fd, static_cast<off_t>(sound::kSize)) != 0) fatal("memfd: %s", strerror(errno));
     keep_as(fd, kSoundFd);
+    fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-camera", 0));
+    if (fd < 0 || ftruncate(fd, static_cast<off_t>(camera::kSize)) != 0) fatal("memfd: %s", strerror(errno));
+#ifdef __OHOS__
+    // Complete camera enumeration immediately on a host without a camera provider.
+    const u32 ready = 1;
+    if (pwrite(fd, &ready, sizeof ready, offsetof(camera::Shared, enum_ready)) != sizeof ready)
+        fatal("camera state: %s", strerror(errno));
+#endif
+    keep_as(fd, kCameraFd);
     fd = static_cast<int>(syscall(SYS_memfd_create, "pocketnt-time", 0));
     if (fd < 0 || ftruncate(fd, kPage) != 0) fatal("memfd: %s", strerror(errno));
     keep_as(fd, kTimeFd);
@@ -497,6 +510,10 @@ void session_init(int w, int h, const std::string& socket, const std::vector<std
     snprintf(at, sizeof at, "%llx", static_cast<unsigned long long>(g_session_base));
     setenv("POCKETNT_SESSION", at, 1);
     display_init(w, h);
+    return true;
+}
+
+void session_start(int w, int h, const std::string& socket, const std::vector<std::string>& kernel_args) {
 #ifndef __OHOS__
     zygote_start();
 #endif

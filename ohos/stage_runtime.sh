@@ -13,7 +13,7 @@ mkdir -p "$libs" "$raw" "$raw/pocketnt-licenses"
 cp {LICENSE,ADDITIONAL-TERMS.md} "$raw/pocketnt-licenses/"
 cp build/ohos/native/{libpnt_ohos,libpnt_ohos_child,libpnt_ohos_renderer,libpnt_ohos_vulkan}.so "$libs/"
 cp build/guest/pntshell.exe "$raw/"
-cp build/guest/{pntaudio,pntd3d,pntgl,pntsxs,pntui,pntvk}{,64,32}.dll "$raw/"
+cp build/guest/{pntaudio,pntcapture,pntd3d,pntgl,pntsxs,pntui,pntvk}{,64,32}.dll "$raw/"
 # Windows looks for the manifest under this name (driver/vulkan's registry entries).
 cp driver/vulkan/pntvk.json "$raw/pntvk.json"
 if [[ -d "$raw/d3d12-licenses" ]]; then

@@ -3,9 +3,11 @@
 #include "playback.hpp"
 #include "frame_damage.hpp"
 
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <native_buffer/native_buffer.h>
 #include <native_window/external_window.h>
+#include <network/netmanager/net_connection.h>
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -16,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -102,6 +105,15 @@ std::string socket_name;
 int socket_fd = -1;
 uv_loop_t* event_loop = nullptr;
 uv_poll_t* socket_watch = nullptr;
+std::atomic<bool> network_changed{true};
+bool tried_network = false;
+bool watching_network = false;
+uint32_t network_callback = 0;
+uv_work_t network_query{};
+bool querying_network = false;
+std::string network_result;  // Worker-owned until libuv runs the completion callback.
+std::string network_snapshot;
+std::string network_sent;
 void (*frame_available)() = nullptr;
 std::string lines;
 std::string ime_focus;
@@ -187,6 +199,7 @@ void close_socket()
     playback::detach();
     if (socket_fd >= 0) close(socket_fd);
     socket_fd = -1;
+    network_sent.clear();
     sent = {};
     lines.clear();
     ime_focus.clear();
@@ -209,6 +222,48 @@ bool send_command(const std::string& line)
     if (count == static_cast<ssize_t>(data.size())) return true;
     if (count >= 0 || (errno != EAGAIN && errno != EINTR)) close_socket();
     return false;
+}
+
+void poll_network()
+{
+    if (!event_loop) return;
+    if (!tried_network) {
+        // Binder callbacks only mark the cache dirty. The desktop socket belongs to the ArkTS event loop.
+        NetConn_NetConnCallback callback{};
+        callback.onNetworkAvailable = [](NetConn_NetHandle*) { network_changed = true; };
+        callback.onConnetionProperties = [](NetConn_NetHandle*, NetConn_ConnectionProperties*) { network_changed = true; };
+        callback.onNetLost = [](NetConn_NetHandle*) { network_changed = true; };
+        watching_network = OH_NetConn_RegisterDefaultNetConnCallback(&callback, &network_callback) == 0;
+        tried_network = true;
+    }
+    if (!watching_network) return;
+    if (!querying_network && network_changed.exchange(false)) {
+        querying_network = uv_queue_work(event_loop, &network_query, [](uv_work_t*) {
+            NetConn_NetHandle net{};
+            NetConn_ConnectionProperties properties{};
+            std::string gateway;
+            if (OH_NetConn_GetDefaultNet(&net) == 0 && net.netId &&
+                OH_NetConn_GetConnectionProperties(&net, &properties) == 0) {
+                const int count = std::clamp<int>(properties.routeListSize, 0, std::size(properties.routeList));
+                for (int i = 0; i < count; ++i) {
+                    const auto& route = properties.routeList[i];
+                    in_addr address{};
+                    if (!route.isDefaultRoute || !route.hasGateway ||
+                        inet_pton(AF_INET, route.gateway.address, &address) != 1) continue;
+                    gateway = route.gateway.address;
+                    break;
+                }
+            }
+            network_result = "N " + std::to_string(net.netId) + ' ' + gateway;
+        }, [](uv_work_t*, int status) {
+            if (status == 0 && watching_network && !network_changed)
+                network_snapshot = std::move(network_result);
+            querying_network = false;
+        }) == 0;
+        if (!querying_network) network_changed = true;
+    }
+    if (!network_snapshot.empty() && network_snapshot != network_sent && send_command(network_snapshot))
+        network_sent = network_snapshot;
 }
 
 bool send_size()
@@ -761,6 +816,11 @@ void begin(std::string name, const std::string& home, bool accelerated)
 
 void end()
 {
+    if (watching_network) OH_NetConn_UnregisterNetConnCallback(network_callback);
+    tried_network = false;
+    watching_network = false;
+    network_changed = true;
+    network_snapshot.clear();
     close_socket();
     close_window();
     use_gles = false;
@@ -825,6 +885,7 @@ int poll_session()
 {
     if (socket_name.empty()) return 0;
     if (socket_fd < 0 && !connect_session()) return 1;
+    poll_network();
     acknowledge_frames();
     if (!send_size()) return header ? 2 : 1;
     if (!socket_watch && !read_session()) return 1;

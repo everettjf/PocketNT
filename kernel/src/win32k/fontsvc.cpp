@@ -262,7 +262,8 @@ NTSYS(NtGdiGetFontFileInfo) {
     u32 id = c.arg32(0) - 1;
     if (id >= all.size() || c.arg32(1)) return 87;  // ERROR_INVALID_PARAMETER
     const std::u16string path = all[id]->path.starts_with(kFontInMemory) ? u"" : host_to_dos(all[id]->path);  // one in memory has no name
-    u64 need = 16 + path.size() * 2 + 2;
+    // Windows asks for room for \??\, too, which it does not give. The folder of the fonts works out the path's length from it, and was empty.
+    const u64 need = 16 + (path.size() + 1 + (path.empty() ? 0 : 4)) * 2;
     if (c.arg(4)) *gp<u64>(c.arg(4)) = need;
     if (!c.arg(2) || c.arg(3) < need) return 122;  // ERROR_INSUFFICIENT_BUFFER
     *gp<u64>(c.arg(2)) = all[id]->written;  // DirectWrite finds no file with another time
@@ -483,7 +484,7 @@ NTSYS(NtGdiEnumFonts) {
     std::vector<std::pair<std::u16string, u8>> seen;
     bool ex = c.arg32(1) == 3;  // EnumFontFamiliesEx tells of every character set
     for (auto& f : all_fonts()) {
-        if (f->removed || f->path.starts_with(kFontInMemory)) continue;
+        if (!f->listed()) continue;
         if (!want.empty()) {
             bool match = upcase(f->full) == want;
             for (auto& n : f->families) match = match || upcase(n) == want;
@@ -591,33 +592,34 @@ static std::vector<std::string> font_files(u64 names, u32 chars, u32 count) {
 // (names, characters, files, flags, thread, design vector). They are for this process only, also without FR_PRIVATE.
 NTSYS(NtGdiAddFontResourceW) {
     int n = 0;
-    for (auto& f : font_files(c.arg(0), c.arg32(1), c.arg32(2))) n += add_fonts(f);
+    for (auto& f : font_files(c.arg(0), c.arg32(1), c.arg32(2))) n += add_fonts(f, c.arg32(3));
     return static_cast<u64>(n);
 }
 NTSYS(NtGdiRemoveFontResourceW) {
     bool any = false;
-    for (auto& f : font_files(c.arg(0), c.arg32(1), c.arg32(2))) any |= remove_fonts(f);
+    for (auto& f : font_files(c.arg(0), c.arg32(1), c.arg32(2))) any |= remove_fonts(f, c.arg32(3));
     return any;
 }
 
 // The caller can release its buffer on return. All faces share a copy,
 // which avoids reopening a memory file under the host's sandbox.
+constexpr u32 kMemoryFontFlags = 0x30;  // FR_PRIVATE | FR_NOT_ENUM
 NTSYS(NtGdiAddFontMemResourceEx) {
     const u64 from = c.arg(0), count = c.arg(4);
     const u32 size = c.arg32(1);
     auto& vm = AddressSpace::get();
-    if (!size || !vm.readable(from, size) || !vm.writable(count, sizeof(u32))) return 0;
+    if (!size || !vm.readable(from, size) || (count && !vm.writable(count, sizeof(u32)))) return 0;
     std::shared_ptr<u8[]> copy(new (std::nothrow) u8[size]);
     if (!copy) return 0;
     std::memcpy(copy.get(), gp<void>(from), size);
     static std::atomic<u64> next{0x10000};
     const u64 handle = next.fetch_add(1, std::memory_order_relaxed);
-    const int faces = add_fonts(std::string(kFontInMemory) + std::to_string(handle), std::move(copy), size);
-    *gp<u32>(count) = static_cast<u32>(faces);
+    const int faces = add_fonts(std::string(kFontInMemory) + std::to_string(handle), kMemoryFontFlags, std::move(copy), size);
+    if (count) *gp<u32>(count) = static_cast<u32>(faces);
     return faces ? handle : 0;
 }
 NTSYS(NtGdiRemoveFontMemResourceEx) {
-    return remove_fonts(std::string(kFontInMemory) + std::to_string(c.arg(0)));
+    return remove_fonts(std::string(kFontInMemory) + std::to_string(c.arg(0)), kMemoryFontFlags);
 }
 
 // What GetFontResourceInfoW asks: (names, characters, files, bytes there are, bytes there would be*, buffer, what).
@@ -627,7 +629,7 @@ NTSYS(NtGdiGetFontResourceInfoInternalW) {
     std::vector<std::shared_ptr<FontFile>> faces;
     for (auto& path : font_files(c.arg(0), c.arg32(1), c.arg32(2)))
         for (auto& f : all_fonts())
-            if (f->path == path && !f->removed) faces.push_back(f);
+            if (f->path == path && f->there()) faces.push_back(f);
     if (faces.empty()) return 0;
     std::vector<u8> out;
     auto put = [&](const void* p, size_t n) { out.insert(out.end(), static_cast<const u8*>(p), static_cast<const u8*>(p) + n); };

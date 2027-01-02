@@ -55,6 +55,7 @@ with zipfile.ZipFile(sys.argv[1]) as hap:
         for library, symbols in {
             "pntaudio": {"ActivateAudioInterfaceAsync", "DllGetClassObject", "DllCanUnloadNow",
                          "DriverProc", "widMessage", "wodMessage"},
+            "pntcapture": {"DllGetActivationFactory"},
             "pntd3d": {"OpenAdapter10_2"},
             "pntgl": {"DrvCreateContext", "DrvSetContext", "DrvGetProcAddress", "DrvSwapBuffers"},
             "pntsxs": {"SxsFindClrClassInformation"},

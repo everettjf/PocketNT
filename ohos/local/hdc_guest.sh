@@ -22,7 +22,8 @@ case $what in
             "getprop ro.hardware.egl") ;;
             "mkdir -p $PNT_DIR/rootfs/t"|"TZ=UTC touch -t 202601150000 $PNT_DIR/rootfs/t/_helper.cmd") ;;
             ": > $PNT_DIR/rootfs/t/net.in"|": > $PNT_DIR/rootfs/t/pad.in"|": > $PNT_DIR/rootfs/t/keypoll.in"|\
-            ": > $PNT_DIR/rootfs/t/bar.in"|"cd $PNT_DIR && : >rootfs/t/live_dpi.in"|"cd $PNT_DIR && : >rootfs/t/startscale.in"|\
+            ": > $PNT_DIR/rootfs/t/bar.in"|": > $PNT_DIR/rootfs/t/bartip.in"|": > $PNT_DIR/rootfs/t/turn.in"|\
+            ": > $PNT_DIR/rootfs/t/wallpaper.in"|"cd $PNT_DIR && : >rootfs/t/live_dpi.in"|"cd $PNT_DIR && : >rootfs/t/startscale.in"|\
             "rm -f $PNT_DIR/rootfs/t/crashes.txt")
                 # The child creates and empties the requested input file before the guest kernel starts.
                 ;;
@@ -52,7 +53,7 @@ case $what in
                 program=${rest#* timeout 120 ./pocketnt --root rootfs }
                 program=${program%% 2>&1*}
                 program=${program//\\\\/\\}
-                pattern='^cmd\.exe /c C:\\t\\([a-zA-Z0-9_]+)\.cmd$'
+                pattern='^[[:blank:]]*cmd\.exe /c C:\\t\\([a-zA-Z0-9_]+)\.cmd$'
                 if ! [[ $program =~ $pattern ]]; then
                     echo "HarmonyOS adb stand-in: unsupported guest command: $cmd" >&2
                     exit 2
