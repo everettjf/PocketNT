@@ -1,5 +1,7 @@
 #include "crash.hpp"
 #include "ke.hpp"
+
+#include "nt/ntsync.hpp"
 #include "boot.hpp"
 
 #include <errno.h>
@@ -359,6 +361,7 @@ static void adopt(Cell* c, const std::shared_ptr<Object>& o) {
 
 bool share(const std::shared_ptr<Object>& o) {
     if (o->cell) return true;
+    o->detach_ntsync();
     Guard g;
     if (g_detached) return false;
     Cell* c = nullptr;
@@ -382,6 +385,7 @@ bool share(const std::shared_ptr<Object>& o) {
             c = new_cell(o->type);
             c->owner = m->owner;
             c->recursion = m->recursion;
+            c->abandoned = m->abandoned;
             break;
         }
         case ObjType::Thread: {
@@ -434,9 +438,9 @@ std::shared_ptr<Object> proxy(Cell* c) {
         if (auto o = it->second.lock()) return o;
     std::shared_ptr<Object> o;
     switch (c->type) {
-        case ObjType::Event: o = std::make_shared<Event>(c->manual, c->state); break;
-        case ObjType::Semaphore: o = std::make_shared<Semaphore>(c->count, c->max); break;
-        case ObjType::Mutant: o = std::make_shared<Mutant>(); break;
+        case ObjType::Event: o = std::make_shared<Event>(c->manual, c->state, false); break;
+        case ObjType::Semaphore: o = std::make_shared<Semaphore>(c->count, c->max, false); break;
+        case ObjType::Mutant: o = std::make_shared<Mutant>(0, 0, false); break;
         case ObjType::Section: {
             auto s = std::make_shared<Section>();
             s->size = c->size;
@@ -535,6 +539,19 @@ void thread_exited(Thread& th) {
 }
 
 void thread_ended(u64 tid) {
+    if (ntsync::available()) {
+        for (auto& [h, e] : handles().snapshot()) {
+            if (!e.obj || e.obj->type != ObjType::Mutant) continue;
+            int fd = e.obj->acquire_ntsync();
+            if (fd < 0) continue;
+            bool killed = ntsync::mutex_kill(fd, static_cast<u32>(tid));
+            e.obj->release_ntsync();
+            if (killed && (e.obj->watched.load(std::memory_order_seq_cst) || e.obj->waits.load(std::memory_order_seq_cst) > 0)) {
+                std::lock_guard lk(wait_mutex());
+                wake_object(*e.obj);
+            }
+        }
+    }
     Guard g;
     Slots wake;
     for (Cell* c = state().cells; c; c = c->next)

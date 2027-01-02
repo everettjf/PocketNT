@@ -442,7 +442,7 @@ void complete_io(Call& c, u64 event, u64 iosb, NTSTATUS s, u64 info) {
     status.put(s, info);
     std::lock_guard lk(wait_mutex());
     if (ev) ev->set(true);
-    if (apc && c.th) c.th->apcs.push_back(Apc{apc, ctx, own, 0});
+    if (apc && c.th) c.th->apcs.push_back(Apc{apc, ctx, own, 0}), wake_thread(*c.th);
     else if (f && f->port && ctx && !(f->port_flags & 1)) iocp_post(f->port.get(), f->port_key, ctx, s, info);
 }
 

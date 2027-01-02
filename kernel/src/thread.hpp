@@ -74,7 +74,10 @@ struct Apc {
 
 struct Thread : Object {
     Thread() : Object(ObjType::Thread) {}
+    ~Thread() override;
     u64 tid = 0;
+    std::atomic<int> ntsync_alert_fd{-1};       // manual-reset /dev/ntsync event for APC/alert/terminate/detach wakeups
+    std::atomic<bool> ntsync_check_needed{false};  // set under wait_mutex() when ending/alerted/apcs may be pending
     u64 teb = 0;          // 0 once it has ended: others read it, and what it points to, with wait_mutex() held
     u64 first_teb = 0;    // the same, and stays
     u64 stack_base = 0;   // high end

@@ -35,12 +35,30 @@ struct Object : std::enable_shared_from_this<Object> {
     virtual ~Object();
     ObjType type;
     ke::Cell* cell = nullptr;  // where its state is, once other processes use it too (ke.hpp)
+    std::atomic<int> ntsync_fd{-1};        // optional /dev/ntsync fd while private to this process
+    mutable std::atomic<u32> ntsync_in_use{0};  // active ioctls / waits holding ntsync_fd
     std::u16string name;  // full NT path for named objects
     u32 grantable = ~0u;   // what its security descriptor lets a handle to it have, where that is looked at
     Label label;           // as long as it has no cell
-    bool watched = false;  // a wait packet has or had it as its target (nt/iocp.cpp)
-    u32 waits = 0;         // how many waits of this process are for it, of those that wake_object looks through
+    std::atomic<bool> watched{false};  // a wait packet has or had it as its target (nt/iocp.cpp)
+    std::atomic<u32> waits{0};  // how many waits of this process are for it, of those that wake_object looks through
     const char* kind = nullptr;  // tells objects of the type Other apart: a constant of who made it
+
+    // Pins ntsync_fd against concurrent detach_ntsync(). Returns fd >= 0 (caller must call release_ntsync()) or -1.
+    int acquire_ntsync() const {
+        if (ntsync_fd.load(std::memory_order_relaxed) < 0) return -1;
+        ntsync_in_use.fetch_add(1, std::memory_order_seq_cst);
+        int fd = ntsync_fd.load(std::memory_order_seq_cst);
+        if (fd < 0) {
+            ntsync_in_use.fetch_sub(1, std::memory_order_seq_cst);
+            return -1;
+        }
+        return fd;
+    }
+    void release_ntsync() const { ntsync_in_use.fetch_sub(1, std::memory_order_seq_cst); }
+
+    // Wakes ntsync waiters, drains in-flight ioctls, copies state out of ntsync_fd, and closes it. Call under wait_mutex().
+    void detach_ntsync();
 
     // Waiting. Callers hold wait_mutex().
     virtual bool waitable() const { return false; }
@@ -92,6 +110,8 @@ void wake_object(Object& o);  // who waits for this object, the longest first
 void wake_port(Object& port); // one thread that takes packets there, and who waits for the port itself
 void wake_alerted(Thread& t);
 void wake_thread(Thread& t);  // an APC or an alert came for it: whatever it waits for
+// Lazily creates and registers a thread's manual-reset ntsync alert event. Thread-safe.
+int ensure_ntsync_alert(Thread& t);
 // Waits that have no Waiter: only wake_waiters() ends them.
 std::condition_variable& wait_cv();
 // The thread that watches timers, wait packets and worker factories.
@@ -110,9 +130,9 @@ struct ObjectWakeup {
     Thread* alert;
 };
 
-// Events, semaphores and mutants. Their state is here or in the cell; both under wait_mutex().
+// Events, semaphores and mutants. Their state is here, in ntsync_fd, or in the cell.
 struct Event : Object {
-    explicit Event(bool manual, bool state) : Object(ObjType::Event), manual(manual), local(state) {}
+    explicit Event(bool manual, bool state, bool use_ntsync = true);
     bool manual;
     bool local;
     bool get() const;
@@ -123,17 +143,18 @@ struct Event : Object {
 };
 
 struct Semaphore : Object {
-    Semaphore(int32_t count, int32_t max) : Object(ObjType::Semaphore), count(count), max(max) {}
+    Semaphore(int32_t count, int32_t max, bool use_ntsync = true);
     int32_t count, max;
     int32_t& value() const;
+    int32_t read_count() const;
     bool add(int32_t n, int32_t* before);  // false over the limit
     bool waitable() const override { return true; }
-    bool signaled(Thread*) const override { return value() > 0; }
-    void consume(Thread*) override { --value(); }
+    bool signaled(Thread*) const override { return read_count() > 0; }
+    void consume(Thread*) override;
 };
 
 struct Mutant : Object {
-    Mutant() : Object(ObjType::Mutant) {}
+    explicit Mutant(u64 owner_tid = 0, u32 init_recursion = 0, bool use_ntsync = true);
     u64 owner = 0;  // thread id
     u32 recursion = 0;
     bool abandoned = false;
