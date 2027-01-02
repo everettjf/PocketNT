@@ -4,6 +4,13 @@
 // What the shell's windows share: colours, fonts, sizes, and words.
 namespace ui {
 
+// The look that is built in: -DBUILD_WIN10, -DBUILD_WIN11, or neither (the user's settings decide).
+#ifdef BUILD_WIN10
+constexpr bool kWin10 = true;
+#else
+constexpr bool kWin10 = false;
+#endif
+
 // These are the app's theme, dark or light. The registry has it, also for a shell that is started again without the app.
 extern COLORREF kBar, kPanel, kBorder, kHover, kActive, kField, kText, kFaint, kAccent, kAlert;
 constexpr wchar_t kKey[] = L"Software\\PocketNT\\Shell";  // what the shell keeps, of the user's

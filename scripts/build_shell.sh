@@ -18,3 +18,10 @@ echo "[shell] build/guest/pntshell$2.exe"
 build aarch64 "" & a=$!
 build x86_64 64 & b=$!
 wait $a && wait $b
+# explorer_win10.exe and explorer_win11.exe: the ARM64 shell with one fixed look, to replace pntshell.exe.
+for v in 10 11; do
+zig c++ -std=c++20 -target aarch64-windows-gnu -O2 -s -fno-exceptions -fno-rtti -municode -Wl,--subsystem,windows \
+    -DUNICODE -D_UNICODE -DBUILD_WIN$v -o build/guest/explorer_win$v.exe shell/*.cpp build/guest/rc/pntshell.rc \
+    -luser32 -lgdi32 -lshell32 -lole32 -luuid -ladvapi32 -lwindowscodecs -lversion -lcomctl32 -lshlwapi -lsecur32 -lnetapi32 -liphlpapi
+rm -f build/guest/explorer_win$v.pdb
+done
