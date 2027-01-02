@@ -1091,6 +1091,7 @@ struct Variant {
     VkDescriptorSetLayout set = {};
     std::vector<VkDescriptorPoolSize> sizes;
     std::vector<dxbc::Slot> constants;  // in the order of their bindings
+    std::vector<u8> textures;           // D3D11 SRV slots that are Texture (not UAV)
     u64 code = 0;   // a hash of its SPIR-V, and its length
     u32 words = 0;
     VkDescriptorSetLayout fetch = {};   // of a merged shader: its set for the vertices
@@ -1106,6 +1107,7 @@ struct Shader {
 struct InputLayout {
     std::vector<LayoutElement> elements;
     std::vector<u32> slots;  // Direct3D has 32 of them, the GPU may have only 16 bindings: those that are used, in a row
+    u8 in_types[32] = {};    // precomputed format_of(e.format).type per input register
     u32 binding(u32 slot) const {
         return u32(std::find(slots.begin(), slots.end(), slot) - slots.begin());
     }
@@ -1561,6 +1563,7 @@ u32 set_of(u32 stage) {
 
 // What is bound where the shader reads no typed buffer does not make another variant.
 void only_read(dxbc::Key& key, const Variant& v) {
+    if (key.texels.empty()) return;
     std::erase_if(key.texels, [&](auto& p) {
         return std::none_of(v.info.slots.begin(), v.info.slots.end(), [&](auto& x) { return x.kind == dxbc::Kind::TypedBuffer && x.slot == p.first; });
     });
@@ -1592,6 +1595,7 @@ void make_set(Variant& v, VkShaderStageFlags stages) {
     for (auto& x : v.info.slots) {
         b.push_back({x.binding, descriptor_type(x.kind), x.count, stages, nullptr});
         if (x.kind == dxbc::Kind::Constants) v.constants.push_back(x);
+        else if (x.kind == dxbc::Kind::Texture && x.binding < dxbc::kUavs) v.textures.push_back(x.slot);
     }
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, u32(b.size()), b.data()};
     VK(vkCreateDescriptorSetLayout(g_dev, &li, nullptr, &v.set));
@@ -2038,10 +2042,10 @@ struct Pipeline {
     VkPipelineLayout layout = {};
 };
 struct KeyHash {
-    size_t operator()(const PipelineKey& k) const { return hash(&k, sizeof k); }
+    size_t operator()(const PipelineKey& k) const { return hash(&k, g_old ? sizeof k : offsetof(PipelineKey, baked)); }
 };
 struct KeyEqual {
-    bool operator()(const PipelineKey& a, const PipelineKey& b) const { return !memcmp(&a, &b, sizeof a); }
+    bool operator()(const PipelineKey& a, const PipelineKey& b) const { return !memcmp(&a, &b, g_old ? sizeof a : offsetof(PipelineKey, baked)); }
 };
 std::unordered_map<PipelineKey, Pipeline, KeyHash, KeyEqual> g_pipelines;
 
@@ -2274,6 +2278,7 @@ struct Recorded {
     bool state = true;       // some dynamic state changed
     bool vertices = true;
     bool pipeline_dirty = true;
+    bool tex_dirty = true;
     VkPipeline pipeline = {};
     VkPipelineLayout layout = {};
     Variant* stages[5] = {};
@@ -2301,6 +2306,7 @@ void end_rendering() {
     if (g_old) vkCmdEndRenderPass(g_cmd);
     else vkCmdEndRendering(g_cmd);
     g_rec.rendering = false;
+    g_rec.tex_dirty = true;
     g_dirty = true;
 }
 
@@ -2790,7 +2796,7 @@ void bind_stage(Stage& s, Variant* v, VkPipelineLayout layout, u32 set, VkPipeli
 }
 
 void touch_all() {  // a new command buffer, or another context
-    g_rec.fresh = g_rec.state = g_rec.vertices = g_rec.pipeline_dirty = true;
+    g_rec.fresh = g_rec.state = g_rec.vertices = g_rec.pipeline_dirty = g_rec.tex_dirty = true;
     g_rec.pipeline = {};
     g_rec.layout = {};
     if (g_ctx)
@@ -2942,9 +2948,7 @@ bool prepare_pipeline() {
     k.topology = x.topology;
     k.layout = x.layout;
     if (g_old) bake(k.baked);
-    if (auto* l = g_layouts.get(x.layout))
-        for (auto& e : l->elements)
-            if (e.reg < 32) key[1].in[e.reg] = format_of(e.format).type;
+    if (auto* l = g_layouts.get(x.layout)) memcpy(key[1].in, l->in_types, sizeof key[1].in);
     key[1].link_all = tess || sh[2];
     key[4].link_all = sh[2] != nullptr;
     key[sh[2] ? 2 : tess ? 4 : 1].so_id = so;
@@ -2976,7 +2980,7 @@ bool prepare_pipeline() {
         if (!sh[i]) continue;
         if (i == 3 && g_vs[1]) key[3].pass = g_vs[1]->info.outputs;
         if (i == 0 && !g_can.shaderClipDistance) memcpy(key[0].clip, g_vs[sh[2] ? 2 : tess ? 4 : 1]->info.clip, sizeof key[0].clip);
-        key[i].texels = x.stage[i].texels;
+        if (!x.stage[i].texels.empty()) key[i].texels = x.stage[i].texels;
         k.stage[i] = g_vs[i] = variant(*sh[i], key[i]);
         if (!k.stage[i]) return false;
     }
@@ -3064,7 +3068,8 @@ void set_vertices() {
     if (n < g_props.limits.maxVertexInputBindings) b[n] = g_zeros, o[n] = stride[n] = 0, ++n;  // what a shader reads that the layout does not have
     if (g_old) vkCmdBindVertexBuffers(g_cmd, 0, n, b, o);
     else {
-        if (lacks("strides")) std::reverse(stride, stride + n);
+        static const bool lacks_strides = lacks("strides");
+        if (lacks_strides) std::reverse(stride, stride + n);
         vkCmdBindVertexBuffers2(g_cmd, 0, n, b, o, nullptr, stride);
     }
     if (Buffer* q = use_buffer(x.index))
@@ -3112,39 +3117,42 @@ void prepare_stage_textures(Stage& s, Variant* v) {
 bool before_draw() {
     if (!g_ctx || !prepare_pipeline()) return false;
     auto& x = *g_ctx;
-    Image* rt_im[8] = {};
-    for (u32 i = 0; i < 8; ++i)
-        if (auto* v = g_views.get(x.targets.target[i]); v && v->image) rt_im[i] = v->image.get();
-    Image* ds_im = nullptr;
-    if (auto* v = g_views.get(x.targets.depth); v && v->image) ds_im = v->image.get();
-    u32 general_mask = 0;
-    std::pair<Image*, VkImageLayout> pending[64];
-    u32 npending = 0;
-    for (u32 i = 0; i < 5; ++i) {
-        if (!g_vs[i]) continue;
-        bool need_general_here = false;
-        for (auto& slot : g_vs[i]->info.slots) {
-            if (slot.kind != dxbc::Kind::Texture || slot.binding >= dxbc::kUavs) continue;
-            View* view = g_views.get(x.stage[i].textures[slot.slot]);
-            if (!view || !view->image || !view->image->track_layout) continue;
-            Image* im = view->image.get();
-            bool is_target = (im == ds_im);
-            if (is_target) general_mask |= 0x100u;
-            for (u32 j = 0; j < 8; ++j)
-                if (rt_im[j] == im) general_mask |= 1u << j, is_target = true;
-            const VkImageLayout want = is_target ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            if (want == VK_IMAGE_LAYOUT_GENERAL) need_general_here = true;
-            if (im->layout != want) {
-                if (g_rec.rendering) end_rendering();
-                if (npending == std::size(pending)) transition_batch(pending, npending), npending = 0;
-                pending[npending++] = {im, want};
+    if (!g_rec.rendering || g_rec.tex_dirty || g_restart) {
+        Image* rt_im[8] = {};
+        u32 rt_n = 0;
+        for (u32 i = 0; i < 8; ++i)
+            if (auto* v = g_views.get(x.targets.target[i]); v && v->image) rt_im[i] = v->image.get(), rt_n = i + 1;
+        Image* ds_im = nullptr;
+        if (auto* v = g_views.get(x.targets.depth); v && v->image) ds_im = v->image.get();
+        u32 general_mask = 0;
+        std::pair<Image*, VkImageLayout> pending[64];
+        u32 npending = 0;
+        for (u32 i = 0; i < 5; ++i) {
+            if (!g_vs[i] || g_vs[i]->textures.empty()) continue;
+            bool need_general_here = false;
+            for (u8 slot : g_vs[i]->textures) {
+                View* view = g_views.get(x.stage[i].textures[slot]);
+                if (!view || !view->image || !view->image->track_layout) continue;
+                Image* im = view->image.get();
+                bool is_target = (im == ds_im);
+                if (is_target) general_mask |= 0x100u;
+                for (u32 j = 0; j < rt_n; ++j)
+                    if (rt_im[j] == im) general_mask |= 1u << j, is_target = true;
+                const VkImageLayout want = is_target ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                if (want == VK_IMAGE_LAYOUT_GENERAL) need_general_here = true;
+                if (im->layout != want) {
+                    if (g_rec.rendering) end_rendering();
+                    if (npending == std::size(pending)) transition_batch(pending, npending), npending = 0;
+                    pending[npending++] = {im, want};
+                }
             }
+            if (need_general_here || x.stage[i].has_general_tex) x.stage[i].dirty = true;
         }
-        if (need_general_here || x.stage[i].has_general_tex) x.stage[i].dirty = true;
+        if (npending) transition_batch(pending, npending);
+        start_queries();
+        begin_rendering(general_mask);
+        g_rec.tex_dirty = false;
     }
-    if (npending) transition_batch(pending, npending);
-    start_queries();
-    begin_rendering(general_mask);
     if (g_rec.pipeline != g_pipe->pipeline) {
         vkCmdBindPipeline(g_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipe->pipeline);
         g_rec.pipeline = g_pipe->pipeline;
@@ -4183,6 +4191,16 @@ void run(const Command* c) {
         flush_clears();
         if (auto v = g_views[id]) {
             g_views[id] = nullptr;
+            // Views IDs can be reused via free_id(); clear stale bindings so Op::Textures dedup cannot skip a reused ID.
+            for (auto& [_, cx] : g_contexts)
+                for (auto& s : cx->stage)
+                    for (u32 i = 0; i < 128; ++i)
+                        if (s.textures[i] == id) {
+                            s.textures[i] = 0;
+                            if (s.texels.erase(i)) g_rec.pipeline_dirty = true;
+                            s.dirty = true;
+                            g_rec.tex_dirty = true;
+                        }
             purge_framebuffers(v->view);
             for (auto& [d, o] : v->other) purge_framebuffers(o);
             later([v] {
@@ -4217,8 +4235,10 @@ void run(const Command* c) {
         auto l = std::make_shared<InputLayout>();
         auto* e = reinterpret_cast<const LayoutElement*>(&k + 1);
         l->elements.assign(e, e + k.count);
-        for (auto& x : l->elements)
+        for (auto& x : l->elements) {
             if (l->binding(x.slot) == l->slots.size()) l->slots.push_back(x.slot);
+            if (x.reg < 32) l->in_types[x.reg] = format_of(x.format).type;
+        }
         g_layouts[k.id] = l;
         break;
     }
@@ -4239,6 +4259,11 @@ void run(const Command* c) {
         u32 id = as<ObjectCmd>(c).id;
         if (auto s = g_samplers[id]) later([s] { vkDestroySampler(g_dev, s->sampler, nullptr); });
         g_samplers[id] = nullptr;
+        // Sampler IDs can be reused via free_id(); clear stale bindings so Op::Samplers dedup cannot skip a reused ID.
+        for (auto& [_, cx] : g_contexts)
+            for (auto& s : cx->stage)
+                for (u32 i = 0; i < 16; ++i)
+                    if (s.samplers[i] == id) s.samplers[i] = 0, s.dirty = true;
         break;
     }
 
@@ -4368,7 +4393,7 @@ void run(const Command* c) {
     case Op::Shader: {
         auto& k = as<ObjectCmd>(c);
         x.stage[k.value].shader = k.id;
-        g_rec.pipeline_dirty = true;
+        g_rec.pipeline_dirty = g_rec.tex_dirty = true;
         break;
     }
     case Op::Constants: {
@@ -4383,6 +4408,7 @@ void run(const Command* c) {
     case Op::Textures: {
         auto& k = as<BindCmd>(c);
         auto& s = x.stage[k.stage];
+        if (!memcmp(s.textures + k.start, &k + 1, k.count * 4)) break;
         memcpy(s.textures + k.start, &k + 1, k.count * 4);
         for (u32 i = k.start; i < k.start + k.count; ++i) {
             View* v = g_views.get(s.textures[i]);
@@ -4394,10 +4420,12 @@ void run(const Command* c) {
             } else if (s.texels.erase(i)) g_rec.pipeline_dirty = true;
         }
         s.dirty = true;
+        g_rec.tex_dirty = true;
         break;
     }
     case Op::Samplers: {
         auto& k = as<BindCmd>(c);
+        if (!memcmp(x.stage[k.stage].samplers + k.start, &k + 1, k.count * 4)) break;
         memcpy(x.stage[k.stage].samplers + k.start, &k + 1, k.count * 4);
         x.stage[k.stage].dirty = true;
         break;

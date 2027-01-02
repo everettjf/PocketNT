@@ -1,6 +1,7 @@
 // Direct3D 10 and 11 shader bytecode (shader models 4 and 5) to SPIR-V.
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -55,11 +56,9 @@ struct Key {
     u32 so_stride[4] = {};
     u32 so_id = 0;              // which declaration that is
     bool operator==(const Key& o) const {
-        if (texels != o.texels) return false;
         if (link_all != o.link_all || dual_source != o.dual_source || second_first != o.second_first || linked_id != o.linked_id || patch != o.patch || pass != o.pass || so_id != o.so_id) return false;
-        for (int i = 0; i < 32; ++i) if (in[i] != o.in[i] || clip[i] != o.clip[i]) return false;
-        for (int i = 0; i < 8; ++i) if (out[i] != o.out[i]) return false;
-        return true;
+        if (std::memcmp(in, o.in, sizeof in) || std::memcmp(out, o.out, sizeof out) || std::memcmp(clip, o.clip, sizeof clip)) return false;
+        return texels.empty() ? o.texels.empty() : texels == o.texels;
     }
 };
 
