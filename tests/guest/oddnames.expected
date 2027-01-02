@@ -1,0 +1,21 @@
+a folder: 1
+made: 1
+  a<f03a>b<f03f>.txt: 1
+  1 files
+in another case: 1, 0
+  A<f03a>B<f03f>.txt: 1
+  1 files
+made: 1
+in its place: 1, 0
+  A<f03a>B<f03f>.txt: 2
+  1 files
+to a plain name: 1, 0
+  Plain: 2
+  1 files
+and back: 1, 0
+  c<f03c><f03e>: 2
+  1 files
+deleted: 1
+the folder: 1
+exit code 0
+[exit 0]
