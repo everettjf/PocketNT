@@ -411,6 +411,7 @@ bool fills_screen(Window* w);
 bool fit_screen(Window* w, Rect& r);  // whether r, for a window that can be sized, had to be made to fit
 void redraw_title(Window* w);
 void draw_glass(Painter& p, Window* w);         // the frame as extended into the client area
+void draw_glass_buttons(Painter& p, Window* w); // caption buttons over a hosted CoreWindow overlay
 std::vector<Rect> glass_region(Window* w);      // where that is, in screen coordinates
 // Asks for WM_PAINT now for what is to be painted in w and below.
 void update_now(Call& c, Window* w);

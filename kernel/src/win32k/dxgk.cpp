@@ -687,6 +687,14 @@ NTSYS(NtUserDisplayConfigGetDeviceInfo) {
     u32 size = *gp<u32>(p + 4);
     PN_TRACE("    display info %d, %u bytes, of %x:%x, %x", type, size, gp<u32>(p + 8)[1], gp<u32>(p + 8)[0], gp<u32>(p + 8)[2]);
     if (size < 0x14) return st::INVALID_PARAMETER;
+    if (type == -39 && size >= 0x24) {
+        std::memset(gp<void>(p + 0x14), 0, size - 0x14);
+        return st::SUCCESS;
+    }
+    if (type == -14 && size >= 0x28) {
+        std::memset(gp<void>(p + 0x14), 0, size - 0x14);
+        return st::SUCCESS;
+    }
     if (type != 1 && !is_luid(gp<u32>(p + 8))) return st::INVALID_PARAMETER;
     bool gpu = *gp<u32>(p + 8) == kGpuLuidLow;
     switch (type) {
@@ -715,6 +723,16 @@ NTSYS(NtUserDisplayConfigGetDeviceInfo) {
         if (size < 0x20) return st::INVALID_PARAMETER;
         gp<u32>(p + 0x14)[0] = gp<u32>(p + 0x14)[1] = 0;
         gp<u32>(p + 0x14)[2] = 8;
+        return st::SUCCESS;
+    case 15:  // GET_ADVANCED_COLOR_INFO_2 {flags, encoding: RGB, bits a channel, activeColorMode: SDR}
+        if (size < 0x24) return st::INVALID_PARAMETER;
+        gp<u32>(p + 0x14)[0] = gp<u32>(p + 0x14)[1] = 0;
+        gp<u32>(p + 0x14)[2] = 8;
+        gp<u32>(p + 0x14)[3] = 0;
+        return st::SUCCESS;
+    case -9:  // internal 24-byte display info query
+        if (size < 0x18) return st::INVALID_PARAMETER;
+        *gp<u32>(p + 0x14) = 0;
         return st::SUCCESS;
     case -2:   // to Direct3D 9, which gives the card's name and numbers to programs from it
     case -21:  // to DXGI: the adapter, first as the one that shows, then as the one that draws
