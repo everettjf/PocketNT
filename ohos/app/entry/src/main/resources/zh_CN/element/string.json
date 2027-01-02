@@ -157,6 +157,78 @@
       "value": "关闭菜单"
     },
     {
+      "name": "desktop_display",
+      "value": "显示"
+    },
+    {
+      "name": "render_resolution",
+      "value": "渲染分辨率"
+    },
+    {
+      "name": "render_native",
+      "value": "原生分辨率"
+    },
+    {
+      "name": "keep_screen_on",
+      "value": "保持屏幕常亮"
+    },
+    {
+      "name": "touchpad_settings",
+      "value": "触控板设置"
+    },
+    {
+      "name": "touchpad_pointer_speed",
+      "value": "屏幕触控板指针速度"
+    },
+    {
+      "name": "touchpad_scroll_speed",
+      "value": "双指滚动速度"
+    },
+    {
+      "name": "touchpad_pointer_size",
+      "value": "屏幕触控板指针大小"
+    },
+    {
+      "name": "pointer_small",
+      "value": "小"
+    },
+    {
+      "name": "pointer_medium",
+      "value": "中"
+    },
+    {
+      "name": "pointer_large",
+      "value": "大"
+    },
+    {
+      "name": "screen_keys",
+      "value": "屏幕按键"
+    },
+    {
+      "name": "screen_keys_close",
+      "value": "收起按键"
+    },
+    {
+      "name": "desktop_help",
+      "value": "帮助"
+    },
+    {
+      "name": "desktop_about",
+      "value": "关于"
+    },
+    {
+      "name": "desktop_version",
+      "value": "PocketNT %s"
+    },
+    {
+      "name": "desktop_help_input",
+      "value": "点任务栏上的菜单按钮即可打开本菜单。使用触控板时，轻点是左键，长按是右键，双指滑动可滚动。"
+    },
+    {
+      "name": "desktop_help_files",
+      "value": "Windows 的 D: 是应用的下载目录。可在 PocketNT 首页选择一个目录，将它共享为 E:。"
+    },
+    {
       "name": "desktop_keyboard",
       "value": "键盘"
     },

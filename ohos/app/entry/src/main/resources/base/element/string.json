@@ -157,6 +157,78 @@
       "value": "Close menu"
     },
     {
+      "name": "desktop_display",
+      "value": "Display"
+    },
+    {
+      "name": "render_resolution",
+      "value": "Rendering resolution"
+    },
+    {
+      "name": "render_native",
+      "value": "Native resolution"
+    },
+    {
+      "name": "keep_screen_on",
+      "value": "Keep the screen on"
+    },
+    {
+      "name": "touchpad_settings",
+      "value": "Touchpad settings"
+    },
+    {
+      "name": "touchpad_pointer_speed",
+      "value": "On-screen touchpad pointer speed"
+    },
+    {
+      "name": "touchpad_scroll_speed",
+      "value": "Two-finger scroll speed"
+    },
+    {
+      "name": "touchpad_pointer_size",
+      "value": "On-screen pointer size"
+    },
+    {
+      "name": "pointer_small",
+      "value": "Small"
+    },
+    {
+      "name": "pointer_medium",
+      "value": "Medium"
+    },
+    {
+      "name": "pointer_large",
+      "value": "Large"
+    },
+    {
+      "name": "screen_keys",
+      "value": "Keys on the screen"
+    },
+    {
+      "name": "screen_keys_close",
+      "value": "Hide keys"
+    },
+    {
+      "name": "desktop_help",
+      "value": "Help"
+    },
+    {
+      "name": "desktop_about",
+      "value": "About"
+    },
+    {
+      "name": "desktop_version",
+      "value": "PocketNT %s"
+    },
+    {
+      "name": "desktop_help_input",
+      "value": "Use the taskbar button to open this menu. In touchpad mode, tap to click, hold for a right click, and slide two fingers to scroll."
+    },
+    {
+      "name": "desktop_help_files",
+      "value": "Windows uses the app's Download folder as D:. Choose a folder on the PocketNT home screen to share it as E:."
+    },
+    {
       "name": "desktop_keyboard",
       "value": "Keyboard"
     },

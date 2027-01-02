@@ -1,7 +1,8 @@
 import { KeyCode } from '@kit.InputKit';
 import nt from 'libpnt_ohos.so';
 import { DesktopGamepads } from './DesktopGamepads';
-import { DesktopTouchpad } from './DesktopTouchpad';
+import { DEFAULT_SCROLL_SPEED } from './DesktopSettings';
+import { DesktopTouchpad, TOUCHPAD_SCROLL_STEP_VP } from './DesktopTouchpad';
 
 const virtualKeys = new Map<number, number>([
   [KeyCode.KEYCODE_DEL, 0x08], [KeyCode.KEYCODE_TAB, 0x09], [KeyCode.KEYCODE_ENTER, 0x0D],
@@ -89,6 +90,8 @@ export class DesktopInput {
   private clipboardShortcutHeld: boolean = false;
   private scrollX: number = 0;
   private scrollY: number = 0;
+  private touchpadPointerSpeed: number = 1;
+  private touchpadScrollSpeed: number = DEFAULT_SCROLL_SPEED / 100;
   private readonly activate: () => void;
   private readonly requestPasteAuthorization: () => void;
 
@@ -98,18 +101,15 @@ export class DesktopInput {
     this.requestPasteAuthorization = requestPasteAuthorization;
     this.cursorChanged = cursorChanged;
     this.touchpad = new DesktopTouchpad((dx: number, dy: number) => {
-      this.cursorX = Math.min(10000, Math.max(0, this.cursorX + 10000 * dx / this.width));
-      this.cursorY = Math.min(10000, Math.max(0, this.cursorY + 10000 * dy / this.height));
+      this.cursorX = Math.min(10000, Math.max(0, this.cursorX + 10000 * dx * this.touchpadPointerSpeed / this.width));
+      this.cursorY = Math.min(10000, Math.max(0, this.cursorY + 10000 * dy * this.touchpadPointerSpeed / this.height));
       this.sendCursor();
       this.cursorChanged(this.cursorX, this.cursorY, true);
     }, (mask: number) => {
       this.buttons = mask;
       this.sendCursor();
       this.cursorChanged(this.cursorX, this.cursorY, true);
-    }, (vertical: number, horizontal: number) => this.sendScroll(vertical, horizontal), () => {
-      this.scrollX = 0;
-      this.scrollY = 0;
-    });
+    }, (vertical: number, horizontal: number) => this.sendTouchScroll(vertical, horizontal), () => this.resetScroll());
   }
 
   resize(width: number, height: number): void {
@@ -121,6 +121,12 @@ export class DesktopInput {
     this.release();
     this.touchpadEnabled = enabled;
     this.cursorChanged(this.cursorX, this.cursorY, enabled);
+  }
+
+  setTouchpadSpeeds(pointer: number, scroll: number): void {
+    this.touchpadPointerSpeed = pointer;
+    this.touchpadScrollSpeed = scroll;
+    this.resetScroll();
   }
 
   release(): void {
@@ -139,8 +145,7 @@ export class DesktopInput {
     this.finger = -1;
     this.touchLeftHeld = false;
     this.touchScroll = undefined;
-    this.scrollX = 0;
-    this.scrollY = 0;
+    this.resetScroll();
   }
 
   private sendPointer(x: number, y: number): void {
@@ -166,6 +171,15 @@ export class DesktopInput {
     }
   }
 
+  private resetScroll(): void {
+    this.scrollX = 0;
+    this.scrollY = 0;
+  }
+
+  private sendTouchScroll(vertical: number, horizontal: number): void {
+    this.sendScroll(vertical * this.touchpadScrollSpeed, horizontal * this.touchpadScrollSpeed);
+  }
+
   private beginTouchScroll(first: TouchObject, contacts: TouchObject[]): void {
     const second = contacts.find((touch: TouchObject) => touch.id !== first.id);
     if (second === undefined) {
@@ -174,8 +188,7 @@ export class DesktopInput {
     const x = (first.x + second.x) / 2;
     const y = (first.y + second.y) / 2;
     this.touchScroll = { peer: second.id, x: x, y: y, ended: false };
-    this.scrollX = 0;
-    this.scrollY = 0;
+    this.resetScroll();
     this.sendPointer(x, y);
   }
 
@@ -188,8 +201,7 @@ export class DesktopInput {
         !event.changedTouches.some((lifted: TouchObject) => lifted.id === touch.id))) {
         this.finger = -1;
         this.touchScroll = undefined;
-        this.scrollX = 0;
-        this.scrollY = 0;
+        this.resetScroll();
       }
       return;
     }
@@ -205,7 +217,7 @@ export class DesktopInput {
     const x = (first.x + second.x) / 2;
     const y = (first.y + second.y) / 2;
     // Keep the pointer at the start so the gesture keeps scrolling the same window.
-    this.sendScroll((y - scroll.y) / TOUCH_SCROLL_STEP_VP, (scroll.x - x) / TOUCH_SCROLL_STEP_VP);
+    this.sendTouchScroll((y - scroll.y) / TOUCH_SCROLL_STEP_VP, (scroll.x - x) / TOUCH_SCROLL_STEP_VP);
     scroll.x = x;
     scroll.y = y;
   }
@@ -317,17 +329,32 @@ export class DesktopInput {
     if (this.finger !== -1 || this.touchpad.inUse()) {
       return;
     }
-    if (event.action === AxisAction.CANCEL) {
-      this.scrollX = 0;
-      this.scrollY = 0;
-    }
+    const step = event.scrollStep ?? 0;
+    const continuous = event.sourceTool === SourceTool.TOUCHPAD ||
+      (event.sourceTool !== SourceTool.MOUSE && step <= 0);
+    if (event.action === AxisAction.CANCEL || (continuous && event.action !== AxisAction.UPDATE)) this.resetScroll();
     // ArkUI can retain the previous delta on the final event of a gesture.
     if (event.action !== AxisAction.UPDATE) {
       return;
     }
+    const vertical = -event.getVerticalAxisValue();
+    const horizontal = event.getHorizontalAxisValue();
+    if (!Number.isFinite(vertical) || !Number.isFinite(horizontal) || (!vertical && !horizontal)) return;
     this.sendPointer(event.x, event.y);
-    const step = Math.max(1, event.scrollStep ?? 1);
-    this.sendScroll(-event.getVerticalAxisValue() / step, event.getHorizontalAxisValue() / step);
+    if (continuous) {
+      // Touchpads report travel in VP. Accumulate it using the same distance
+      // as a two-finger gesture on the screen before sending a wheel notch.
+      this.sendTouchScroll(vertical / TOUCHPAD_SCROLL_STEP_VP, horizontal / TOUCHPAD_SCROLL_STEP_VP);
+    } else {
+      this.sendScroll(vertical / Math.max(1, step), horizontal / Math.max(1, step));
+    }
+  }
+
+  screenKey(key: number, modifiers: number[]): void {
+    const pressed = modifiers.filter((modifier: number) => !this.heldKeys.has(modifier));
+    for (const modifier of pressed) nt.key(modifier, true);
+    nt.key(key);
+    for (let i = pressed.length - 1; i >= 0; --i) nt.key(pressed[i], false);
   }
 
   key(event: KeyEvent, authorizePaste: boolean): boolean {

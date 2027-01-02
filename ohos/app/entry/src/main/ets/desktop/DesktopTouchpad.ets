@@ -2,7 +2,7 @@ const DRAG_VP: number = 12;
 const DOUBLE_TAP_DISTANCE_VP: number = 28;
 const DOUBLE_TAP_NS: number = 360_000_000;
 const LONG_PRESS_NS: number = 520_000_000;
-const SCROLL_STEP_VP: number = 36;
+export const TOUCHPAD_SCROLL_STEP_VP: number = 36;
 
 interface Finger {
   id: number;
@@ -117,7 +117,7 @@ export class DesktopTouchpad {
     }
     const x = (first.x + second.x) / 2;
     const y = (first.y + second.y) / 2;
-    this.scroll((y - gesture.y) / SCROLL_STEP_VP, (gesture.x - x) / SCROLL_STEP_VP);
+    this.scroll((y - gesture.y) / TOUCHPAD_SCROLL_STEP_VP, (gesture.x - x) / TOUCHPAD_SCROLL_STEP_VP);
     gesture.x = x;
     gesture.y = y;
   }

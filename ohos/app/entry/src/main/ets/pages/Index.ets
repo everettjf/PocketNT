@@ -1,4 +1,5 @@
-import { common } from '@kit.AbilityKit';
+import { bundleManager, common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
@@ -8,7 +9,10 @@ import nt from 'libpnt_ohos.so';
 import { DesktopClipboard, hasClipboardReadDeclaration, loadClipboardSync } from '../desktop/DesktopClipboard';
 import { DesktopIme } from '../desktop/DesktopIme';
 import { DesktopInput } from '../desktop/DesktopInput';
+import { DesktopKeys } from '../desktop/DesktopKeys';
 import { DesktopPower } from '../desktop/DesktopPower';
+import { DEFAULT_SCROLL_SPEED, DesktopSetting, DISPLAY_SCALES, POINTER_SIZES, POINTER_SPEEDS, SCROLL_SPEEDS,
+  selectedDesktopOption } from '../desktop/DesktopSettings';
 import { DesktopTools } from '../desktop/DesktopTools';
 import { GraphicsMode, graphicsPreference, hasWow64, installGraphicsDrivers, installSystemComponents,
   resolveGraphics, saveGraphicsSetting } from '../windows/GuestComponents';
@@ -19,7 +23,6 @@ import { appDownload, changeSharedFolder, sharedFolder, sharedFolderName, shared
 import { professionalEdition } from '../windows/WindowsImages';
 
 const DESKTOP_FOCUS: string = 'windows-desktop';
-const CURSOR_SIZE: number = 15;
 const STARTUP_TIMEOUT_MS: number = 45_000;
 const SHUTDOWN_RETRY_MS: number = 10_000;
 const WINDOWS_TERMS: string = 'https://www.microsoft.com/useterms';
@@ -61,7 +64,7 @@ class DesktopSurface extends XComponentController {
     nt.setSurface('');
   }
 
-  resizeDesktop(fallbackWidth: number, fallbackHeight: number): void {
+  resizeDesktop(fallbackWidth: number, fallbackHeight: number, scale: number): void {
     if (!this.currentId) return;
     let rect = this.pendingRect;
     this.pendingRect = undefined;
@@ -70,11 +73,9 @@ class DesktopSurface extends XComponentController {
       const current = this.getXComponentSurfaceRect();
       if (current.surfaceWidth > 0 && current.surfaceHeight > 0) rect = current;
     } catch (_) {}
-    if (rect && rect.surfaceWidth > 0 && rect.surfaceHeight > 0) {
-      nt.resizeDesktop(Math.round(rect.surfaceWidth), Math.round(rect.surfaceHeight));
-    } else {
-      nt.resizeDesktop(fallbackWidth, fallbackHeight);
-    }
+    const width = rect && rect.surfaceWidth > 0 ? rect.surfaceWidth : fallbackWidth;
+    const height = rect && rect.surfaceHeight > 0 ? rect.surfaceHeight : fallbackHeight;
+    nt.resizeDesktop(Math.round(width * scale / 100), Math.round(height * scale / 100));
   }
 }
 
@@ -113,6 +114,14 @@ struct Index {
   private reinstallAfterShutdown: boolean = false;
   @State private fullscreen: boolean = false;
   @State private desktopToolsOpen: boolean = false;
+  @State private screenKeysOpen: boolean = false;
+  @State private keepScreenOn: boolean = false;
+  @State private pointerSpeed: number = 100;
+  @State private scrollSpeed: number = DEFAULT_SCROLL_SPEED;
+  @State private pointerSize: number = 15;
+  @State private displayScale: number = 100;
+  @State private version: string = '';
+  private desktopPreferences?: preferences.Preferences;
   private clipboardBusy: boolean = false;
   @State private clipboardSync: boolean = true;
   @State private clipboardReadAllowed: boolean = false;
@@ -173,6 +182,9 @@ struct Index {
       }, 1500);
       this.hardwareGraphics = graphicsPreference(this.home) !== GraphicsMode.Off;
       this.downloadFolder = appDownload(this.context()).catch(() => '');
+      void this.loadDesktopSettings();
+      void bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT)
+        .then((info: bundleManager.BundleInfo) => this.version = info.versionName).catch(() => {});
       void sharedFolder(this.context()).then((uri: string) => this.shareName = sharedFolderName(uri)).catch(() => {});
       void loadClipboardSync(this.context()).then((enabled: boolean) => this.clipboardSync = enabled).catch(() => {});
       void hasClipboardReadDeclaration().then((available: boolean) => this.clipboardPermissionAvailable = available)
@@ -190,6 +202,8 @@ struct Index {
     clearInterval(this.imageDownloadTimer);
     clearTimeout(this.resizeTimer);
     clearTimeout(this.shutdownTimer);
+    this.pageVisible = false;
+    this.applyKeepScreenOn();
     nt.setDesktopVisible(false);
     this.stopDesktopFrames();
     this.desktopFrames?.off('frame');
@@ -206,6 +220,8 @@ struct Index {
   onPageHide(): void {
     clearTimeout(this.resizeTimer);
     this.pageVisible = false;
+    this.screenKeysOpen = false;
+    this.applyKeepScreenOn();
     nt.setDesktopVisible(false);
     this.stopDesktopFrames();
     this.clipboardRequestEpoch++;
@@ -216,6 +232,7 @@ struct Index {
 
   onPageShow(): void {
     this.pageVisible = true;
+    this.applyKeepScreenOn();
     this.scheduleDesktopResize();
     void this.desktopInput.gamepads.refresh();
     this.desktopPower.refresh();
@@ -689,6 +706,7 @@ struct Index {
     this.fullscreen = fullscreen;
     nt.setDesktopVisible(fullscreen && this.pageVisible);
     if (!fullscreen) {
+      this.screenKeysOpen = false;
       this.taskbarMenuButton = 0;
       this.stopDesktopFrames();
       this.desktopFocusRequested = false;
@@ -723,6 +741,7 @@ struct Index {
         }
       }
     }).catch(() => {});
+    this.applyKeepScreenOn();
     if (fullscreen) {
       this.focusDesktop();
     }
@@ -733,7 +752,10 @@ struct Index {
   }
 
   private setDesktopToolsOpen(open: boolean): void {
-    if (open) this.desktopInput.release();
+    if (open) {
+      this.screenKeysOpen = false;
+      this.desktopInput.release();
+    }
     this.desktopToolsOpen = open;
     this.focusDesktop();
   }
@@ -794,8 +816,69 @@ struct Index {
     this.resizeTimer = setTimeout(() => {
       // Keep touch, cursor, keyboard and tools in VP. Only Windows needs pixels.
       const ui = this.getUIContext();
-      this.controller.resizeDesktop(Math.round(ui.vp2px(this.drawWidth)), Math.round(ui.vp2px(this.drawHeight)));
+      this.controller.resizeDesktop(ui.vp2px(this.drawWidth), ui.vp2px(this.drawHeight), this.displayScale);
     }, 120);
+  }
+
+  private async loadDesktopSettings(): Promise<void> {
+    try {
+      const store = await preferences.getPreferences(this.context(), 'desktop');
+      this.desktopPreferences = store;
+      this.keepScreenOn = store.getSync(DesktopSetting.KeepScreenOn, false) === true;
+      this.pointerSpeed = selectedDesktopOption(store, DesktopSetting.PointerSpeed, POINTER_SPEEDS, 100);
+      this.scrollSpeed = selectedDesktopOption(store, DesktopSetting.ScrollSpeed, SCROLL_SPEEDS, DEFAULT_SCROLL_SPEED);
+      this.pointerSize = selectedDesktopOption(store, DesktopSetting.PointerSize, POINTER_SIZES, 15);
+      this.displayScale = selectedDesktopOption(store, DesktopSetting.DisplayScale, DISPLAY_SCALES, 100);
+      this.desktopInput.setTouchpadSpeeds(this.pointerSpeed / 100, this.scrollSpeed / 100);
+      this.scheduleDesktopResize();
+      this.applyKeepScreenOn();
+    } catch (_) {}
+  }
+
+  private saveDesktopSetting(setting: DesktopSetting, value: number | boolean): void {
+    const store = this.desktopPreferences;
+    if (!store) return;
+    try {
+      store.putSync(setting, value);
+      void store.flush().catch(() => {});
+    } catch (_) {}
+  }
+
+  private changeDesktopSetting(setting: DesktopSetting, value: number): void {
+    switch (setting) {
+      case DesktopSetting.PointerSpeed:
+        this.pointerSpeed = value;
+        break;
+      case DesktopSetting.ScrollSpeed:
+        this.scrollSpeed = value;
+        break;
+      case DesktopSetting.PointerSize:
+        this.pointerSize = value;
+        break;
+      case DesktopSetting.DisplayScale:
+        this.displayScale = value;
+        this.scheduleDesktopResize();
+        break;
+      default: return;
+    }
+    if (setting === DesktopSetting.PointerSpeed || setting === DesktopSetting.ScrollSpeed) {
+      this.desktopInput.setTouchpadSpeeds(this.pointerSpeed / 100, this.scrollSpeed / 100);
+    }
+    this.saveDesktopSetting(setting, value);
+  }
+
+  private applyKeepScreenOn(): void {
+    const context = this.context();
+    this.windowChange = this.windowChange.then(async () => {
+      const current = await window.getLastWindow(context);
+      await current.setWindowKeepScreenOn(this.keepScreenOn && this.fullscreen && this.pageVisible);
+    }).catch(() => {});
+  }
+
+  private toggleKeepScreenOn(): void {
+    this.keepScreenOn = !this.keepScreenOn;
+    this.saveDesktopSetting(DesktopSetting.KeepScreenOn, this.keepScreenOn);
+    this.applyKeepScreenOn();
   }
 
   private acceptsGamepadInput(): boolean {
@@ -1082,10 +1165,10 @@ struct Index {
 
   @Builder
   private TouchpadCursor() {
-    Circle().width(CURSOR_SIZE).height(CURSOR_SIZE).fill('#9BEBDD').stroke('#153D3E').strokeWidth(2)
+    Circle().width(this.pointerSize).height(this.pointerSize).fill('#9BEBDD').stroke('#153D3E').strokeWidth(2)
       .position({
-        x: Math.min(this.drawWidth - CURSOR_SIZE, Math.max(0, this.drawWidth * this.cursorX / 10000 - CURSOR_SIZE / 2)),
-        y: Math.min(this.drawHeight - CURSOR_SIZE, Math.max(0, this.drawHeight * this.cursorY / 10000 - CURSOR_SIZE / 2))
+        x: Math.min(this.drawWidth - this.pointerSize, Math.max(0, this.drawWidth * this.cursorX / 10000 - this.pointerSize / 2)),
+        y: Math.min(this.drawHeight - this.pointerSize, Math.max(0, this.drawHeight * this.cursorY / 10000 - this.pointerSize / 2))
       }).hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
   }
 
@@ -1120,11 +1203,24 @@ struct Index {
         });
       if (this.fullscreen) {
         if (this.touchpadMode && this.cursorVisible) this.TouchpadCursor();
+        if (this.screenKeysOpen && this.mode === 2) {
+          Stack({ alignContent: Alignment.Bottom }) {
+            DesktopKeys({
+              onKey: (key: number, modifiers: number[]) => this.desktopInput.screenKey(key, modifiers),
+              onClose: () => this.screenKeysOpen = false
+            });
+          }.width('100%').height('100%').padding({ bottom: 56 }).hitTestBehavior(HitTestMode.Transparent);
+        }
         if (this.mode === 2 && this.drawWidth > 1) {
           DesktopTools({
             open: this.desktopToolsOpen, taskbarAvailable: this.taskbarMenuButton > 0, touchpad: this.touchpadMode,
+            keepScreenOn: this.keepScreenOn, pointerSpeed: this.pointerSpeed, scrollSpeed: this.scrollSpeed,
+            pointerSize: this.pointerSize, displayScale: this.displayScale, version: this.version,
             onOpen: (open: boolean) => this.setDesktopToolsOpen(open),
             onTouchpad: () => this.toggleTouchpad(),
+            onScreenKeys: () => this.screenKeysOpen = true,
+            onKeepScreenOn: () => this.toggleKeepScreenOn(),
+            onSetting: (setting: DesktopSetting, value: number) => this.changeDesktopSetting(setting, value),
             onKeyboard: () => {
               void this.ime.show().then((shown: boolean) => {
                 if (!shown) this.getUIContext().getPromptAction().showToast({ message: $r('app.string.focus_text') });

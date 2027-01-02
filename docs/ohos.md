@@ -22,6 +22,8 @@ Upgrading PocketNT keeps the existing Windows installation.
 
 - Touch the screen directly or select touchpad mode from the desktop menu. Physical keyboards and mice also work.
 - Open the PocketNT menu from the Windows taskbar. The left-edge handle opens the same menu if the taskbar button is out of reach.
+- Use **Display** to lower the Windows rendering resolution or return to the screen's native resolution. The desktop still fills the window.
+- The menu can keep the screen awake. Under **More**, adjust two-finger scrolling and the on-screen touchpad pointer, or show Windows function and modifier keys.
 - The HarmonyOS input method follows the active Windows text field. The clipboard shares text with Windows.
 - Windows uses the app's Download folder as D: when HarmonyOS grants access to it.
 - With Windows shut down, choose a folder to make it available as E: on the next start. Use **Remove** to disconnect it.
