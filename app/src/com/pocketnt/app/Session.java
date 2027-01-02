@@ -147,6 +147,7 @@ final class Session implements Link.Listener {
             if (link != null && link == started[0] && !link.ended()) onLost();
         }, 500));
         menuButton = 0;
+        autoHideEdge = 0;
         pointerHeld = false;
         started[0] = link = new Link(kernel.socket(), 0, shownWidth, shownHeight, this);
         ++clipVersion;
@@ -295,6 +296,7 @@ final class Session implements Link.Listener {
         }
         SessionService.stop(app);
         needed = false;
+        autoHideEdge = 0;
         tellAwake();
         windows.clear();
         starting.clear();
@@ -312,6 +314,7 @@ final class Session implements Link.Listener {
         external.setListener(a::onExternalOutputChanged);
         if (cursorClip != null) a.onCursorClip(cursorClip);
         a.onPointerHeld(pointerHeld);
+        if (a.panel != null) a.panel.setAutoHideEdge(autoHideEdge);
     }
 
     void detach(MainActivity a) {
@@ -591,10 +594,15 @@ final class Session implements Link.Listener {
     }
 
     private int menuButton;
+    private int autoHideEdge;  // 0: off, 1: bottom, 2: top, 3: left, 4: right
 
     /** Where the taskbar's button for the menu is, in thousandths of the desktop's width; 0 while it cannot be reached. */
     int menuButton() {
         return link != null ? menuButton : 0;
+    }
+
+    int autoHideEdge() {
+        return link != null ? autoHideEdge : 0;
     }
 
     /** Whether the screen stays on while Windows is in front: the user wants it, or a program that plays a video, say. */
@@ -731,6 +739,16 @@ final class Session implements Link.Listener {
                     menuButton = 0;
                 }
                 if (desktop != null) desktop.matchHandle();
+                return;
+            }
+            if (verb.equals("autohide")) {
+                try {
+                    int e = Integer.parseInt(what.trim());
+                    autoHideEdge = (e >= 0 && e <= 4) ? e : 0;
+                } catch (NumberFormatException e) {
+                    autoHideEdge = 0;
+                }
+                if (desktop != null && desktop.panel != null) desktop.panel.setAutoHideEdge(autoHideEdge);
                 return;
             }
             if (verb.equals("x86")) {

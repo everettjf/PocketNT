@@ -59,7 +59,7 @@ struct Note {
 static std::vector<Note> g_notes;  // the newest last
 static int g_unread;
 
-static HWND g_toast, g_list, g_overflow;
+static HWND g_toast, g_list, g_overflow, g_tray_drag;
 static bool g_list_shown, g_overflow_shown;
 static int g_shown_ms;
 static ULONGLONG g_toast_opened;
@@ -224,7 +224,19 @@ static ULONGLONG g_list_opened;
 static void place_list() {
     if (!g_list_shown || !g_list_frame) return;
     const RECT work = ui::work_area();
-    ui::slide_panel(*g_list_frame, g_list, work.right - px(12) - g_list_frame->width, work.bottom, g_list_opened);
+    const taskbar::Side s = taskbar::side();
+    int x = work.right - px(12) - g_list_frame->width;
+    int y = work.bottom - px(12) - g_list_frame->height;
+    if (s == taskbar::Side::Top) {
+        y = work.top + px(12);
+    } else if (s == taskbar::Side::Left) {
+        x = work.left + px(12);
+        y = std::max<int>(work.top + px(12), work.bottom - px(12) - g_list_frame->height);
+    } else if (s == taskbar::Side::Right) {
+        x = std::max<int>(work.left + px(12), work.right - px(12) - g_list_frame->width);
+        y = std::max<int>(work.top + px(12), work.bottom - px(12) - g_list_frame->height);
+    }
+    ui::slide_panel_to(*g_list_frame, g_list, x, y, static_cast<int>(s), g_list_opened);
 }
 
 static void draw_list() {
@@ -463,13 +475,67 @@ int unread() { return g_unread; }
 
 // ---- the icons behind the arrow -----------------------------------------------------------------
 
-static constexpr int kOnBar = 2, kColumns = 5;
+static constexpr int kDefaultOnBar = 2, kColumns = 5;
+static constexpr wchar_t kBarCountVal[] = L"TrayBarCount";
+static int g_bar_cap = kDefaultOnBar;
 static POINT g_corner;    // of the window
 static int g_hover = -1;  // among all icons
 static bool g_clicked;    // as on the taskbar: no tip then
+static int g_drag_idx = -1;
+static bool g_dragging = false;
+static POINT g_drag_origin{};
+static ULONGLONG g_overflow_opened;
 
-int on_bar() { return std::min(count(), kOnBar); }
+static void load_bar_cap() {
+    DWORD v = kDefaultOnBar, sz = sizeof v;
+    if (!RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kBarCountVal, RRF_RT_REG_DWORD, nullptr, &v, &sz))
+        g_bar_cap = std::clamp<int>(static_cast<int>(v), 0, 16);
+}
+
+static void save_bar_cap() {
+    const DWORD v = static_cast<DWORD>(std::clamp(g_bar_cap, 0, 16));
+    RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kBarCountVal, REG_DWORD, &v, sizeof v);
+}
+
+int on_bar() { return std::min(count(), g_bar_cap); }
+HWND overflow_window() { return g_overflow; }
 bool overflow_shown() { return g_overflow_shown; }
+bool list_shown() { return g_list_shown; }
+
+static void draw_overflow();
+
+void move(int from, int to) {
+    std::vector<int> all = visible();
+    const int n = static_cast<int>(all.size());
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
+    const int raw_from = all[from], raw_to = all[to];
+    Icon moved = std::move(g_icons[raw_from]);
+    g_icons.erase(g_icons.begin() + raw_from);
+    const int ins = std::clamp<int>(raw_to, 0, static_cast<int>(g_icons.size()));
+    g_icons.insert(g_icons.begin() + ins, std::move(moved));
+    if (g_overflow_shown) draw_overflow();
+    taskbar::changed();
+}
+
+void set_on_bar(int index, bool show_on_bar) {
+    const int n = count();
+    if (index < 0 || index >= n) return;
+    const int bar_n = on_bar();
+    if (show_on_bar) {
+        if (index < bar_n) return;
+        move(index, bar_n);
+        g_bar_cap = std::min(16, bar_n + 1);
+        save_bar_cap();
+    } else {
+        if (index >= bar_n) return;
+        const int target = std::max(0, bar_n - 1);
+        if (index != target) move(index, target);
+        g_bar_cap = target;
+        save_bar_cap();
+    }
+    if (g_overflow_shown) draw_overflow();
+    taskbar::changed();
+}
 
 static RECT cell(int i) {
     i -= on_bar();
@@ -485,9 +551,28 @@ static int cell_at(POINT p) {
     return -1;
 }
 
+static void hide_tray_drag() {
+    if (g_tray_drag) ShowWindow(g_tray_drag, SW_HIDE);
+}
+
+static void draw_tray_drag(int idx, POINT screen_pt) {
+    if (!g_tray_drag || idx < 0 || idx >= count()) return;
+    const int sz = px(36), side = px(18);
+    Canvas c(sz, sz);
+    c.fill({0, 0, sz, sz}, ui::kPanel);
+    c.icon(icon(idx), (sz - side) / 2, (sz - side) / 2, side);
+    c.panel(px(8), ui::kBorder);
+    c.show(g_tray_drag, screen_pt.x - sz / 2, screen_pt.y - sz / 2, 215);
+    SetWindowPos(g_tray_drag, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
 static void hide_overflow() {
     g_overflow_shown = false;
     g_hover = -1;
+    g_drag_idx = -1;
+    g_dragging = false;
+    hide_tray_drag();
+    if (g_overflow) KillTimer(g_overflow, kTick);
     taskbar::hide_tip();
     ShowWindow(g_overflow, SW_HIDE);
     taskbar::changed();
@@ -502,32 +587,109 @@ static void draw_overflow() {
     c.fill({0, 0, w, h}, ui::kPanel);
     for (int i = on_bar(); i < all; i++) {
         RECT r = cell(i);
-        if (i == g_hover) c.round({r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, px(4), ui::kHover);
+        if (g_dragging && i == g_drag_idx) {
+            c.round({r.left + px(4), r.top + px(4), r.right - px(4), r.bottom - px(4)}, px(4), ui::kHover, 65);
+            continue;
+        }
+        if (i == g_hover)
+            c.round({r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, px(4), ui::kHover);
         c.icon(icon(i), (r.left + r.right - side) / 2, (r.top + r.bottom - side) / 2, side);
     }
     c.panel(px(8), ui::kBorder);
-    g_corner = {std::clamp<int>(taskbar::arrow() - w / 2, work.left + px(12), work.right - px(12) - w), work.bottom - px(12) - h};
-    c.show(g_overflow, g_corner.x, g_corner.y);
+    const taskbar::Side s = taskbar::side();
+    if (s == taskbar::Side::Top) {
+        g_corner = {std::clamp<int>(taskbar::arrow() - w / 2, work.left + px(12), work.right - px(12) - w), work.top + px(12)};
+    } else if (s == taskbar::Side::Left) {
+        g_corner = {work.left + px(12), std::clamp<int>(taskbar::arrow() - h / 2, work.top + px(12), std::max<int>(work.top + px(12), work.bottom - px(12) - h))};
+    } else if (s == taskbar::Side::Right) {
+        g_corner = {std::max<int>(work.left + px(12), work.right - px(12) - w),
+                    std::clamp<int>(taskbar::arrow() - h / 2, work.top + px(12), std::max<int>(work.top + px(12), work.bottom - px(12) - h))};
+    } else {
+        g_corner = {std::clamp<int>(taskbar::arrow() - w / 2, work.left + px(12), work.right - px(12) - w), work.bottom - px(12) - h};
+    }
+    if (GetTickCount64() - g_overflow_opened < ui::kSlideTime) {
+        ui::slide_panel_to(c, g_overflow, g_corner.x, g_corner.y, static_cast<int>(s), g_overflow_opened);
+    } else {
+        KillTimer(g_overflow, kTick);
+        c.show(g_overflow, g_corner.x, g_corner.y);
+    }
 }
 
 static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     const POINT p = Canvas::pointer(w, lp);
     switch (msg) {
+        case WM_TIMER:
+            if (wp == kTick && g_overflow_shown) draw_overflow();
+            return 0;
         case WM_ACTIVATE:
-            if (LOWORD(wp) == WA_INACTIVE && g_overflow_shown) hide_overflow();
+            if (LOWORD(wp) == WA_INACTIVE && g_overflow_shown && !g_dragging) hide_overflow();
             return 0;
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) hide_overflow();
             return 0;
-        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDOWN: {
+            taskbar::hide_tip();
+            g_clicked = true;
+            const int at = cell_at(p);
+            if (at >= on_bar()) {
+                g_drag_idx = at;
+                g_dragging = false;
+                g_drag_origin = p;
+                SetCapture(w);
+            }
+            mouse(at, msg, Canvas::on_screen(w, p));
+            return 0;
+        }
         case WM_LBUTTONDBLCLK:
         case WM_RBUTTONDOWN:
             taskbar::hide_tip();
             g_clicked = true;
             [[fallthrough]];
-        case WM_LBUTTONUP:
         case WM_RBUTTONUP: mouse(cell_at(p), msg, Canvas::on_screen(w, p)); return 0;
+        case WM_LBUTTONUP: {
+            const bool was_drag = g_dragging;
+            const int drag_idx = g_drag_idx;
+            if (g_drag_idx >= 0) {
+                g_drag_idx = -1;
+                g_dragging = false;
+                hide_tray_drag();
+                ReleaseCapture();
+            }
+            if (was_drag && drag_idx >= on_bar() && drag_idx < count()) {
+                const POINT sp = Canvas::on_screen(w, p);
+                RECT br{};
+                if (GetWindowRect(taskbar::window(), &br) && PtInRect(&br, sp)) {
+                    set_on_bar(drag_idx, true);
+                } else if (g_overflow_shown) {
+                    draw_overflow();
+                }
+                return 0;
+            }
+            mouse(cell_at(p), msg, Canvas::on_screen(w, p));
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            g_drag_idx = -1;
+            g_dragging = false;
+            hide_tray_drag();
+            if (g_overflow_shown) draw_overflow();
+            return 0;
         case WM_MOUSEMOVE: {
+            if (g_drag_idx >= on_bar() && (wp & MK_LBUTTON)) {
+                if (!g_dragging && (std::abs(p.x - g_drag_origin.x) > px(6) || std::abs(p.y - g_drag_origin.y) > px(6))) {
+                    g_dragging = true;
+                    draw_overflow();
+                }
+                if (g_dragging) {
+                    const int at = cell_at(p);
+                    if (at >= on_bar() && at != g_drag_idx) {
+                        move(g_drag_idx, at);
+                        g_drag_idx = at;
+                    }
+                    draw_tray_drag(g_drag_idx, Canvas::on_screen(w, p));
+                    return 0;
+                }
+            }
             const int at = cell_at(p);
             mouse(at, msg, Canvas::on_screen(w, p));
             if (at != g_hover) {
@@ -541,7 +703,7 @@ static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEHOVER:
-            if (!g_clicked && g_hover >= on_bar() && g_hover < count()) {
+            if (!g_clicked && !g_dragging && g_hover >= on_bar() && g_hover < count()) {
                 const RECT r = cell(g_hover);
                 taskbar::show_tip(tip(g_hover), g_corner.x + (r.left + r.right) / 2, g_corner.y + r.top);
             }
@@ -559,9 +721,11 @@ static LRESULT CALLBACK overflow_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 void toggle_overflow() {
     if (g_overflow_shown) return hide_overflow();
     g_overflow_shown = true;
+    g_overflow_opened = GetTickCount64();
     draw_overflow();
     ShowWindow(g_overflow, SW_SHOW);
     SetForegroundWindow(g_overflow);
+    SetTimer(g_overflow, kTick, ui::kSlideTick, nullptr);
 }
 
 // On the screen; behind the arrow only while they are shown there.
@@ -680,9 +844,11 @@ void fit() {
 }
 
 void init() {
+    load_bar_cap();
     g_toast = ui::popup(L"PntToast", toast_proc, WS_EX_NOACTIVATE);
     g_list = ui::popup(L"PntNotifications", list_proc);
     g_overflow = ui::popup(L"PntHiddenIcons", overflow_proc);
+    g_tray_drag = ui::popup(L"PntTrayDrag", DefWindowProcW, WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
     SetClassLongPtrW(g_overflow, GCL_STYLE, CS_DBLCLKS);  // many programs open at a double click
 }
 

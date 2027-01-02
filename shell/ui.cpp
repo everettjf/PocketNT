@@ -16,10 +16,22 @@
 
 namespace ui {
 
+void slide_panel_to(const Canvas &panel, HWND window, int x, int y, int edge, ULONGLONG opened) {
+    const float t = std::min<float>(1.0f, static_cast<float>(GetTickCount64() - opened) / kSlideTime);
+    const float left = 1.0f - t;
+    const float ease = left * left * left;  // smooth cubic ease-out like WinUI
+    const int dist = static_cast<int>(ease * px(22));
+    int ox = x, oy = y;
+    if (edge == 1) oy -= dist;       // Top: slide down
+    else if (edge == 2) ox -= dist;  // Left: slide right
+    else if (edge == 3) ox += dist;  // Right: slide left
+    else oy += dist;                 // Bottom: slide up
+    const BYTE alpha = static_cast<BYTE>(255 - static_cast<int>(left * left * 185));
+    panel.show(window, ox, oy, alpha);
+}
+
 void slide_panel(const Canvas &panel, HWND window, int x, int bottom, ULONGLONG opened) {
-    const float left = 1 - std::min<float>(1, static_cast<float>(GetTickCount64() - opened) / kSlideTime);
-    panel.show(window, x, bottom - px(12) - panel.height + static_cast<int>(left * left * px(24)),
-               255 - static_cast<int>(left * 150));
+    slide_panel_to(panel, window, x, bottom - px(12) - panel.height, 0, opened);
 }
 
 static std::atomic<int> g_dpi{96};

@@ -93,6 +93,12 @@ final class PanelView extends View {
     private boolean zoomable = true;  // with two fingers
     private boolean fingerDraws;
     private boolean threeFingerMenu;  // disabled by default; opt-in via display settings
+    private int autoHideEdge;         // 0: off, 1: bottom, 2: top, 3: left, 4: right
+    private boolean edgeSwipeReady;
+
+    void setAutoHideEdge(int edge) {
+        autoHideEdge = edge;
+    }
 
     void setZoomable(boolean on) {
         zoomable = on;
@@ -614,6 +620,51 @@ final class PanelView extends View {
         postInvalidateOnAnimation();
     }
 
+    private boolean isAutoHideEdgeStart(float x, float y) {
+        if (autoHideEdge == 0 || shown == null) return false;
+        updateDst();
+        if (dst.width() <= 0 || dst.height() <= 0) return false;
+        float zone = dp(24);
+        switch (autoHideEdge) {
+            case 1: return y >= Math.min(getHeight(), dst.bottom) - zone;
+            case 2: return y <= Math.max(0, dst.top) + zone;
+            case 3: return x <= Math.max(0, dst.left) + zone;
+            case 4: return x >= Math.min(getWidth(), dst.right) - zone;
+            default: return false;
+        }
+    }
+
+    private boolean checkAutoHideEdgeSwipe(float x, float y) {
+        if (!edgeSwipeReady || autoHideEdge == 0 || shown == null || link == null) return false;
+        float dx = x - downX, dy = y - downY;
+        float inward, along;
+        switch (autoHideEdge) {
+            case 1: inward = -dy; along = Math.abs(dx); break;
+            case 2: inward = dy; along = Math.abs(dx); break;
+            case 3: inward = dx; along = Math.abs(dy); break;
+            case 4: inward = -dx; along = Math.abs(dy); break;
+            default: edgeSwipeReady = false; return false;
+        }
+        float trigger = Math.max(slop * 1.5f, dp(18));
+        if (inward >= trigger && inward > along * 1.2f) {
+            edgeSwipeReady = false;
+            removeCallbacks(longPress);
+            removeCallbacks(decide);
+            doing = Doing.NOTHING;
+            int bw = shown.getWidth(), bh = shown.getHeight();
+            int tx = Math.max(1, Math.min(bw - 2, (int) toDesktopX(x)));
+            int ty = Math.max(1, Math.min(bh - 2, (int) toDesktopY(y)));
+            if (autoHideEdge == 1) ty = bh - 1;
+            else if (autoHideEdge == 2) ty = 0;
+            else if (autoHideEdge == 3) tx = 0;
+            else if (autoHideEdge == 4) tx = bw - 1;
+            link.pointer(tx, ty, 0);
+            return true;
+        }
+        if (along > slop * 1.5f || inward < -slop) edgeSwipeReady = false;
+        return edgeSwipeReady;
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         if (link == null) return true;
@@ -644,11 +695,13 @@ final class PanelView extends View {
                 downX = atX = x;
                 downY = atY = y;
                 downTime = SystemClock.uptimeMillis();
+                edgeSwipeReady = isAutoHideEdgeStart(x, y);
                 doing = Doing.WAITING;
                 press(x, y, 0);  // what is there says what a finger does
                 postDelayed(longPress, ViewConfiguration.getLongPressTimeout());
                 return true;
             case MotionEvent.ACTION_POINTER_DOWN:
+                edgeSwipeReady = false;
                 removeCallbacks(longPress);
                 removeCallbacks(decide);
                 if (doing == Doing.DRAGGING) press(atX, atY, 0);
@@ -668,6 +721,7 @@ final class PanelView extends View {
                     case WAITING:
                         atX = x;
                         atY = y;
+                        if (edgeSwipeReady && checkAutoHideEdgeSwipe(x, y)) return true;
                         if (Math.hypot(x - downX, y - downY) > slop) decide();
                         return true;
                     case HELD:
@@ -701,6 +755,7 @@ final class PanelView extends View {
                 }
                 return true;
             case MotionEvent.ACTION_UP:
+                edgeSwipeReady = false;
                 removeCallbacks(longPress);
                 removeCallbacks(decide);
                 switch (doing) {
@@ -726,6 +781,7 @@ final class PanelView extends View {
                 doing = Doing.NOTHING;
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                edgeSwipeReady = false;
                 removeCallbacks(longPress);
                 removeCallbacks(decide);
                 if (doing == Doing.DRAGGING) press(atX, atY, 0);

@@ -920,7 +920,15 @@ static void draw_popup() {
 
     c.panel(px(8), ui::kBorder);
     RECT work = ui::work_area();
-    c.show(g_popup, work.right - px(12) - l.w, work.bottom - px(12) - l.h);
+    const int gap = px(12);
+    const taskbar::Side s = taskbar::side();
+    int px0 = work.right - gap - l.w;
+    int py0 = work.bottom - gap - l.h;
+    if (s == taskbar::Side::Top) py0 = work.top + gap;
+    else if (s == taskbar::Side::Left) px0 = work.left + gap;
+    px0 = std::clamp<int>(px0, work.left + px(4), std::max<int>(work.left + px(4), work.right - l.w - px(4)));
+    py0 = std::clamp<int>(py0, work.top + px(4), std::max<int>(work.top + px(4), work.bottom - l.h - px(4)));
+    c.show(g_popup, px0, py0);
 }
 
 static LRESULT CALLBACK popup_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1207,6 +1215,56 @@ int width(Room room) {
     return w;
 }
 
+int height_vertical() {
+    return px(8) + px(24) + px(24) + (g_now.battery >= 0 ? px(26) : 0);
+}
+
+int height_vertical_wide() { return px(44); }
+
+bool has_android() { return g_now.android_valid; }
+bool mouse_mode() { return !g_now.android_valid || g_now.mouse_mode; }
+
+void draw_vertical_wide(Canvas &c, const RECT &r, bool hover) {
+    if (g_shown || hover) {
+        c.round({r.left + px(4), r.top + px(2), r.right - px(4), r.bottom - px(2)}, px(6),
+                g_shown ? ui::kActive : ui::kHover);
+    }
+    const int cols = g_now.battery >= 0 ? 3 : 2;
+    const int cw = std::max<int>(1, (r.right - r.left - px(12)) / cols);
+    const int x0 = r.left + px(6);
+    c.symbol(net_glyph(g_now.net, g_now.net_bars), {x0, r.top, x0 + cw, r.bottom},
+             g_now.net == NetKind::Offline ? ui::kFaint : ui::kText, 15);
+    c.symbol(volume_glyph(g_now.volume, g_now.muted), {x0 + cw, r.top, x0 + 2 * cw, r.bottom},
+             g_now.muted ? ui::kFaint : ui::kText, 15);
+    if (g_now.battery >= 0) {
+        RECT br{x0 + 2 * cw, r.top, x0 + 3 * cw, r.bottom};
+        const int mid = r.top + (r.bottom - r.top) * 58 / 100;
+        c.symbol(battery_glyph(g_now.battery, g_now.charging, g_now.battery_saver), {br.left, br.top + px(2), br.right, mid},
+                 g_now.charging || g_now.battery_saver ? ui::kAccent : ui::kText, 18);
+        wchar_t pct[12];
+        wsprintfW(pct, L"%d%%", g_now.battery);
+        c.text(pct, {br.left, mid - px(2), br.right, br.bottom - px(2)}, ui::kText, ui::font(10), DT_CENTER);
+    }
+}
+
+void draw_vertical(Canvas &c, const RECT &r, bool hover) {
+    if (g_shown || hover) {
+        c.round({r.left + px(3), r.top + px(2), r.right - px(3), r.bottom - px(2)}, px(4),
+                g_shown ? ui::kActive : ui::kHover);
+    }
+    int y = r.top + px(4);
+    c.symbol(net_glyph(g_now.net, g_now.net_bars), {r.left, y, r.right, y + px(24)},
+             g_now.net == NetKind::Offline ? ui::kFaint : ui::kText, 14);
+    y += px(24);
+    c.symbol(volume_glyph(g_now.volume, g_now.muted), {r.left, y, r.right, y + px(24)},
+             g_now.muted ? ui::kFaint : ui::kText, 14);
+    y += px(24);
+    if (g_now.battery >= 0) {
+        c.symbol(battery_glyph(g_now.battery, g_now.charging, g_now.battery_saver), {r.left, y, r.right, y + px(24)},
+                 g_now.charging || g_now.battery_saver ? ui::kAccent : ui::kText, 18);
+    }
+}
+
 void draw(Canvas &c, const RECT &r, bool hover, Room room) {
     if (g_shown || hover) {
         c.round({r.left + px(2), r.top + px(3), r.right - px(2), r.bottom - px(3)}, px(4),
@@ -1281,6 +1339,19 @@ void toggle() {
     SetForegroundWindow(g_popup);
     // The app tells the brightness, Bluetooth and so on only when somebody looks. That takes a moment: the first tick comes early.
     if (g_now.android_valid) ui::to_android(L"status", L"");
+    SetTimer(g_popup, kTick, 200, nullptr);
+    taskbar::changed();
+}
+
+void open_mixer() {
+    g_mixer_view = true;
+    refresh();
+    query_app_audio();
+    g_shown = true;
+    g_hover = kHitNone;
+    draw_popup();
+    ShowWindow(g_popup, SW_SHOW);
+    SetForegroundWindow(g_popup);
     SetTimer(g_popup, kTick, 200, nullptr);
     taskbar::changed();
 }

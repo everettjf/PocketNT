@@ -13,6 +13,11 @@ UINT look_message();      // to its window later on; wParam: as many pixels. The
 constexpr ULONG_PTR kStartProgram = 0x504E5453;  // to its window as WM_COPYDATA: the path of a program from the list
 
 // For the shell's other windows, on the same thread.
+enum class Side { Bottom = 0, Top = 1, Left = 2, Right = 3 };
+Side side();              // which screen edge the taskbar is docked to
+bool auto_hide();         // whether the taskbar hides automatically
+void open_settings();     // opens the Taskbar settings panel
+void reveal();            // reveals an auto-hidden taskbar temporarily
 bool on_taskbar(HWND w);  // whether it has a button
 HICON icon_of(HWND w);
 void bring(HWND w);       // to the front, from the taskbar too

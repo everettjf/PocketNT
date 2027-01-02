@@ -12,7 +12,11 @@ int on_bar();  // how many of them, the first ones, are next to the clock; the o
 HICON icon(int i);
 const wchar_t *tip(int i);
 void mouse(int i, UINT msg, POINT at);  // passes a click on
+void move(int from, int to);            // drag-and-drop reorder among visible tray icons
+void set_on_bar(int index, bool show_on_bar);  // drag between taskbar and overflow popup
+HWND overflow_window();
 bool overflow_shown();
+bool list_shown();
 void toggle_overflow();  // the icons behind the arrow, above it
 int unread();
 void toggle_list();  // the notifications there were

@@ -6,6 +6,7 @@ namespace switcher {
 void init();  // on the taskbar's thread
 void step(bool back);  // Alt+Tab, once more
 void toggle();
+bool shown();
 void fit();  // to the screen and the colours as they are now
 void hide();
 // A small picture of a window, or null if it is minimized or empty. `until`, as GetTickCount64 counts: how long programs may take to paint for it.

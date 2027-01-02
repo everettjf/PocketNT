@@ -223,6 +223,7 @@ public final class MainActivity extends PanelActivity {
 
     private void showDesktop() {
         showPanel();
+        panel.setAutoHideEdge(session.autoHideEdge());
         panel.typingHeight(typingHeight());
         makeBar();
         ProgramActivity.offerApps(this);

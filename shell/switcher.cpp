@@ -500,6 +500,38 @@ static bool desktop_has_windows(int d) {
     return false;
 }
 
+static HWND g_drag_ghost;
+static int g_drag_idx = -1, g_drop_desk = -1;
+static bool g_dragging_win = false;
+static POINT g_drag_origin{};
+
+static void hide_drag_ghost() {
+    g_drag_idx = -1;
+    g_drop_desk = -1;
+    g_dragging_win = false;
+    if (g_drag_ghost) ShowWindow(g_drag_ghost, SW_HIDE);
+}
+
+static void draw_drag_ghost(int idx, POINT screen_pt) {
+    if (!g_drag_ghost || idx < 0 || idx >= static_cast<int>(g_all.size())) return;
+    const Entry &e = g_all[idx];
+    const int w = px(152), h = px(96);
+    Canvas c(w, h);
+    c.fill({0, 0, w, h}, ui::kPanel);
+    c.icon(e.icon, px(8), px(6), px(14));
+    c.text(e.title.c_str(), {px(26), px(4), w - px(8), px(24)}, ui::kText, ui::font(10));
+    const int top = px(26), room_w = w - px(16), room_h = h - top - px(8);
+    if (e.picture) {
+        SetStretchBltMode(c.dc, HALFTONE);
+        StretchBlt(c.dc, px(8), top, room_w, room_h, e.picture->dc, 0, 0, e.picture->width, e.picture->height, SRCCOPY);
+    } else {
+        c.icon(e.icon, (w - px(28)) / 2, top + (room_h - px(28)) / 2, px(28));
+    }
+    c.panel(px(8), ui::kBorder);
+    c.show(g_drag_ghost, screen_pt.x - w / 2, screen_pt.y - h / 2, 210);
+    SetWindowPos(g_drag_ghost, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
 static void draw_deskbar() {
     if (!g_deskbar || g_held) return;
     prune_desktops();
@@ -518,15 +550,16 @@ static void draw_deskbar() {
         RECT lr{cr.left, l.top_pad, cr.right, l.top_pad + l.label_h};
         const bool is_add = i >= n_desks;
         const bool active = !is_add && i == g_current;
-        const bool hot = i == g_desk_hover;
+        const bool drop_hot = g_dragging_win && i == g_drop_desk;
+        const bool hot = i == g_desk_hover || drop_hot;
 
         if (!is_add) {
             wchar_t label[64];
             if (l.card_w < px(80)) wsprintfW(label, L"%d", g_desktops[i].number);
             else wsprintfW(label, L"%s %d", text_of(Text::Desktop), g_desktops[i].number);
-            c.text(label, lr, ui::kText, ui::font(12, active));
+            c.text(label, lr, ui::kText, ui::font(12, active || drop_hot));
 
-            if (active) {
+            if (active || drop_hot) {
                 c.round({cr.left - px(2), cr.top - px(2), cr.right + px(2), cr.bottom + px(2)}, px(7), ui::kAccent);
             } else if (hot) {
                 c.round({cr.left - px(1), cr.top - px(1), cr.right + px(1), cr.bottom + px(1)}, px(6), ui::kFaint);
@@ -579,7 +612,8 @@ static void draw_deskbar() {
                 c.round({mid - pw / 2, cr.bottom + px(6), mid + pw / 2, cr.bottom + px(9)}, px(2), ui::kAccent);
             }
         } else {
-            c.text(text_of(Text::NewDesktop), lr, ui::kText, ui::font(12));
+            c.text(text_of(Text::NewDesktop), lr, ui::kText, ui::font(12, drop_hot));
+            if (drop_hot) c.round({cr.left - px(2), cr.top - px(2), cr.right + px(2), cr.bottom + px(2)}, px(8), ui::kAccent);
             c.round(cr, px(6), hot ? card_hot : card_bg, hot ? 235 : 195);
             c.symbol(0xE710, cr, ui::kText, 16);
         }
@@ -587,7 +621,8 @@ static void draw_deskbar() {
 
     c.opaque({0, 0, l.bar_w, l.bar_h});
     RECT work = ui::work_area();
-    c.show(g_deskbar, work.left, work.bottom - l.bar_h, 232);
+    const int y = taskbar::side() == taskbar::Side::Top ? work.top : (work.bottom - l.bar_h);
+    c.show(g_deskbar, work.left, y, 232);
 }
 
 static void draw_windows() {
@@ -596,6 +631,7 @@ static void draw_windows() {
         return;
     }
     RECT work = ui::work_area();
+    const bool bar_top = !g_held && taskbar::side() == taskbar::Side::Top;
     const int n = static_cast<int>(g_all.size()), avail_h = work.bottom - work.top - (g_held ? 0 : deskbar_height());
     fit_tiles(n);
     int w = px(24) + g_columns * tile_width(), h = px(24) + (n + g_columns - 1) / g_columns * tile_height();
@@ -605,7 +641,10 @@ static void draw_windows() {
         const Entry &e = g_all[i];
         RECT r = tile(i);
         RECT card{r.left + px(4), r.top + px(4), r.right - px(4), r.bottom - px(4)};
-        if (i == g_selected) {
+        const bool being_dragged = g_dragging_win && i == g_drag_idx;
+        if (being_dragged) {
+            c.round(card, px(6), ui::kHover, 60);
+        } else if (i == g_selected) {
             c.round({r.left + px(2), r.top + px(2), r.right - px(2), r.bottom - px(2)}, px(8), ui::kAccent);
             c.round(card, px(6), ui::kHover);
         } else {
@@ -626,7 +665,8 @@ static void draw_windows() {
             c.icon(e.icon, r.left + (tile_width() - px(32)) / 2, top + (room - px(32)) / 2, px(32));
     }
     c.panel(px(8), ui::kBorder);
-    int top_y = std::max<int>(work.top + px(8), work.top + (avail_h - h) / 2);
+    const int base_y = work.top + (bar_top ? deskbar_height() : 0);
+    int top_y = std::max<int>(base_y + px(8), base_y + (avail_h - h) / 2);
     c.show(g_window, (work.left + work.right - w) / 2, top_y);
 }
 
@@ -635,9 +675,12 @@ static void draw_all() {
     if (!g_held) draw_deskbar();
 }
 
+bool shown() { return g_shown; }
+
 void hide() {
     if (!g_shown) return;
     KillTimer(g_window, kWatch);
+    hide_drag_ghost();
     g_shown = false;
     g_desk_hover = -1;
     g_desk_close_hover = -1;
@@ -725,11 +768,85 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_ACTIVATE: {
             HWND other = reinterpret_cast<HWND>(lp);
-            if (LOWORD(wp) == WA_INACTIVE && g_shown && !g_held && !g_in_menu && !g_switching && other != g_deskbar) hide();
+            if (LOWORD(wp) == WA_INACTIVE && g_shown && !g_held && !g_in_menu && !g_switching && !g_dragging_win && other != g_deskbar) hide();
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            if (g_held) return 0;
+            const POINT p = Canvas::pointer(w, lp);
+            for (int i = 0; i < static_cast<int>(g_all.size()); i++) {
+                RECT r = tile(i), x = close_button(i);
+                if (!PtInRect(&r, p)) continue;
+                if (!PtInRect(&x, p)) {
+                    g_drag_idx = i;
+                    g_dragging_win = false;
+                    g_drop_desk = -1;
+                    g_drag_origin = p;
+                    SetCapture(w);
+                }
+                return 0;
+            }
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (g_drag_idx >= 0 && (wp & MK_LBUTTON)) {
+                const POINT p = Canvas::pointer(w, lp);
+                if (!g_dragging_win && (std::abs(p.x - g_drag_origin.x) > px(8) || std::abs(p.y - g_drag_origin.y) > px(8))) {
+                    g_dragging_win = true;
+                    draw_windows();
+                }
+                if (g_dragging_win) {
+                    const POINT sp = Canvas::on_screen(w, p);
+                    draw_drag_ghost(g_drag_idx, sp);
+                    int drop = -1;
+                    if (g_deskbar && IsWindowVisible(g_deskbar)) {
+                        POINT dp = sp;
+                        ScreenToClient(g_deskbar, &dp);
+                        RECT dr{};
+                        GetClientRect(g_deskbar, &dr);
+                        if (Canvas::from_right) dp.x = dr.right - 1 - dp.x;
+                        if (PtInRect(&dr, dp)) {
+                            const DeskLayout l = desk_layout();
+                            for (int i = 0; i < l.slots; ++i) {
+                                RECT cr = desk_card_rect(l, i);
+                                if (PtInRect(&cr, dp)) { drop = i; break; }
+                            }
+                        }
+                    }
+                    if (drop != g_drop_desk) {
+                        g_drop_desk = drop;
+                        draw_deskbar();
+                    }
+                }
+                return 0;
+            }
             return 0;
         }
         case WM_LBUTTONUP: {
             const POINT p = Canvas::pointer(w, lp);
+            const bool was_drag = g_dragging_win;
+            const int drag_idx = g_drag_idx, drop = g_drop_desk;
+            if (g_drag_idx >= 0) {
+                ReleaseCapture();
+                hide_drag_ghost();
+            }
+            if (was_drag && drag_idx >= 0 && drag_idx < static_cast<int>(g_all.size())) {
+                if (drop >= 0) {
+                    HWND target = g_all[drag_idx].window;
+                    if (drop >= static_cast<int>(g_desktops.size())) {
+                        add_desktop(false);
+                        move_window_to_desktop(target, static_cast<int>(g_desktops.size()) - 1);
+                    } else if (drop != g_current) {
+                        move_window_to_desktop(target, drop);
+                    }
+                    collect();
+                    g_selected = 0;
+                    present_task_view();
+                } else {
+                    draw_all();
+                }
+                return 0;
+            }
             for (int i = 0; i < static_cast<int>(g_all.size()); i++) {
                 RECT r = tile(i), x = close_button(i);
                 if (!PtInRect(&r, p)) continue;
@@ -864,6 +981,7 @@ void init() {
     g_next_number = 2;
     g_window = ui::popup(L"PntSwitcher", proc);
     g_deskbar = ui::popup(L"PntDesktops", deskbar_proc);
+    g_drag_ghost = ui::popup(L"PntSwitcherDrag", DefWindowProcW, WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
     restore_all_desktops();  // of a shell before this one, which has ended unexpectedly
 }
 
