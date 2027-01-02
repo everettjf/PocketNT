@@ -77,6 +77,17 @@ call :icon "Everything" "%ProgramFiles%\Everything\Everything.exe"
 del everything.zip
 goto done
 
+:vscode
+rem The archive is the program itself. A folder "data" in it is the user's own (portable mode) and stays.
+for /d %%d in ("%ProgramFiles%\Microsoft VS Code\*") do if /i not "%%~nxd"=="data" rd /s /q "%%d"
+%Z% x -y -bso0 -bsp1 vscode.zip -o"%ProgramFiles%\Microsoft VS Code" || goto failed
+if not exist "%ProgramFiles%\Microsoft VS Code\Code.exe" goto failed
+call :icon "Visual Studio Code" "%ProgramFiles%\Microsoft VS Code\Code.exe"
+del vscode.zip
+rem Opened at once, as the user asked for it to write code.
+start "" "%ProgramFiles%\Microsoft VS Code\Code.exe"
+goto done
+
 :craft
 rem A program of ArtCraft:   get.cmd craft-anything Craft_Anything   The archive is its folder, or has it as its only one. What it keeps beside itself stays.
 rd /s /q %1 2>nul

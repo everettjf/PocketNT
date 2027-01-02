@@ -20,6 +20,7 @@ final class Newest {
         {"vlc", "Extras", "vlc", "https://download.videolan.org/"},
         {"notepadpp", "Extras", "notepadplusplus", "https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/"},
         {"everything", "Extras", "everything", "https://www.voidtools.com/"},
+        {"vscode", "Extras", "vscode", "https://update.code.visualstudio.com/"},
     };
 
     /** The second is for networks that do not reach the first. */
@@ -57,7 +58,7 @@ final class Newest {
         if (listed == null) return null;
         for (String list : LISTS) {
             try {
-                return read(Updates.read(String.format(list, listed[1], listed[2])), listed[3], known.substring(known.lastIndexOf('.')));
+                return read(Updates.read(String.format(list, listed[1], listed[2])), listed[3], known.substring(known.lastIndexOf(known.endsWith("/stable") ? '/' : '.')));
             } catch (IOException e) {
                 // the other one
             } catch (JSONException e) {
@@ -70,7 +71,8 @@ final class Newest {
     /** Only a file of the maker, of the kind that get.cmd can install. */
     static String[] read(String json, String maker, String kind) throws JSONException {
         JSONObject file = new JSONObject(json).getJSONObject("architecture").getJSONObject("arm64");
-        String address = file.getString("url"), sha256 = file.getString("hash");
+        // Scoop adds "#/name" to say what kind of file an address without an extension has.
+        String address = file.getString("url").split("#")[0], sha256 = file.getString("hash");
         boolean good = address.startsWith(maker) && !address.contains("..") && address.endsWith(kind) && sha256.matches("[0-9a-f]{64}");
         return good ? new String[] {address, sha256} : null;
     }
