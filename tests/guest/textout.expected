@@ -1,0 +1,44 @@
+The position, in hundredths of the width:
+text: left 1:100,0; right 1:-100,0; centre 1:0,0; right, baseline 1:-100,0;
+nothing: left 1:0,0; right 1:0,0; centre 1:0,0; right, baseline 1:0,0;
+outside the clip: left 1:100,0; right 1:-100,0; centre 1:0,0; right, baseline 1:-100,0;
+with widths: left 1:100,0; right 1:-100,0; centre 1:0,0; right, baseline 1:-100,0;
+with widths and heights: left 1:100,-15; right 1:-100,-15; centre 1:0,-15; right, baseline 1:-100,-15;
+with more between: left 1:100,0; right 1:-100,0; centre 1:0,0; right, baseline 1:-100,0;
+upwards: left 1:0,-100; right 1:0,100; centre 1:0,0; right, baseline 1:0,100;
+slanting: left 1:70,-70; right 1:-70,70; centre 1:0,0; right, baseline 1:-70,70;
+slanting, with widths: left 1:70,-70; right 1:-70,70; centre 1:0,0; right, baseline 1:-70,70;
+twice as large: left 1:100,0; right 1:-100,0; centre 1:0,0; right, baseline 1:-100,0;
+turned by the world: left 1:100,0; right 1:-100,0; centre 1:0,0; right, baseline 1:-100,0;
+from the right: left 1:100,0; right 1:-100,0; centre 1:0,0; right, baseline 1:-100,0;
+Space between characters, 24 pixels high:
+none: 82, 82, within 70: 5 at 17 34 41 58 65; position -82, drawn so
+10 more: 142, 142, within 70: 2 at 27 54; position -142, drawn so
+5 less: 52, 52, within 70: 6 at 12 24 26 38 40 52; position -52, drawn so
+7 less, as wide as a space: 54, 54, within 70: 6 at 10 20 27 37 44 54; position -54, drawn so
+30 less, more than there is: 82, 82, within 70: 5 at 17 34 41 58 65; position -82, drawn so
+20 in two spaces: 102, 102, within 70: 4 at 17 34 51 68; position -102, drawn so
+7 in three, and there are two: 87, 87, within 70: 5 at 17 34 43 60 70; position -87, in thirds
+5 in two, and there are four: 89, 89, within 70: 5 at 17 27 36 46 63; position -89, drawn so
+6 less in two: 76, 76, within 70: 5 at 17 34 38 55 59; position -76, drawn so
+40 less in two: 68, 68, within 70: 6 at 17 34 34 51 51 68; position -68, drawn so
+20 in none: 82, 82, within 70: 5 at 17 34 41 58 65; position -82, drawn so
+both: 162, 162, within 70: 2 at 27 54; position -162, drawn so
+10 more, widths: 162, 162, within 70: 2 at 27 54; position -240, widths given
+10 less, widths: 62, 62, within 70: 6 at 7 14 31 38 55 62; position -120, widths given
+10 more, widths, GM_ADVANCED: 162, 162, within 70: 2 at 27 54; position -180, widths given
+PolyTextOut:
+one: 1, error 0, as one by one, position too
+four: 1, error 0, as one by one, position too
+transparent: 1, error 0, as one by one, position too
+one after the other: 1, error 0, as one by one, position too
+to the left: 1, error 0, as one by one, position too
+around: 1, error 0, as one by one, position too
+none: 1, error 0, as one by one, position too, nothing to see
+no list: 1, error 0
+glyph numbers: 1, error 0, as one by one, position too
+ANSI: 1, as one by one
+in a metafile: 1, records 1 84 84 84 84 14
+a device that is gone: 0
+exit code 0
+[exit 0]
