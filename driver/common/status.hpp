@@ -20,6 +20,7 @@ constexpr uint32_t kMouseMode = 1u << 9;
 constexpr uint32_t kAwake = 1u << 10;
 constexpr uint32_t kVpn = 1u << 11;
 constexpr uint32_t kOwnBrightness = 1u << 12;  // chosen in Quick Settings; otherwise it is Android's
+constexpr uint32_t kHasAccent = 1u << 13;      // Android 12+ Material You dynamic accent color is present
 
 constexpr uint32_t kNetOffline = 0;
 constexpr uint32_t kNetWifi = 1;
@@ -32,6 +33,7 @@ struct Info {
     uint32_t net_type;
     uint32_t net_bars;    // 0..4
     uint32_t brightness;  // 0..100
+    uint32_t accent_rgb;  // 0x00RRGGBB when kHasAccent is set
     char net_detail[64];  // UTF-8: who the mobile network is of
     char bt_detail[64];   // UTF-8: the headphones or speakers that play
 };

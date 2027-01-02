@@ -27,6 +27,57 @@ static LOGFONTW g_base;
 
 COLORREF kBar, kPanel, kBorder, kHover, kActive, kField, kText, kFaint, kAccent, kAlert;
 
+static AccentMode g_accent_mode = AccentMode::Default;
+static COLORREF g_custom_accent = RGB(0, 120, 212);
+static COLORREF g_android_accent = CLR_INVALID;
+static bool g_light_theme = false;
+
+static COLORREF effective_accent() {
+    if (g_accent_mode == AccentMode::Android && g_android_accent != CLR_INVALID) return g_android_accent;
+    if (g_accent_mode == AccentMode::Custom) return g_custom_accent;
+    return g_light_theme ? RGB(0, 103, 192) : RGB(76, 194, 255);
+}
+
+static void publish_accent(COLORREF c) {
+    const DWORD abgr = 0xFF000000u | static_cast<DWORD>(c & 0x00FFFFFFu);
+    const DWORD argb = 0xC4000000u | (static_cast<DWORD>(GetRValue(c)) << 16) | (static_cast<DWORD>(GetGValue(c)) << 8) | GetBValue(c);
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"AccentColor", REG_DWORD, &abgr, sizeof abgr);
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColor", REG_DWORD, &argb, sizeof argb);
+}
+
+AccentMode accent_mode() { return g_accent_mode; }
+COLORREF custom_accent() { return g_custom_accent; }
+COLORREF android_accent() { return g_android_accent; }
+
+bool set_android_accent(COLORREF rgb) {
+    if (rgb == g_android_accent) return false;
+    const COLORREF before = kAccent;
+    g_android_accent = rgb;
+    if (g_accent_mode == AccentMode::Android) {
+        kAccent = effective_accent();
+        if (kAccent != before) {
+            publish_accent(kAccent);
+            SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"ImmersiveColorSet"));
+            return true;
+        }
+    }
+    return false;
+}
+
+void set_accent(AccentMode mode, COLORREF custom_rgb) {
+    g_accent_mode = mode;
+    if (mode == AccentMode::Custom) g_custom_accent = custom_rgb;
+    const DWORD m = static_cast<DWORD>(mode);
+    const DWORD rgb = (static_cast<DWORD>(GetRValue(g_custom_accent)) << 16)
+                    | (static_cast<DWORD>(GetGValue(g_custom_accent)) << 8)
+                    | GetBValue(g_custom_accent);
+    RegSetKeyValueW(HKEY_CURRENT_USER, kKey, L"AccentMode", REG_DWORD, &m, sizeof m);
+    RegSetKeyValueW(HKEY_CURRENT_USER, kKey, L"AccentRgb", REG_DWORD, &rgb, sizeof rgb);
+    kAccent = effective_accent();
+    publish_accent(kAccent);
+    SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(L"ImmersiveColorSet"));
+}
+
 // Programs, and Explorer's windows, have dark colours of their own for a Windows that is dark. They read it from here.
 // Only a change is told to them: who sets it in the registry has it so until the app's theme is another one.
 void keep_theme(const wchar_t *name) {
@@ -47,15 +98,26 @@ void load_theme() {
     wchar_t name[16] = L"";
     DWORD size = sizeof name;
     RegGetValueW(HKEY_CURRENT_USER, kKey, L"Theme", RRF_RT_REG_SZ, nullptr, name, &size);
-    if (!wcscmp(name, L"light")) {
+    g_light_theme = !wcscmp(name, L"light");
+    if (g_light_theme) {
         kBar = RGB(243, 243, 243), kPanel = RGB(255, 255, 255), kBorder = RGB(200, 200, 200), kHover = RGB(229, 229, 229);
         kActive = RGB(212, 212, 212), kField = RGB(255, 255, 255), kText = RGB(27, 27, 27);
-        kFaint = RGB(96, 96, 96), kAccent = RGB(0, 103, 192), kAlert = RGB(255, 208, 160);
+        kFaint = RGB(96, 96, 96), kAlert = RGB(255, 208, 160);
     } else {
         kBar = RGB(28, 28, 28), kPanel = RGB(36, 36, 36), kBorder = RGB(66, 66, 66), kHover = RGB(56, 56, 56);
         kActive = RGB(66, 66, 66), kField = RGB(28, 28, 28), kText = RGB(242, 242, 242);
-        kFaint = RGB(160, 160, 160), kAccent = RGB(76, 194, 255), kAlert = RGB(120, 66, 24);
+        kFaint = RGB(160, 160, 160), kAlert = RGB(120, 66, 24);
     }
+    DWORD mode = 0, msz = sizeof mode;
+    if (RegGetValueW(HKEY_CURRENT_USER, kKey, L"AccentMode", RRF_RT_REG_DWORD, nullptr, &mode, &msz) == ERROR_SUCCESS && mode <= 2)
+        g_accent_mode = static_cast<AccentMode>(mode);
+    else
+        g_accent_mode = AccentMode::Default;
+    DWORD rgb = 0, rsz = sizeof rgb;
+    if (RegGetValueW(HKEY_CURRENT_USER, kKey, L"AccentRgb", RRF_RT_REG_DWORD, nullptr, &rgb, &rsz) == ERROR_SUCCESS)
+        g_custom_accent = RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+    kAccent = effective_accent();
+    publish_accent(kAccent);
 }
 
 HMENU popup_menu() {

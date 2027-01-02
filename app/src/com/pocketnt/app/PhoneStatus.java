@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
@@ -34,7 +35,7 @@ final class PhoneStatus {
     // The same as in driver/common/status.hpp.
     private static final int VALID = 1, BT_PRESENT = 1 << 1, BT_ON = 1 << 2, BT_CONNECTED = 1 << 3, NFC_PRESENT = 1 << 4, NFC_ON = 1 << 5,
             BATTERY_SAVER = 1 << 6, EXTERNAL_CONNECTED = 1 << 7, EXTERNAL_ACTIVE = 1 << 8, MOUSE_MODE = 1 << 9, AWAKE = 1 << 10, VPN = 1 << 11,
-            OWN_BRIGHTNESS = 1 << 12;
+            OWN_BRIGHTNESS = 1 << 12, HAS_ACCENT = 1 << 13;
     private static final int NET_OFFLINE = 0, NET_WIFI = 1, NET_CELLULAR = 2, NET_ETHERNET = 3, NET_VPN_ONLY = 4;
 
     private static final int SOON_MS = 500;  // the signal changes often, and several things change together
@@ -195,10 +196,28 @@ final class PhoneStatus {
             }
         }
 
-        String line = flags + " " + type + " " + bars + " " + brightness() + "\t" + oneLine(name) + "\t" + oneLine(bluetooth);
+        int accent = androidAccentRgb();
+        if (accent >= 0) flags |= HAS_ACCENT;
+        String line = flags + " " + type + " " + bars + " " + brightness() + " " + Math.max(0, accent)
+                + "\t" + oneLine(name) + "\t" + oneLine(bluetooth);
         if (!force && line.equals(lastSent)) return;
         lastSent = line;
         link.phoneStatus(line);
+    }
+
+    /** Android 12+ Material You dynamic accent color as 0x00RRGGBB, or -1 if unavailable. */
+    private int androidAccentRgb() {
+        if (Build.VERSION.SDK_INT < 31) return -1;
+        try {
+            boolean night = (app.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    == Configuration.UI_MODE_NIGHT_YES;
+            int id = app.getResources().getIdentifier(
+                    night ? "system_accent1_200" : "system_accent1_600", "color", "android");
+            if (id == 0) return -1;
+            return app.getColor(id) & 0x00FFFFFF;
+        } catch (RuntimeException e) {
+            return -1;
+        }
     }
 
     @SuppressWarnings("deprecation")  // the new one needs a WifiManager and Android 11

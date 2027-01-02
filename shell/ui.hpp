@@ -7,8 +7,14 @@ namespace ui {
 // These are the app's theme, dark or light. The registry has it, also for a shell that is started again without the app.
 extern COLORREF kBar, kPanel, kBorder, kHover, kActive, kField, kText, kFaint, kAccent, kAlert;
 constexpr wchar_t kKey[] = L"Software\\PocketNT\\Shell";  // what the shell keeps, of the user's
+enum class AccentMode { Default = 0, Android = 1, Custom = 2 };
 void keep_theme(const wchar_t *name);
 void load_theme();
+AccentMode accent_mode();
+COLORREF custom_accent();
+COLORREF android_accent();  // CLR_INVALID if unavailable
+bool set_android_accent(COLORREF rgb);  // true if effective kAccent changed
+void set_accent(AccentMode mode, COLORREF custom_rgb);
 HMENU popup_menu();  // an empty one, dark if the theme is
 
 void init();

@@ -2,6 +2,7 @@
 // clock. It also has the shell's keys.
 #include "taskbar.hpp"
 #include "files.hpp"
+#include "personalize.hpp"
 #include "programs.hpp"
 #include "start.hpp"
 #include "status.hpp"
@@ -1323,13 +1324,14 @@ static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 static void explorer() { ui::open(L"explorer.exe", L"C:\\"); }
 
 static void menu(POINT at) {
-    enum { kExplorer = 1, kTasks, kRun, kDesktop, kSettings };
+    enum { kExplorer = 1, kTasks, kRun, kDesktop, kPersonalize, kSettings };
     HMENU m = ui::popup_menu();
     AppendMenuW(m, MF_STRING, kExplorer, ui::word(ui::Word::FileExplorer));
     AppendMenuW(m, MF_STRING, kTasks, ui::word(ui::Word::TaskManager));
     AppendMenuW(m, MF_STRING, kRun, ui::word(ui::Word::Run));
     AppendMenuW(m, MF_STRING, kDesktop, ui::word(ui::Word::ShowDesktop));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, kPersonalize, text_of(Text::Personalize));
     AppendMenuW(m, MF_STRING, kSettings, text_of(Text::TaskbarSettings));
     SetForegroundWindow(g_window);
     UINT command = TrackPopupMenu(m, Canvas::menu(TPM_RETURNCMD | TPM_BOTTOMALIGN), at.x, at.y, 0, g_window, nullptr);
@@ -1339,6 +1341,7 @@ static void menu(POINT at) {
         case kTasks: ui::open(L"taskmgr.exe"); break;
         case kRun: ui::run_dialog(g_window); break;
         case kDesktop: show_desktop(); break;
+        case kPersonalize: personalize::show(); break;
         case kSettings: show_settings(); break;
     }
 }
@@ -1546,6 +1549,7 @@ static void close_popup() {
     start::hide();  // while the desktop starts, it would come to the front again
     status::hide();
     switcher::hide();
+    personalize::hide();
     hide_preview();
     hide_settings();
 }
@@ -1558,11 +1562,18 @@ static void fit_popups() {
     switcher::fit();
     tray::fit();
     status::fit();
+    personalize::fit();
     hide_preview();
     draw_settings();
 }
 
+static UINT g_personalize_msg;
+
 static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == g_personalize_msg && msg) {
+        personalize::show();
+        return 0;
+    }
     if (msg == g_shell_hook && msg) {
         if (wp == HSHELL_TASKMAN) {
             start::toggle();
@@ -1609,6 +1620,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             look_again();
             if (POINT at; !g_peeked.empty() && GetCursorPos(&at) && WindowFromPoint(at) != w) end_peek();  // nobody told that the pointer has left
             tell_reach();
+            wallpaper::tick();
             files::look_at_drives();
             return 0;
         case WM_DISPLAYCHANGE: {
@@ -1634,6 +1646,11 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                     f(&env, TRUE);
             }
             if (wp == SPI_SETDESKWALLPAPER) wallpaper::paint(), switcher::forget_wallpaper();
+            if (lp && !lstrcmpiW(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet")) {
+                ui::load_theme();
+                fit_popups();
+                changed();
+            }
             return 0;
         case WM_HOTKEY:
             if (wp < ARRAYSIZE(kKeys)) key(kKeys[wp]);
@@ -1773,6 +1790,8 @@ static DWORD WINAPI run(void *) {
         status::init();
         switcher::init();
         start::init();
+        personalize::init();
+        g_personalize_msg = RegisterWindowMessageW(L"PocketNT.Personalize");
         g_shell_hook = RegisterWindowMessageW(L"SHELLHOOK");
         RegisterShellHookWindow(g_window);
         for (int i = 0; i < static_cast<int>(ARRAYSIZE(kKeys)); i++)

@@ -182,6 +182,10 @@ static bool query_android(Snapshot &s) {
     s.awake = (info.flags & phone_status::kAwake) != 0;
     s.own_brightness = (info.flags & phone_status::kOwnBrightness) != 0;
     s.vpn = (info.flags & phone_status::kVpn) != 0;
+    if (info.flags & phone_status::kHasAccent) {
+        const uint32_t rgb = info.accent_rgb;
+        ui::set_android_accent(RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF));
+    }
     if (g_drag != 1) s.brightness = std::clamp<int>(static_cast<int>(info.brightness), 1, 100);
     s.net_bars = std::clamp<int>(static_cast<int>(info.net_bars), 0, 4);
     s.net_detail = from_utf8(info.net_detail, sizeof info.net_detail);

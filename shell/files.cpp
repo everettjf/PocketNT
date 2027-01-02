@@ -478,6 +478,8 @@ int open_with(const wchar_t *file) { return !lstrcmpiW(file, L"-Embedding") ? se
 // ---- Settings ----
 
 int background(const wchar_t *file) {
+    const DWORD mode = 0;  // wallpaper::Mode::Picture
+    RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, L"BackgroundMode", REG_DWORD, &mode, sizeof mode);
     std::wstring path(file);
     return SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, path.data(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) ? 0 : 1;
 }
@@ -509,6 +511,11 @@ int settings(const wchar_t *uri) {
         return default_programs();
     }
     if (!file) {
+        if (HWND bar = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+            PostMessageW(bar, RegisterWindowMessageW(L"PocketNT.Personalize"), 0, 0);
+            CoUninitialize();
+            return 0;
+        }
         SetProcessDPIAware();
         std::wstring path = browse(L"*.jpg *.png *.bmp\0*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff\0", L"%SystemRoot%\\Web\\Wallpaper");
         CoUninitialize();
