@@ -8,4 +8,7 @@ sent, waiting for keys: 258, handled 1
 posted: 1, handled 1
 the object: 0, handled 0
 nothing: 258, handled 0
+wait all, timer due, sent: 258, handled 1, sleeps 1
+wait all, timer due, input available: 258, handled 0, sleeps 1
+wait all, timer due, the object: 0, handled 0, sleeps 1
 [exit 0]
