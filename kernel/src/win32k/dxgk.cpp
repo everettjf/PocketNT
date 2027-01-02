@@ -904,6 +904,7 @@ NTSYS(NtGdiDdDDILock2) {
 }
 NTSYS(NtGdiDdDDIUnlock2) { return st::SUCCESS; }
 
+static std::atomic<u64> g_reserved{0};  // of the memory that is local
 // D3DKMT_QUERYVIDEOMEMORYINFO {hProcess, hAdapter, group, budget@0x10, usage, reserved, can be reserved}
 NTSYS(NtGdiDdDDIQueryVideoMemoryInfo) {
     u64 p = c.arg(0);
@@ -919,8 +920,17 @@ NTSYS(NtGdiDdDDIQueryVideoMemoryInfo) {
     const bool local = *gp<u32>(p + 0xC) == 0;
     gp<u64>(p + 0x10)[0] = local ? total : 0;
     gp<u64>(p + 0x10)[1] = local ? used : 0;
-    gp<u64>(p + 0x10)[2] = 0;
+    gp<u64>(p + 0x10)[2] = local ? g_reserved.load() : 0;
     gp<u64>(p + 0x10)[3] = local ? total / 2 : 0;
+    return st::SUCCESS;
+}
+
+// D3DKMT_CHANGEVIDEOMEMORYRESERVATION {hProcess, hAdapter, group, reservation@0x10, which adapter}
+NTSYS(NtGdiDdDDIChangeVideoMemoryReservation) {
+    const u64 p = c.arg(0);
+    if (!p || !is_adapter(*gp<u32>(p + 8)) || *gp<u32>(p + 0xC) > 1) return st::INVALID_PARAMETER;
+    // What can be reserved changes with the free memory, so a program may ask for a little more than there is now.
+    if (*gp<u32>(p + 0xC) == 0) g_reserved = std::min<u64>(*gp<u64>(p + 0x10), memory_for_pictures() / 2);
     return st::SUCCESS;
 }
 
