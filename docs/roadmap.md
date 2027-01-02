@@ -613,7 +613,7 @@ Goal: enough programs, well enough tested, to rely on.
   PocketNT has its own. XAML talks to the compositor in an undocumented protocol, and the packages need
   identity, a state repository and activation, so this is a project of its own.
 
-- **HarmonyOS** as a further host ([#1600](https://github.com/everettjf/PocketNT/pull/1600)): not decided. It is one pull request of 45,000 lines, with a driver for Direct3D 12 in it.
+- **HarmonyOS** as a further host ([#1600](https://github.com/everettjf/PocketNT/pull/1600)) is not merged: it is too large to look after here. Its author was advised to release it as a project of its own, under another name.
 
 ## Known limits
 

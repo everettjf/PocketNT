@@ -23,10 +23,17 @@ static void pump(DWORD ms) {
         while (PeekMessageW(&m, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
 }
 
+// The taskbar is there before it listens: in the desktop's first seconds its thread has other work.
+static void until_it_answers(HWND bar) {
+    DWORD_PTR r;
+    for (int i = 0, soon = 0; i < 150 && soon < 5; ++i, pump(200)) soon = SendMessageTimeoutW(bar, WM_NULL, 0, 0, SMTO_NORMAL, 100, &r) ? soon + 1 : 0;
+}
+
 int main() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     HWND ours = 0;
     for (int i = 0; i < 300 && (!IsWindowVisible(ours) || work().bottom != place(ours).top); ++i, pump(100)) ours = FindWindowW(L"Shell_TrayWnd", 0);
+    until_it_answers(ours);
     WNDCLASSW c{};
     c.lpfnWndProc = DefWindowProcW;
     c.lpszClassName = L"taskbar";
