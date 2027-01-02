@@ -745,6 +745,7 @@ std::string clipboard_image();
 void clipboard_set_image(const std::string& line);
 bool clipboard_text(std::u16string& s);  // for the outside
 void clipboard_set_text(const std::u16string& s);
+std::string clipboard_files();  // one on each line, as the outside names them
 void clipboard_set_files(const std::u16string& paths);  // one on each line
 void clipboard_render_all(Call& c, Window* w);  // w is about to go: if the clipboard is its own, it is asked for what it only offered
 void clipboard_owner_gone(u64 hwnd);            // the clipboard is nobody's now, and what was not supplied is no longer there

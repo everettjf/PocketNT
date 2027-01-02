@@ -12,6 +12,7 @@
 //                     L <klid> <only>                        keyboard after a switch, or the only one for Ctrl+Shift
 //                     n <count>                              visible top-level windows
 //                     p <text>                               the clipboard's text (\n, \\ escaped)
+//                     F <path>\n<path>...                     files that a program has copied, for a computer's programs; escaped as in p
 //                     a 1                                    a program records: the microphone is needed
 //                     a 2                                    a program uses the camera: camera permission is needed
 //                     y <0|1>                                whether a program needs the screen to stay on
@@ -1091,7 +1092,11 @@ struct Outside {
             clip = clipboard_sequence();
             std::u16string s;
             if (auto image = clipboard_image(); !image.empty()) out.push_back(std::move(image));
-            else if (clipboard_text(s) && s.size() < 100000) out.push_back("p " + escape(s));
+            else if (const std::string files = clipboard_files(); !files.empty()) {
+                std::string line = "F ";
+                for (const char ch : files) line += ch == '\n' ? "\\n" : ch == '\\' ? "\\\\" : std::string(1, ch);
+                out.push_back(std::move(line));
+            } else if (clipboard_text(s) && s.size() < 100000) out.push_back("p " + escape(s));
         }
         i32 n = 0;
         std::map<u64, Known> now;

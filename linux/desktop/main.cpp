@@ -537,6 +537,15 @@ struct App {
             }
             clip = t;
             SDL_SetClipboardText(t.c_str());
+        } else if (s.starts_with("F ")) {
+            Lines files(1);
+            for (size_t i = 2; i < s.size(); ++i) {
+                const bool escaped = s[i] == '\\' && i + 1 < s.size();
+                if (escaped) ++i;
+                if (escaped && s[i] == 'n') files.emplace_back();
+                else files.back() += s[i];
+            }
+            clip = mark_of(files), set_files(files);
         } else if (s.starts_with("I ")) take_picture(s);
         else if (s.starts_with("T ")) tray_update(s);
         else if (s.starts_with("t ")) tray_remove(s);
@@ -624,8 +633,63 @@ struct App {
 
     // ---- the clipboard ----
 
+    // What the computer's programs offer when files are copied. Files of GNOME wants to know whether they are to be moved: they never are.
+    static constexpr const char* kFileTypes[] = {"text/uri-list", "x-special/gnome-copied-files", "text/plain;charset=utf-8"};
+    static Lines files_there() {
+        Lines files;
+        size_t n = 0;
+        char* p = SDL_HasClipboardData(kFileTypes[0]) ? static_cast<char*>(SDL_GetClipboardData(kFileTypes[0], &n)) : nullptr;
+        const std::string all(p ? p : "", p ? n : 0);
+        SDL_free(p);
+        for (size_t at = 0; at < all.size();) {
+            const size_t end = std::min(all.find_first_of("\r\n", at), all.size());
+            std::string uri = all.substr(at, end - at), path;
+            at = end + 1;
+            if (!uri.starts_with("file://")) continue;
+            const size_t from = uri.find('/', 7);  // after the name of the computer, which is mostly left out
+            for (size_t i = from; i < uri.size(); ++i) {
+                unsigned v = 0;
+                if (uri[i] == '%' && i + 2 < uri.size() && std::sscanf(uri.c_str() + i + 1, "%2x", &v) == 1 && v) path += static_cast<char>(v), i += 2;
+                else path += uri[i];
+            }
+            if (!path.empty() && path.find('\n') == path.npos && access(path.c_str(), F_OK) == 0) files.push_back(path);
+        }
+        return files;
+    }
+    static std::string mark_of(const Lines& files) {
+        std::string s = "files";
+        for (auto& f : files) s += "\n" + f;
+        return s;
+    }
+    void set_files(const Lines& files) {
+        struct Kept { std::string as[3]; };
+        auto* k = new Kept;
+        k->as[1] = "copy";
+        for (auto& f : files) {
+            const std::string uri = file_uri(f);
+            k->as[0] += uri + "\r\n", k->as[1] += "\n" + uri, k->as[2] += (k->as[2].empty() ? "" : "\n") + f;
+        }
+        SDL_SetClipboardData([](void* p, const char* type, size_t* size) -> const void* {
+            for (int i = 0; type && i < 3; ++i)
+                if (!SDL_strcmp(type, kFileTypes[i])) return *size = static_cast<Kept*>(p)->as[i].size(), static_cast<Kept*>(p)->as[i].data();
+            return *size = 0, nullptr;
+        }, [](void* p) { delete static_cast<Kept*>(p); }, k, const_cast<const char**>(kFileTypes), 3);
+    }
+
     void give_clipboard() {
         if (!there) return;
+        if (const Lines files = files_there(); !files.empty()) {  // they are offered as text, too
+            const std::string mark = mark_of(files);
+            if (mark == clip || mark.size() > 1 << 20) return;
+            clip = mark;
+            std::string line = "P ";
+            for (auto& f : files) {
+                if (line.size() > 2) line += "\\n";
+                line += "Z:";
+                for (char c : f) line += c == '/' ? "\\\\" : std::string(1, c);
+            }
+            return send(line);
+        }
         if (SDL_HasClipboardText()) {
             char* t = SDL_GetClipboardText();
             const std::string s = t ? t : "";
@@ -933,6 +997,17 @@ struct App {
             std::string s = rest;
             std::replace(s.begin(), s.end(), '|', '\n');
             SDL_SetClipboardText(s.c_str());
+        } else if (verb == "files") {  // copied by another program
+            Lines files;
+            for (size_t at = 0; at < rest.size();) {
+                const size_t end = std::min(rest.find('|', at), rest.size());
+                files.push_back(rest.substr(at, end - at)), at = end + 1;
+            }
+            set_files(files);
+        } else if (verb == "pasted") {  // files
+            std::string s;
+            for (auto& f : files_there()) s += (s.empty() ? "" : "|") + f;
+            std::printf("files %s\n", s.c_str());
         } else if (verb == "paste") {
             char* t = SDL_GetClipboardText();
             std::string s = t ? t : "";

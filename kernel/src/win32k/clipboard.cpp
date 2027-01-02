@@ -2,9 +2,11 @@
 // text also goes in and out to the phone's own clipboard (host.cpp).
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "../boot.hpp"
+#include "../fs.hpp"
 #include "../nls.hpp"
 #include "../syscall.hpp"
 #include "window.hpp"
@@ -22,6 +24,7 @@ struct ClipItem {
     bool made = false;     // here, from what the program gave
     i32 bmp_w = 0, bmp_h = 0;  // CF_BITMAP: its pixels, since GDI objects belong to a process
     svector<u32> pixels;
+    svector<char> files;  // CF_HDROP: where they are outside, one on each line
 };
 
 struct Clip {
@@ -31,7 +34,7 @@ struct Clip {
     u64 viewer = 0;
     svector<u64> listeners;
     u32 sequence = 1;
-    u32 unseen = 0;  // the part of it that is no news for the outside: late formats, others than text and pictures, the same data again
+    u32 unseen = 0;  // the part of it that is no news for the outside: late formats, others than text, pictures and files, the same data again
     bool changed = false;
     bool closed = true;  // since it was emptied. Only then are there formats that Windows makes of others
 };
@@ -210,16 +213,51 @@ void put(ClipItem* n) {
         return true;
     });
     ++clip().sequence;
-    if (n->delayed || again || (source(13) != n && source(8) != n)) ++clip().unseen;
+    if (n->delayed || again || (source(13) != n && source(8) != n && n->files.empty())) ++clip().unseen;
     if (clip().closed) add_locale();
     clip().changed = true;
     display().ev.notify_all();
+}
+
+// File Explorer, as all of OLE, only says that it has files, and says which ones when it is asked. A computer's own programs are to get them,
+// too, so they are asked for here. Not at once: the program may be in the midst of it.
+void ask_for_files() {
+    static const bool wanted = std::getenv("POCKETNT_DESKTOP_HOST") != nullptr;
+    ClipItem* i = wanted ? find(15 /*CF_HDROP*/) : nullptr;
+    if (!i || !i->delayed) return;
+    if (Window* o = window(clip().owner)) post_message(o, 0x305 /*WM_RENDERFORMAT*/, 15, 0);
+}
+
+// The files of a DROPFILES as the computer outside names them. Those that it does not have are left out.
+void find_outside(ClipItem* i) {
+    const u64 obj = i->global ? handle_object(i->handle, TYPE_CLIPDATA) : 0;
+    const u64 size = obj ? *gp<u64>(obj + 8) : 0;
+    if (size < 20) return;
+    const u8* data = gp<u8>(obj + 16);
+    u32 start, wide;
+    std::memcpy(&start, data, 4), std::memcpy(&wide, data + 16, 4);
+    if (start < 20 || start > size) return;
+    std::u16string all;
+    if (wide) {
+        all.resize((size - start) / 2);
+        std::memcpy(all.data(), data + start, all.size() * 2);
+    } else all = cp_to_utf16(g_config.acp, std::string(reinterpret_cast<const char*>(data) + start, size - start));
+    std::string s;
+    for (size_t at = 0; at < all.size() && all[at];) {
+        const size_t end = std::min(all.find(u'\0', at), all.size());
+        ResolvedPath p;
+        if (nt_success(resolve_nt_path(dos_to_nt(all.substr(at, end - at)), p)) && p.exists && p.host.starts_with('/') && p.host.find('\n') == p.host.npos)
+            s += (s.empty() ? "" : "\n") + p.host;
+        at = end + 1;
+    }
+    i->files.assign(s.begin(), s.end());
 }
 
 void announce() {
     Clip& k = clip();
     if (!k.changed) return;
     k.changed = false;
+    ask_for_files();
     for (u64 h : k.listeners)
         if (Window* w = window(h)) post_message(w, 0x31D /*WM_CLIPBOARDUPDATE*/, 0, 0);
     if (Window* v = window(k.viewer)) send_notify(v, 0x308 /*WM_DRAWCLIPBOARD*/, 0, 0);
@@ -421,6 +459,12 @@ void clipboard_set_files(const std::u16string& paths) {
     announce();
 }
 
+// Those that a program here has copied, for the outside.
+std::string clipboard_files() {
+    const ClipItem* i = find(15);
+    return i && !i->from_phone ? std::string(i->files.begin(), i->files.end()) : std::string();
+}
+
 // NtUserOpenClipboard(hwnd, u32* emptyClient)
 NTSYS(NtUserOpenClipboard) {
     Clip& k = clip();
@@ -510,6 +554,7 @@ NTSYS(NtUserSetClipboardData) {
             i->bmp_h = b->height;
             for (i32 y = 0; y < b->height; ++y) i->pixels.insert(i->pixels.end(), b->row(y), b->row(y) + b->width);
         }
+    if (format == 15 && h) find_outside(i);
     put(i);
     return 1;
 }

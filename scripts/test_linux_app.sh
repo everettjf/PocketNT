@@ -120,6 +120,16 @@ killed() {  # nothing of Windows stays when the window's program is ended from o
     pgrep -af "$dir/rootfs" | head -3
     return 1
 }
+files() {  # copied outside and pasted in File Explorer, and the other way: a file and a folder
+    local from=$work/from into=$dir/rootfs/Pasted
+    mkdir -p "$from/한글" && echo four >"$from/한글/c.txt" && echo five >"$from/a b%.txt" && rm -rf "$into" && mkdir "$into" || return
+    start && tell 'run explorer.exe|C:\Pasted' && until_line "$explorer_is\|Pasted" 30 && rest 5 || return
+    tell "files $from/한글|$from/a b%.txt"; tell front; rest 1; tell key 25 64; rest 4  # Ctrl+V
+    [ "$(cat "$into/a b%.txt" "$into/한글/c.txt" | xargs)" = "five four" ] || { echo "   not there"; ls -R "$into"; return 1; }
+    tell "files $from"; rest 0.5; tell key 4 64; rest 0.5; tell key 6 64; rest 2; tell pasted  # Ctrl+A, Ctrl+C
+    until_line '^files ' && grep '^files ' "$work/out" | cut -c7- | tr '|' '\n' | sort >"$work/got" && printf '%s\n' "$into/a b%.txt" "$into/한글" | sort | diff - "$work/got" || return
+    tell quit && ends 25 && rm -rf "$into"
+}
 
 updates() {  # one that is newer is told of, once a day; the same version and an older one are not
     local v state=$XDG_STATE_HOME/pocketnt
@@ -137,7 +147,7 @@ updates() {  # one that is newer is told of, once a day; the same version and an
     "$dir/pocketnt-desktop" --updates >/dev/null; unset POCKETNT_PRETEND_LATEST
 }
 
-[ $# -gt 0 ] || set -- explorer explorer explorer typing asks clipboard size restart menu opens updates killed
+[ $# -gt 0 ] || set -- explorer explorer explorer typing asks clipboard size restart menu opens files updates killed
 for t; do
     from=$SECONDS
     if $t; then echo "ok   $t ($((SECONDS - from)) s)"; ((passed++)); else

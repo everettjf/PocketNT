@@ -44,7 +44,8 @@ downloads and installs Windows with Microsoft Edge.
 
 - **Size.** The desktop follows the window. Ctrl+Alt+Enter is for full screen, and back; so is *Full screen* in the menu of PocketNT's icon in the system's tray.
 - **☰ in the taskbar** is the menu of PocketNT itself: full screen, help, the log, and shutting down. (On a phone it has the settings.)
-- **Clipboard.** Text goes both ways. Input methods work.
+- **Clipboard.** Text, pictures and files go both ways: copy in your file manager and paste in File Explorer, or the other way. Files are always copied, also after *Cut*.
+  Input methods work.
 - **Sound** goes through PipeWire, PulseAudio or ALSA, and programs can record.
 - **GPU.** Direct3D 10 and 11, OpenGL 3.3 and Vulkan draw with it. The driver is tried first; if it fails, the processor draws. `POCKETNT_GPU=0` in the
   environment has the processor draw anyway, and `POCKETNT_GPU=NAME` takes the GPU whose name has that in it, on a computer with two.
