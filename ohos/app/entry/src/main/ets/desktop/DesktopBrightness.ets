@@ -16,6 +16,7 @@ export class DesktopBrightness {
     this.current = current;
     try { this.previous = current.getWindowProperties().brightness; } catch (_) { this.previous = -1; }
     this.supported = true;
+    nt.setBrightnessStatus(-1, false, true);
     this.nextRead = 0;
   }
 
@@ -57,17 +58,21 @@ export class DesktopBrightness {
     }
     if (Date.now() < this.nextRead) return;
     this.nextRead = Date.now() + 1500;
+    let position: number | undefined;
+    let overridden = false;
     try {
       const properties = current.getWindowProperties();
-      const physical = properties.displayId ?? display.getDefaultDisplaySync().id;
-      let position: number | undefined = properties.brightness >= 0 ? properties.brightness : undefined;
-      if (position === undefined && deviceInfo.sdkApiVersion >= 26) {
-        try { position = display.getBrightnessInfo(physical).brightnessPosition; } catch (_) {}
+      overridden = properties.brightness >= 0 && properties.brightness <= 1;
+      if (overridden) {
+        position = properties.brightness;
+      } else if (deviceInfo.sdkApiVersion >= 26) {
+        const physical = properties.displayId ?? display.getDefaultDisplaySync().id;
+        position = display.getBrightnessInfo(physical).brightnessPosition;
       }
-      const percent = position === undefined ? -1 : Math.round(position * 100);
-      nt.setBrightnessStatus(percent, properties.brightness >= 0, this.supported);
     } catch (_) {
-      nt.setBrightnessStatus(-1, false, false);
+      // Window brightness can be set without reading the system slider.
     }
+    const percent = position !== undefined && position >= 0 && position <= 1 ? Math.round(position * 100) : -1;
+    nt.setBrightnessStatus(percent, overridden, this.supported);
   }
 }
