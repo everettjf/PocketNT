@@ -101,6 +101,12 @@ static std::vector<Figure> flat(const Dc::Path& path) {
     return out;
 }
 
+std::vector<Spot> as_lines(const std::vector<Point4>& v) {
+    Dc::Path path;
+    path.v = v;
+    return std::move(flat(path)[0].v);
+}
+
 static std::vector<Figure> on_surface(const Dc& d, std::vector<Figure> f) {
     for (Figure& g : f)
         for (Spot& p : g.v) p.x += d.base_x, p.y += d.base_y;
@@ -160,9 +166,60 @@ void path_text(Dc& d, FontInstance& f, Spot o, const float m[4], i32 pen, i32 ba
     d.path->apart = true;
 }
 
+// The end of a pen: no circle on Windows, but corners, here in the order against the clock. The smallest have shapes of their own, in halves
+// of a pixel for a quarter, and the others are as a circle drawn in straight lines. All are a sixteenth of a pixel smaller than the pen.
+static std::vector<Spot> pen_corners(double h) {
+    static constexpr struct { u8 width; u8 at[4][2]; } kSmall[] = {
+        {2, {{2, 0}, {1, 2}}}, {3, {{3, 1}, {1, 3}}}, {4, {{4, 1}, {3, 3}, {1, 4}}}, {5, {{5, 1}, {4, 3}, {3, 4}, {1, 5}}}, {6, {{6, 1}, {5, 3}, {3, 5}, {1, 6}}}};
+    std::vector<Spot> v;
+    for (const auto& k : kSmall) {
+        if (k.width != 2 * h) continue;
+        auto add = [&](int i, int x, int y) {
+            if (!k.at[i][0]) return;
+            const Spot p{x * std::max(k.at[i][0] * 8 - 1, 0) / 16.0, y * std::max(k.at[i][1] * 8 - 1, 0) / 16.0};
+            if (v.empty() || ((p.x != v.back().x || p.y != v.back().y) && (p.x != v[0].x || p.y != v[0].y))) v.push_back(p);
+        };
+        for (int q = 0; q < 4; ++q)
+            for (int i = 0; i < 4; ++i) add(q % 2 ? 3 - i : i, q == 0 || q == 3 ? 1 : -1, q < 2 ? -1 : 1);
+        return v;
+    }
+    v = as_lines(path_arc({0, 0}, h - 1 / 16.0, h, 0, 2 * M_PI, kMove));
+    v.pop_back();
+    return v;
+}
+
 // The edge of what a pen `2 * h` wide covers, for the winding mode: one side of a line and back on the other, or both of a closed one.
 std::vector<Figure> widened(const std::vector<Figure>& figures, double h, u32 style, double miter) {
     const u32 cap = style & 0xF00, join = style & 0xF000;  // PS_ENDCAP_SQUARE 0x100, _FLAT 0x200; PS_JOIN_BEVEL 0x1000, _MITER 0x2000
+    const std::vector<Spot> pen = pen_corners(h);
+    std::vector<double> angles;
+    for (const Spot& p : pen) angles.push_back(std::atan2(p.y, p.x));
+    // From the line to its edge, in halves of a pixel: where the pen reaches farthest, or with a flat end or joint what is straight beside it.
+    struct Edge {
+        Spot by;
+        double angle;
+    };
+    auto half = [](Spot p) { return Spot{std::round(p.x * 2) / 2, std::round(p.y * 2) / 2}; };
+    auto beside = [&](Spot s) {
+        Edge e{half(s), std::atan2(s.y, s.x)};
+        for (size_t i = 0; i < pen.size(); ++i) {
+            const Spot a = pen[i], b = pen[(i + 1) % pen.size()];
+            const double p = a.x * s.y - a.y * s.x, q = b.x * s.y - b.y * s.x;
+            if (p == q || p * q > 0) continue;
+            const Spot at{a.x + p / (p - q) * (b.x - a.x), a.y + p / (p - q) * (b.y - a.y)};
+            if (at.x * s.x + at.y * s.y > 0) return e.by = half(at), e;
+        }
+        return e;
+    };
+    auto edge_of = [&](Spot s) {
+        if (cap == 0x200 || join) return beside(s);
+        size_t best = 0;
+        auto far = [&](size_t i) { return pen[i].x * s.x + pen[i].y * s.y; };
+        for (size_t i = 1; i < pen.size(); ++i)
+            if (far(i) > far(best) + 1e-6) best = i;
+        if (!best && far(pen.size() - 1) > far(0) - 1e-6) best = pen.size() - 1;
+        return Edge{half(pen[best]), angles[best]};
+    };
     std::vector<Figure> out;
     for (const Figure& f : figures) {
         std::vector<Spot> v;
@@ -170,17 +227,25 @@ std::vector<Figure> widened(const std::vector<Figure>& figures, double h, u32 st
             if (v.empty() || p.x != v.back().x || p.y != v.back().y) v.push_back(p);
         if (f.closed && v.size() > 1 && v[0].x == v.back().x && v[0].y == v.back().y) v.pop_back();
         if (v.size() < 2) {
-            if (!v.empty() && !cap) out.push_back({arc(v[0], h, h, 0, 2 * M_PI), true});
+            if (!v.empty() && !cap) {
+                out.push_back({pen, true});
+                for (Spot& p : out.back().v) p = v[0] + half(p);
+            }
             continue;
         }
         const bool closed = f.closed && v.size() > 2;
         Figure edge{{}, true};
         auto& e = edge.v;
-        auto round = [&](Spot c, Spot from, Spot to) {  // the way the line turns
-            const double a = std::atan2(from.y, from.x);
-            double sweep = std::atan2(to.y, to.x) - a;
-            while (sweep < 0) sweep += 2 * M_PI;
-            for (const Spot& p : arc(c, h, h, -a, -sweep)) e.push_back(p);
+        auto round = [&](Spot c, double from, double to) {  // the corners of the pen on the way that the line turns
+            auto past = [&](size_t k) {
+                const double a = angles[k] - 1e-6 - from;
+                return a - 2 * M_PI * std::floor(a / (2 * M_PI));
+            };
+            const double end = to - from - 2 * M_PI * std::floor((to - from) / (2 * M_PI)) - 2e-6;
+            size_t at = 0;
+            for (size_t k = 1; k < pen.size(); ++k)
+                if (past(k) < past(at)) at = k;
+            for (size_t n = 0; n < pen.size() && past(at) <= end; ++n, at = (at + pen.size() - 1) % pen.size()) e.push_back(c + pen[at]);
         };
         auto side = [&] {
             const size_t n = v.size(), lines = closed ? n : n - 1;
@@ -190,26 +255,33 @@ std::vector<Figure> widened(const std::vector<Figure>& figures, double h, u32 st
                 return Spot{(b.x - a.x) / len * h, (b.y - a.y) / len * h};
             };
             for (size_t i = 0; i < lines; ++i) {
-                const Spot to = along(i), a = v[i], b = v[(i + 1) % n], s{to.y, -to.x};
-                e.push_back({a.x + s.x, a.y + s.y});
-                e.push_back({b.x + s.x, b.y + s.y});
+                const Spot to = along(i), a = v[i], b = v[(i + 1) % n];
+                const Edge s = edge_of({to.y, -to.x});
+                if (!closed && cap == 0x100) {
+                    const Spot straight = beside({to.y, -to.x}).by;
+                    if (!i) e.push_back(a + straight - to);
+                    else e.push_back(a + s.by);
+                    if (i + 1 == lines) e.push_back(b + straight + to);
+                    else e.push_back(b + s.by);
+                } else {
+                    e.push_back(a + s.by);
+                    e.push_back(b + s.by);
+                }
                 if (!closed && i + 1 == lines) {
-                    if (cap == 0x100) {
-                        e.push_back({b.x + s.x + to.x, b.y + s.y + to.y});
-                        e.push_back({b.x - s.x + to.x, b.y - s.y + to.y});
-                    } else if (!cap) {
-                        round(b, s, {-s.x, -s.y});
-                    }
+                    if (!cap) round(b, s.angle, s.angle + M_PI);
                     break;
                 }
-                const Spot next = along(i + 1), t{next.y, -next.x};
+                const Spot next = along(i + 1);
+                const Edge t = edge_of({next.y, -next.x});
                 const double turn = to.x * next.y - to.y * next.x, same = (to.x * next.x + to.y * next.y) / (h * h);
                 if (turn < 0) {
                     e.push_back(b);  // on the inner side
                 } else if (!join) {
-                    round(b, s, t);
-                } else if (join == 0x2000 && 2 <= miter * miter * (1 + same)) {
-                    e.push_back({b.x + (s.x + t.x) / (1 + same), b.y + (s.y + t.y) / (1 + same)});
+                    if (s.angle != t.angle) round(b, s.angle, t.angle);
+                } else if (join == 0x2000 && turn > 0 && 2 <= miter * miter * (1 + same)) {  // where the two edges meet
+                    const Spot d = t.by - s.by;
+                    const double k = (d.x * next.y - d.y * next.x) / turn;
+                    e.push_back({b.x + s.by.x + k * to.x, b.y + s.by.y + k * to.y});
                 }
             }
         };
@@ -261,11 +333,10 @@ static u64 draw_path(Call& c, bool inside, bool lines) {
     if (!d) return 0;
     auto f = on_surface(*d, flat(*d->path));
     d->path.reset();
-    if (inside)
-        for (const Rect& r : figure_rects(*d, f, winding(*d))) fill_brush(*d, r, *gp<u64>(d->user + dca::hbrush));
     if (inside && lines)
         for (Figure& g : f) g.closed = true;
-    if (lines) stroke(*d, f);
+    if (inside) fill_and_stroke(*d, f, winding(*d), lines);
+    else stroke(*d, f);
     return 1;
 }
 NTSYS(NtGdiFillPath) { return draw_path(c, true, false); }
@@ -288,7 +359,7 @@ NTSYS(NtGdiWidenPath) {
 }
 
 // The pixels inside, in the device's coordinates.
-static Rects path_rects(Dc& d) { return polygon_rects(flat(*d.path), winding(d), INT32_MIN, INT32_MAX, 0.5); }
+static Rects path_rects(Dc& d) { return polygon_rects(flat(*d.path), winding(d), INT32_MIN, INT32_MAX); }
 
 // NtGdiPathToRegion(hdc) -> region
 NTSYS(NtGdiPathToRegion) {
