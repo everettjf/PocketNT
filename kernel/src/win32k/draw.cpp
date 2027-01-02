@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <optional>
@@ -796,22 +797,25 @@ static std::vector<Point> flatten_bezier(const std::vector<Point>& c) {
     return v;
 }
 
-// A scan line at a time, sampling at pixel centres.
-Rects polygon_rects(const Point* p, const u32* counts, u32 n, bool winding) {
+// A scan line at a time, sampling at pixel centres; of one between pixels only the lines from `from_y` to `to_y`.
+template <class P>
+static Rects scan_polygons(const P* p, const u32* counts, u32 n, bool winding, i32 from_y = INT32_MIN, i32 to_y = INT32_MAX) {
     Rects out;
-    i32 top = INT32_MAX, bottom = INT32_MIN;
+    double high = INT32_MAX, low = INT32_MIN;
     for (u32 k = 0, at = 0; k < n; ++k)
-        for (const u32 end = at + counts[k]; at < end; ++at) top = std::min(top, p[at].y), bottom = std::max(bottom, p[at].y);
-    if (top >= bottom) return out;
+        for (const u32 end = at + counts[k]; at < end; ++at) high = std::min<double>(high, p[at].y), low = std::max<double>(low, p[at].y);
+    if (high >= low) return out;
+    const i32 top = std::max(static_cast<i32>(std::floor(high)), from_y);
+    i32 bottom = std::min(static_cast<i32>(std::ceil(low)), to_y);
     bottom = std::min(bottom, top + 32768);
     size_t before = 0;  // first rectangle of the line above
     for (i32 y = top; y < bottom; ++y) {
         std::vector<std::pair<double, int>> edges;  // where one crosses the line, and whether it goes down or up
         double yc = y + 0.5;
-        const Point* v = p;
+        const P* v = p;
         for (u32 k = 0; k < n; v += counts[k++])
             for (u32 i = 0; i < counts[k]; ++i) {
-                Point a = v[i], b = v[(i + 1) % counts[k]];
+                P a = v[i], b = v[(i + 1) % counts[k]];
                 if ((a.y <= yc) == (b.y <= yc)) continue;
                 edges.push_back({a.x + (yc - a.y) * (b.x - a.x) / (b.y - a.y), a.y < b.y ? 1 : -1});
             }
@@ -839,6 +843,8 @@ Rects polygon_rects(const Point* p, const u32* counts, u32 n, bool winding) {
     }
     return out;
 }
+
+Rects polygon_rects(const Point* p, const u32* counts, u32 n, bool winding) { return scan_polygons(p, counts, n, winding); }
 
 Rects polygon_rects(const std::vector<Point>& v) {
     const u32 n = static_cast<u32>(v.size());
@@ -1017,6 +1023,185 @@ NTSYS(NtGdiRoundRect) {
     if (!d) return 0;
     return rounded(*d, Rect{i32(c.arg32(1)), i32(c.arg32(2)), i32(c.arg32(3)), i32(c.arg32(4))},
                    std::abs(i32(c.arg32(5))), std::abs(i32(c.arg32(6))));
+}
+
+// ---- curves: between the pixels, whose centres are at whole numbers
+
+struct Spot { double x, y; };
+
+static Spot operator+(Spot a, Spot b) { return {a.x + b.x, a.y + b.y}; }
+static Spot operator-(Spot a, Spot b) { return {a.x - b.x, a.y - b.y}; }
+
+// A piece of an ellipse around `c` that goes on from the angle `from` by `sweep`, against the clock. Windows makes straight pieces of it,
+// twice as many wherever it is four times as large, and counts in sixteenths of a pixel.
+static std::vector<Spot> arc(Spot c, double rx, double ry, double from, double sweep) {
+    int pieces = 2;  // of a quarter
+    for (double size = 13; pieces < 256 && 2 * std::max(rx, ry) + 1 >= size; size *= 4) pieces *= 2;
+    const double step = M_PI / 2 / pieces, way = sweep < 0 ? -1 : 1;
+    std::vector<Spot> v;
+    auto at = [&](double a) {
+        v.push_back({std::floor((c.x + rx * std::cos(a)) * 16 + 0.5) / 16, std::floor((c.y - ry * std::sin(a)) * 16 + 0.5) / 16});
+    };
+    at(from);
+    for (double k = std::floor(way * from / step + 1e-6) + 1; way * k * step * way - way * from < way * sweep - 1e-6; ++k) at(way * k * step);
+    at(from + sweep);
+    return v;
+}
+
+static std::vector<Spot> on_surface(const Dc& d, std::vector<Spot> v) {
+    for (Spot& p : v) p = {d.mirrored() ? d.axis() - 1 - p.x : d.org_x + p.x, d.org_y + p.y};
+    return v;
+}
+
+// The pixels nearest to a line, one for each column or row, whichever it has more of; that at its end belongs to the next line.
+static void thin_line(Dc& d, Spot a, Spot b, u32 px, const Rect& in) {
+    const bool flat = std::abs(b.x - a.x) >= std::abs(b.y - a.y);
+    if (!flat) std::swap(a.x, a.y), std::swap(b.x, b.y);
+    if (a.x == b.x) return;
+    const bool back = a.x > b.x;
+    const double first = back ? std::floor(b.x) + 1 : std::ceil(a.x), end = back ? std::floor(a.x) + 1 : std::ceil(b.x);
+    const i32 to = static_cast<i32>(std::min<double>(end, flat ? in.right : in.bottom));
+    for (i32 i = static_cast<i32>(std::max<double>(first, flat ? in.left : in.top)); i < to; ++i) {
+        const double o = std::ceil(a.y + (i - a.x) * (b.y - a.y) / (b.x - a.x) - 0.5);
+        if (o < (flat ? in.top : in.left) || o >= (flat ? in.bottom : in.right)) continue;
+        const i32 x = flat ? i : static_cast<i32>(o), y = flat ? static_cast<i32>(o) : i;
+        if (!clipped_out(d, x, y)) d.surface->row(y)[x] = px;
+    }
+}
+
+static Rects spots_rects(Dc& d, std::vector<Spot> v) {
+    const Rect in = dc_bounds(d);
+    for (Spot& p : v) p = {std::clamp(p.x + 0.5, -1e9, 1e9), std::clamp(p.y + 0.25, -1e9, 1e9)};
+    const u32 n = static_cast<u32>(v.size());
+    return scan_polygons(v.data(), &n, 1, false, in.top, in.bottom);
+}
+
+// Draws lines from one to the next with the pen, with round corners where it is a wide one.
+static void stroke(Dc& d, const std::vector<Spot>& v) {
+    bool null = false;
+    const u32 px = pen_pixel(d, null);
+    if (null || !d.surface) return;
+    const double h = pen_width(d) / 2.0;
+    const Rect in = dc_bounds(d);
+    for (size_t i = 0; i + 1 < v.size(); ++i) {
+        const Spot a = v[i], b = v[i + 1];
+        if (h < 1) {
+            thin_line(d, a, b, px, in);
+            continue;
+        }
+        const double len = std::hypot(b.x - a.x, b.y - a.y);
+        const Spot side = len ? Spot{(b.y - a.y) / len * h, (a.x - b.x) / len * h} : Spot{};
+        for (const Rect& r : spots_rects(d, {a + side, b + side, b - side, a - side})) fill(d, r, px);
+        for (const Spot& end : {a, b})
+            for (const Rect& r : spots_rects(d, arc(end, h, h, 0, 2 * M_PI))) fill(d, r, px);
+    }
+    if (h >= 1 || v.empty()) return;
+    Spot low = v[0], high = v[0];
+    for (const Spot& p : v) low = {std::min(low.x, p.x), std::min(low.y, p.y)}, high = {std::max(high.x, p.x), std::max(high.y, p.y)};
+    auto whole = [](double x) { return static_cast<i32>(std::clamp(std::floor(x), -1e9, 1e9)); };
+    touched(d, intersect(Rect{whole(low.x), whole(low.y), whole(high.x) + 2, whole(high.y) + 2}, in));
+}
+
+static void fill_and_stroke(Dc& d, std::vector<Spot> v) {
+    v = on_surface(d, std::move(v));
+    for (const Rect& r : spots_rects(d, v)) fill_brush(d, r, *gp<u64>(d.user + dca::hbrush));
+    v.push_back(v[0]);
+    stroke(d, v);
+}
+
+// Where a curve goes in the box a program gives: one pixel less, without a pen another one, and with one of PS_INSIDEFRAME all of it inside.
+static Rect curve_box(Dc& d, const Rect& r) {
+    bool null = false;
+    pen_pixel(d, null);
+    auto pen = gdi_get_as<Pen>(*gp<u64>(d.user + dca::hpen), GDI_PEN);
+    const i32 less = null ? 2 : 1, in = pen && pen->style == 6 ? pen_width(d) / 2 : 0;
+    return Rect{std::min(r.left, r.right) + in, std::min(r.top, r.bottom) + in, std::max(r.left, r.right) - less - in,
+                std::max(r.top, r.bottom) - less - in};
+}
+
+// From the current position to where the curve begins; that is where it ends then.
+static void line_and_curve(Dc& d, std::vector<Spot> v) {
+    i32* at = gp<i32>(d.user + dca::ptlCurrent);
+    v.insert(v.begin(), Spot{double(at[0]), double(at[1])});
+    at[0] = static_cast<i32>(std::floor(v.back().x)), at[1] = static_cast<i32>(std::floor(v.back().y));
+    stroke(d, on_surface(d, std::move(v)));
+}
+
+// NtGdiArcInternal(kind, hdc, l, t, r, b, x and y towards where it begins, and ends): 0 Arc, 1 ArcTo, 2 Chord, 3 Pie
+NTSYS(NtGdiArcInternal) {
+    auto d = dc_of(c.arg(1));
+    const u32 kind = c.arg32(0);
+    if (!d || kind > 3) return 0;
+    auto n = [&](int i) { return double(static_cast<i32>(c.arg32(i))); };
+    const Rect in = curve_box(*d, Rect{i32(c.arg32(2)), i32(c.arg32(3)), i32(c.arg32(4)), i32(c.arg32(5))});
+    if (in.right < in.left || in.bottom < in.top) return 1;
+    const double w = std::max(std::abs(n(4) - n(2)), 1.0), h = std::max(std::abs(n(5) - n(3)), 1.0);
+    auto angle = [&](int i) { return std::atan2(((n(3) + n(5)) / 2 - n(i + 1)) / h, (n(i) - (n(2) + n(4)) / 2) / w); };
+    const double from = angle(6);
+    double sweep = angle(8) - from;
+    if (d->kept[9] == 2 /*AD_CLOCKWISE*/) {
+        while (sweep >= -1e-9) sweep -= 2 * M_PI;
+    } else {
+        while (sweep <= 1e-9) sweep += 2 * M_PI;
+    }
+    const Spot middle{(in.left + in.right) / 2.0, (in.top + in.bottom) / 2.0};
+    auto v = arc(middle, in.width() / 2.0, in.height() / 2.0, from, sweep);
+    if (kind == 3) v.push_back(middle);
+    if (kind >= 2) fill_and_stroke(*d, std::move(v));
+    else if (kind == 1) line_and_curve(*d, std::move(v));
+    else stroke(*d, on_surface(*d, std::move(v)));
+    return 1;
+}
+
+// NtGdiAngleArc(hdc, x, y, radius, from, sweep): the angles are floats, in degrees
+NTSYS(NtGdiAngleArc) {
+    auto d = dc_of(c.arg(0));
+    const double from = std::bit_cast<float>(c.arg32(4)) * M_PI / 180, sweep = std::bit_cast<float>(c.arg32(5)) * M_PI / 180;
+    if (!d || !std::isfinite(from) || !std::isfinite(sweep)) return 0;
+    const Spot middle{double(static_cast<i32>(c.arg32(1))), double(static_cast<i32>(c.arg32(2)))};
+    const double r = c.arg32(3);
+    auto v = arc(middle, r, r, from, std::clamp(sweep, -2 * M_PI, 2 * M_PI));
+    if (std::abs(sweep) > 2 * M_PI) {  // round once, and on to where it ends
+        const auto on = arc(middle, r, r, from, std::fmod(sweep, 2 * M_PI));
+        v.insert(v.end(), on.begin(), on.end());
+    }
+    line_and_curve(*d, std::move(v));
+    return 1;
+}
+
+// NtGdiExtFloodFill(hdc, x, y, colour, type): with the brush, from there 0 up to that colour or 1 as far as it is that colour
+NTSYS(NtGdiExtFloodFill) {
+    auto d = dc_of(c.arg(0));
+    if (!d || !d->surface || c.arg32(4) > 1) return 0;
+    const i32 x0 = pixel_x(*d, static_cast<i32>(c.arg32(1))), y0 = d->org_y + static_cast<i32>(c.arg32(2));
+    if (clipped_out(*d, x0, y0)) return 0;
+    Bitmap* from = d->surface == screen() ? shown_screen() : d->surface.get();
+    const u32 color = to_pixel(c.arg32(3) & 0xFFFFFF);
+    const bool same = c.arg32(4) == 1;
+    const Rect in = dc_bounds(*d);
+    std::vector<bool> done(size_t(in.width()) * in.height());
+    auto open = [&](i32 x, i32 y) {
+        return !done[size_t(y - in.top) * in.width() + (x - in.left)] && !clipped_out(*d, x, y) &&
+               ((from->row(y)[x] & 0xFFFFFF) == color) == same;
+    };
+    if (!open(x0, y0)) return 0;
+    Rects parts;
+    std::vector<Point> next{{x0, y0}};
+    while (!next.empty()) {
+        const Point p = next.back();
+        next.pop_back();
+        if (!open(p.x, p.y)) continue;
+        i32 l = p.x, r = p.x + 1;
+        while (l > in.left && open(l - 1, p.y)) --l;
+        while (r < in.right && open(r, p.y)) ++r;
+        for (i32 x = l; x < r; ++x) done[size_t(p.y - in.top) * in.width() + (x - in.left)] = true;
+        parts.push_back(Rect{l, p.y, r, p.y + 1});
+        for (i32 y : {p.y - 1, p.y + 1})
+            for (i32 x = l; y >= in.top && y < in.bottom && x < r; ++x)
+                if (open(x, y) && (x == l || !open(x - 1, y))) next.push_back({x, y});
+    }
+    for (const Rect& r : parts) fill_brush(*d, r, *gp<u64>(d->user + dca::hbrush));
+    return 1;
 }
 
 // NtGdiGradientFill(hdc, TRIVERTEX*, nVertex, mesh*, nMesh, mode): 0 across, 1 down, 2 triangles
