@@ -397,6 +397,7 @@
     <string name="clean_looking">Looking for what can go…</string>
     <string name="clean_nothing">There is nothing to free up.</string>
     <string name="clean_about">%1$s can be freed: temporary files, what browsers keep of web pages, and leftovers of programs that are gone. Your files stay. Windows restarts for this, so save your work there first.</string>
+    <string name="clean_image">Also the file that Windows was installed from (%1$s, in Downloads). It is downloaded again if you install Windows anew.</string>
     <string name="clean_doing">Freeing up space…</string>
     <string name="clean_done">%1$s freed</string>
     <string name="display_zoom">Zoom with two fingers</string>
