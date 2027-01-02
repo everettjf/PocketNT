@@ -18,8 +18,42 @@ static void read(HKEY key, const char* what) {
     printf(", later %d\n", !RegQueryValueExW(key, L"DelayedAutostart", nullptr, nullptr, reinterpret_cast<BYTE*>(&later), &four) && later);
 }
 
+// Edge's updater starts only when it is asked for: the service manager hears so, and the registry keeps what its installer wrote.
+static void starts(const wchar_t* name, const wchar_t* image) {
+    const std::wstring path = std::wstring(L"SYSTEM\\CurrentControlSet\\Services\\") + name;
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr)) return;
+    DWORD start = 2, four = 4;
+    RegSetValueExW(key, L"Start", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&start), 4);
+    RegSetValueExW(key, L"ImagePath", 0, REG_EXPAND_SZ, reinterpret_cast<const BYTE*>(image), static_cast<DWORD>((wcslen(image) + 1) * sizeof(wchar_t)));
+    start = 99;
+    RegQueryValueExW(key, L"Start", nullptr, nullptr, reinterpret_cast<BYTE*>(&start), &four);
+    printf("  %ls: start %lu\n", name, start);
+    RegCloseKey(key);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, path.c_str());
+}
+
+// Its scheduled tasks do not start it either. The Task Scheduler is in a svchost.exe, so this is one, too.
+static void runs(const wchar_t* with) {
+    std::wstring line = std::wstring(L"\"C:\\t\\MicrosoftEdgeUpdate.exe\" ") + with;
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(L"C:\\t\\MicrosoftEdgeUpdate.exe", line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        printf("  %ls: error %lu\n", with, GetLastError());
+        return;
+    }
+    DWORD code = 99;
+    WaitForSingleObject(pi.hProcess, 30000);
+    GetExitCodeProcess(pi.hProcess, &code);
+    printf("  %ls: ran, %lu\n", with, code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+}
+
 int wmain(int, wchar_t** args) {
     const std::wstring self = args[0];
+    if (self.find(L"MicrosoftEdgeUpdate.exe") != std::wstring::npos) return 7;  // what runs() starts
     printf("%ls\n", self.substr(self.find_last_of(L'\\') + 1).c_str());
     HKEY key = nullptr;
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kKey, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &key, nullptr)) return 1;
@@ -35,5 +69,9 @@ int wmain(int, wchar_t** args) {
     read(key, "on demand");
     RegCloseKey(key);
     RegDeleteKeyW(HKEY_LOCAL_MACHINE, kKey);
+    starts(L"edgeupdatePntTest", L"\"C:\\Program Files (x86)\\Microsoft\\EdgeUpdate\\MicrosoftEdgeUpdate.exe\" /svc");
+    starts(L"edgeupdatePntOther", L"C:\\t\\other.exe");
+    starts(L"PntUpdate", L"C:\\t\\MicrosoftEdgeUpdate.exe");
+    for (const wchar_t* with : {L"/c", L"/ua /installsource scheduler", L"/ua /installsource core", L"/svc"}) runs(with);
     return 0;
 }

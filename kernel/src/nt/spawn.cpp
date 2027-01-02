@@ -283,6 +283,18 @@ static bool old_program_handler(NTSTATUS why, std::u16string& image_nt, const st
     return true;
 }
 
+// Edge's updater as its two scheduled tasks start it, at log on and each hour, once the Task Scheduler runs. The first stays in memory.
+// Its service starts on demand only (starts_on_demand in registry.cpp), and these would bring it back. Who else starts it, as Edge's own
+// page about its version and the installers do, may.
+bool updater_by_task(const std::u16string& image, const std::u16string& line) {
+    if (!upcase(image).ends_with(u"\\MICROSOFTEDGEUPDATE.EXE") || !upcase(process().image_path).ends_with(u"\\SVCHOST.EXE")) return false;
+    const std::u16string with = upcase(line.substr(first_word(line)));
+    const size_t from = with.find_first_not_of(u' ');
+    if (from == std::u16string::npos) return false;
+    const std::u16string rest = with.substr(from, with.find_last_not_of(u' ') + 1 - from);
+    return rest == u"/C" || rest == u"/UA /INSTALLSOURCE SCHEDULER";
+}
+
 // (ProcessHandle, ThreadHandle, ProcessDesiredAccess, ThreadDesiredAccess, ProcessObjectAttributes,
 //  ThreadObjectAttributes, ProcessFlags, ThreadFlags, ProcessParameters, CreateInfo, AttributeList)
 NTSYS(NtCreateUserProcess) {
@@ -380,6 +392,13 @@ NTSYS(NtCreateUserProcess) {
     // A 32-bit program that starts our shell, as for a package, means the copy in SysWOW64. That is for ARM64, too, and would take the DLLs
     // beside it, which are for x86.
     if (upcase(image_nt) == u"\\??\\C:\\WINDOWS\\SYSWOW64\\PNTSHELL.EXE") image_nt = u"\\??\\C:\\Windows\\System32\\pntshell.exe";
+
+    if (updater_by_task(image_nt, ustr(pp, kCmdLine, *gp<u32>(pp + kFlags) & 1))) {
+        set_create_state(ci, PsCreateFailOnFileOpen);
+        if (ci) *gp<u64>(ci + 0x10) = 0;  // FileHandle
+        PN_INFO("[process] not started by its task: %s", narrow(image_nt).c_str());
+        return st::ACCESS_DENIED;
+    }
 
     // The image must be one we can run.
     NTSTATUS s;

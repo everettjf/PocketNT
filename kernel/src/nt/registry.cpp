@@ -360,6 +360,17 @@ static bool asks_of_programs(RegNode& key) {
 // themselves.
 static bool starts_later(const std::u16string& name, RegNode& key) { return upcase(name) == u"DELAYEDAUTOSTART" && asks_of_programs(key); }
 
+// Edge's updater, which the installer of WebView2 brings, stays in memory from the start of Windows on, and a phone has none to spare
+// for it. It starts when a program asks for it instead. Its service has a number after its name (edgeupdate1dd9acfa95fd6bb), and the
+// registry keeps what the installer wrote: so this holds for a Windows that had it before, too.
+static bool starts_on_demand(const std::u16string& name, RegNode& key) {
+    if (upcase(name) != u"START" || !upcase(key.name).starts_with(u"EDGEUPDATE") || !asks_of_programs(key)) return false;
+    const RegValue* image = reg_value(key, u"ImagePath");
+    if (!image) return false;
+    const std::u16string path(reinterpret_cast<const char16_t*>(image->data.data()), image->data.size() / 2);
+    return upcase(path).find(u"\\MICROSOFTEDGEUPDATE.EXE") != std::u16string::npos;
+}
+
 // Those that start later start one by one, each when the one before runs, and the local session manager is one of them. A service that
 // asks for the sessions before it says that it runs would wait for the session manager, and that for the service, until the service
 // manager gives up after two minutes. On Windows the session manager runs long before, so here they need it.
@@ -426,6 +437,8 @@ NTSYS(NtQueryValueKey) {
     PN_TRACE("    value %s\\%s%s", narrow(k->name).c_str(), narrow(name).c_str(), v ? "" : " (none)");
     static const RegValue kLater{u"DelayedAutostart", reg::REG_DWORD, {1, 0, 0, 0}};
     if (!v && starts_later(name, *k->node)) v = &kLater;
+    static const RegValue kOnDemand{u"Start", reg::REG_DWORD, {3, 0, 0, 0}};
+    if (v && starts_on_demand(name, *k->node)) v = &kOnDemand;
     RegValue needs;
     if (needs_sessions(name, *k->node, v, needs)) v = &needs;
     if (!v) return st::OBJECT_NAME_NOT_FOUND;
