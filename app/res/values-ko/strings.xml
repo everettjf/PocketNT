@@ -337,4 +337,13 @@
     <string name="pointer_speed_reset" formatted="false">100%로 초기화</string>
     <string name="bar_capture_mouse">마우스 캡처</string>
     <string name="mouse_capture_on">Windows가 마우스를 캡처하고 있습니다. 설정을 변경하려면 화면을 터치하거나 작업 표시줄의 메뉴 버튼으로 PocketNT 메뉴를 여세요.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">키보드 캡처</string>
+    <string name="keyboard_capture_addon">키보드 캡처 (추가 기능 필요)</string>
+    <string name="keyboard_addon_about">Android 10–16에서는 이 PocketNT 버전과 호환되는 키보드 추가 기능을 설치하세요. 추가 기능을 열고 접근성 설정에서 서비스를 켜세요. Windows 화면에 포커스가 있을 때만 Win 및 Alt+Tab을 포함한 물리 키 입력이 Windows로 전달됩니다. PocketNT 메뉴를 열거나 앱을 전환하면 Android 단축키가 다시 작동합니다. 기본 앱에는 접근성 서비스가 포함되지 않습니다.</string>
+    <string name="keyboard_addon_open">키보드 추가 기능 열기</string>
+    <string name="keyboard_capture_enable">캡처 켜기</string>
+    <string name="keyboard_capture_disable">캡처 끄기</string>
+    <string name="keyboard_capture_native">Android 17 이상에서는 시스템의 기본 키보드 캡처를 사용합니다. 키보드 추가 기능이 필요하지 않습니다.</string>
 </resources>

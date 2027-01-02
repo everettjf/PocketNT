@@ -337,4 +337,13 @@
     <string name="pointer_speed_reset" formatted="false">Restabilește la 100%</string>
     <string name="bar_capture_mouse">Capturează mouse-ul</string>
     <string name="mouse_capture_on">Mouse-ul este capturat de Windows. Deschide meniul PocketNT prin atingere sau cu butonul de meniu din bara de activități pentru a schimba setarea.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Capturează tastatura</string>
+    <string name="keyboard_capture_addon">Capturează tastatura (necesită extensie)</string>
+    <string name="keyboard_addon_about">Pe Android 10–16, instalează extensia de tastatură compatibilă cu această versiune PocketNT. Deschide-o și activează serviciul în setările de accesibilitate. Tastele fizice, inclusiv Win și Alt+Tab, sunt trimise către Windows doar când ecranul său are focalizarea. Deschiderea meniului PocketNT sau schimbarea aplicației restabilește comenzile rapide Android. Aplicația principală nu include un serviciu de accesibilitate.</string>
+    <string name="keyboard_addon_open">Deschide extensia de tastatură</string>
+    <string name="keyboard_capture_enable">Activează capturarea</string>
+    <string name="keyboard_capture_disable">Dezactivează capturarea</string>
+    <string name="keyboard_capture_native">Android 17 și versiunile ulterioare folosesc capturarea nativă a tastaturii. Extensia de tastatură nu este necesară.</string>
 </resources>

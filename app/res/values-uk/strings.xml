@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">Скинути до 100%</string>
     <string name="bar_capture_mouse">Захоплення миші</string>
     <string name="mouse_capture_on">Мишу захоплено Windows. Щоб змінити налаштування, відкрийте меню PocketNT дотиком або кнопкою меню на панелі завдань.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Захоплення клавіатури</string>
+    <string name="keyboard_capture_addon">Захоплення клавіатури (потрібне доповнення)</string>
+    <string name="keyboard_addon_about">На Android 10–16 установіть доповнення клавіатури, сумісне з цією версією PocketNT. Відкрийте його та ввімкніть службу в налаштуваннях спеціальних можливостей. Фізичні клавіші, зокрема Win і Alt+Tab, передаються до Windows лише коли його екран у фокусі. Відкриття меню PocketNT або зміна застосунку повертає сполучення Android. Основний застосунок не містить служби спеціальних можливостей.</string>
+    <string name="keyboard_addon_open">Відкрити доповнення клавіатури</string>
+    <string name="keyboard_capture_enable">Увімкнути захоплення</string>
+    <string name="keyboard_capture_disable">Вимкнути захоплення</string>
+    <string name="keyboard_capture_native">Android 17 і новіші версії використовують вбудоване захоплення клавіатури. Доповнення клавіатури не потрібне.</string>
 </resources>

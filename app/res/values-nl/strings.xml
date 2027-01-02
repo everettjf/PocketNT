@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">Terugzetten naar 100%</string>
     <string name="bar_capture_mouse">Muis vastleggen</string>
     <string name="mouse_capture_on">De muis is vastgelegd door Windows. Open het PocketNT-menu met een aanraking of de menuknop op de taakbalk om de instelling te wijzigen.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Toetsenbord vastleggen</string>
+    <string name="keyboard_capture_addon">Toetsenbord vastleggen (add-on vereist)</string>
+    <string name="keyboard_addon_about">Installeer op Android 10–16 de toetsenbordadd-on die bij deze PocketNT-versie past. Open deze en schakel de service in bij de toegankelijkheidsinstellingen. Fysieke toetsen, waaronder Win en Alt+Tab, gaan alleen naar Windows wanneer het scherm de focus heeft. Open het PocketNT-menu of wissel van app om Android-sneltoetsen te herstellen. De hoofdapp bevat geen toegankelijkheidsservice.</string>
+    <string name="keyboard_addon_open">Toetsenbordadd-on openen</string>
+    <string name="keyboard_capture_enable">Vastleggen inschakelen</string>
+    <string name="keyboard_capture_disable">Vastleggen uitschakelen</string>
+    <string name="keyboard_capture_native">Android 17 en nieuwer gebruiken de ingebouwde toetsenbordvastlegging. Een toetsenbordadd-on is niet nodig.</string>
 </resources>

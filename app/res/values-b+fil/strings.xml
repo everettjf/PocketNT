@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">Ibalik sa 100%</string>
     <string name="bar_capture_mouse">I-capture ang mouse</string>
     <string name="mouse_capture_on">Naka-capture ng Windows ang mouse. Buksan ang menu ng PocketNT sa pamamagitan ng pagpindot sa screen o sa menu button sa taskbar upang baguhin ang setting.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">I-capture ang keyboard</string>
+    <string name="keyboard_capture_addon">I-capture ang keyboard (kailangan ng add-on)</string>
+    <string name="keyboard_addon_about">Sa Android 10–16, i-install ang PocketNT Keyboard Add-on na tugma sa bersyong ito ng PocketNT. Buksan ito at paganahin ang serbisyo nito sa mga setting ng Accessibility. Ipinapadala lang ang mga pisikal na key, kasama ang Win at Alt+Tab, sa Windows kapag nakatuon sa screen nito. Ibinabalik ng pagbukas ng menu ng PocketNT o paglipat ng app ang mga shortcut ng Android. Walang accessibility service ang pangunahing app.</string>
+    <string name="keyboard_addon_open">Buksan ang keyboard add-on</string>
+    <string name="keyboard_capture_enable">Paganahin ang capture</string>
+    <string name="keyboard_capture_disable">I-disable ang capture</string>
+    <string name="keyboard_capture_native">Gumagamit ang Android 17 at mas bago ng katutubong keyboard capture. Hindi kailangan ang keyboard add-on.</string>
 </resources>

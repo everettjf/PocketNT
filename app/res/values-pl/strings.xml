@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">Przywróć 100%</string>
     <string name="bar_capture_mouse">Przechwytuj mysz</string>
     <string name="mouse_capture_on">Mysz jest przechwycona przez Windows. Otwórz menu PocketNT dotykiem lub przyciskiem menu na pasku zadań, aby zmienić ustawienie.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Przechwytuj klawiaturę</string>
+    <string name="keyboard_capture_addon">Przechwytuj klawiaturę (wymaga dodatku)</string>
+    <string name="keyboard_addon_about">W Androidzie 10–16 zainstaluj dodatek klawiatury zgodny z tą wersją PocketNT. Otwórz go i włącz jego usługę w ustawieniach ułatwień dostępu. Fizyczne klawisze, w tym Win i Alt+Tab, trafiają do Windows tylko wtedy, gdy jego ekran ma fokus. Otwarcie menu PocketNT lub zmiana aplikacji przywraca skróty Androida. Główna aplikacja nie zawiera usługi ułatwień dostępu.</string>
+    <string name="keyboard_addon_open">Otwórz dodatek klawiatury</string>
+    <string name="keyboard_capture_enable">Włącz przechwytywanie</string>
+    <string name="keyboard_capture_disable">Wyłącz przechwytywanie</string>
+    <string name="keyboard_capture_native">Android 17 i nowsze używają natywnego przechwytywania klawiatury. Dodatek klawiatury nie jest potrzebny.</string>
 </resources>

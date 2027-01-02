@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">Auf 100 % zurücksetzen</string>
     <string name="bar_capture_mouse">Maus erfassen</string>
     <string name="mouse_capture_on">Die Maus wird von Windows erfasst. Öffne das PocketNT-Menü per Berührung oder über die Menütaste in der Taskleiste, um die Einstellung zu ändern.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Tastatur erfassen</string>
+    <string name="keyboard_capture_addon">Tastatur erfassen (Zusatz-App erforderlich)</string>
+    <string name="keyboard_addon_about">Installiere unter Android 10–16 die zu dieser PocketNT-Version passende Tastatur-Zusatz-App. Öffne sie und aktiviere ihren Dienst in den Bedienungshilfen. Physische Tasten einschließlich Win und Alt+Tab werden nur bei fokussierter Windows-Ansicht an Windows gesendet. Öffnen des PocketNT-Menüs oder Wechseln der App stellt Android-Tastenkürzel wieder her. Die Haupt-App enthält keinen Bedienungshilfedienst.</string>
+    <string name="keyboard_addon_open">Tastatur-Zusatz-App öffnen</string>
+    <string name="keyboard_capture_enable">Erfassung aktivieren</string>
+    <string name="keyboard_capture_disable">Erfassung deaktivieren</string>
+    <string name="keyboard_capture_native">Android 17 und neuer verwenden die native Tastaturerfassung. Die Tastatur-Zusatz-App ist nicht erforderlich.</string>
 </resources>

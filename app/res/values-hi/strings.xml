@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">100% पर रीसेट करें</string>
     <string name="bar_capture_mouse">माउस कैप्चर करें</string>
     <string name="mouse_capture_on">माउस Windows द्वारा कैप्चर किया गया है। सेटिंग बदलने के लिए स्क्रीन छूकर या टास्कबार के मेनू बटन से PocketNT मेनू खोलें।</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">कीबोर्ड कैप्चर करें</string>
+    <string name="keyboard_capture_addon">कीबोर्ड कैप्चर करें (ऐड-ऑन आवश्यक)</string>
+    <string name="keyboard_addon_about">Android 10–16 में, इस PocketNT संस्करण से मेल खाने वाला PocketNT कीबोर्ड ऐड-ऑन इंस्टॉल करें। इसे खोलें और सुलभता सेटिंग में इसकी सेवा सक्षम करें। Win और Alt+Tab सहित भौतिक कुंजियाँ केवल Windows स्क्रीन पर फ़ोकस होने पर Windows को भेजी जाती हैं। PocketNT मेनू खोलने या ऐप बदलने पर Android शॉर्टकट वापस काम करते हैं। मुख्य ऐप में कोई सुलभता सेवा नहीं है।</string>
+    <string name="keyboard_addon_open">कीबोर्ड ऐड-ऑन खोलें</string>
+    <string name="keyboard_capture_enable">कैप्चर सक्षम करें</string>
+    <string name="keyboard_capture_disable">कैप्चर अक्षम करें</string>
+    <string name="keyboard_capture_native">Android 17 और नए संस्करण सिस्टम के मूल कीबोर्ड कैप्चर का उपयोग करते हैं। कीबोर्ड ऐड-ऑन आवश्यक नहीं है।</string>
 </resources>

@@ -632,7 +632,7 @@ final class ExternalOutput {
      * that is new goes there, and on the link's thread. Drawn by the view, all of a frame went to the GPU whenever a part
      * of it was new: at 4K that took several frames of the display, in which the main thread could not move the pointer.
      */
-    private final class ExternalDisplayView extends View implements SurfaceHolder.Callback {
+    private final class ExternalDisplayView extends View implements SurfaceHolder.Callback, KeyboardAddon.Target {
         final SurfaceView picture;
         private final Object drawing = new Object();
         private int pictureW, pictureH;  // of the surface, 0 while there is none
@@ -657,6 +657,7 @@ final class ExternalOutput {
             picture = new SurfaceView(ctx);
             picture.getHolder().setFormat(PixelFormat.RGBX_8888);
             picture.getHolder().addCallback(this);
+            KeyboardAddon.watch(this);
             setFocusable(true);
             setFocusableInTouchMode(true);
             // Hide Android's system pointer over the external display so our Windows cursor is the single cursor.
@@ -1101,6 +1102,18 @@ final class ExternalOutput {
             if (link != null && PanelView.handleKeyUp(link, held, keyCode)) return true;
             return super.onKeyUp(keyCode, event);
         }
+
+        @Override public boolean acceptsAddonKeys() { return session.link() != null; }
+
+        @Override public boolean addonKey(KeyEvent event) {
+            Link link = session.link();
+            if (link == null || !PanelView.fromKeyboard(event)) return false;
+            return event.getAction() == KeyEvent.ACTION_DOWN
+                    ? PanelView.handleKeyDown(link, held, event.getKeyCode(), event)
+                    : event.getAction() == KeyEvent.ACTION_UP && PanelView.handleKeyUp(link, held, event.getKeyCode());
+        }
+
+        @Override public void releaseAddonKeys() { releaseKeys(); }
 
         void releaseKeys() {
             Link link = session.link();

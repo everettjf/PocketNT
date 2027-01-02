@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketNT 键盘附加组件</string>
+    <string name="about">为 Android 10–16 上的 PocketNT 提供可选的外接键盘捕获，包括 Win 和 Alt+Tab。需要安装使用相同密钥签名且支持此组件的 PocketNT 构建。请在无障碍设置中手动启用服务。仅在 Windows 视图获得焦点时发送按键；打开 PocketNT 菜单或切换应用后恢复 Android 快捷键。支持长按重复输入。不读取屏幕内容，不保存按键，也不通过网络发送。可随时停用服务以停止捕获。Android 17 使用原生键盘捕获。</string>
+    <string name="enable">打开无障碍设置</string>
+    <string name="disable">停用键盘捕获</string>
+    <string name="enabled">键盘服务已启用</string>
+    <string name="disabled">键盘服务未启用</string>
+</resources>

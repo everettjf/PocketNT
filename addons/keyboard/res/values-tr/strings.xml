@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketNT Klavye Eklentisi</string>
+    <string name="about">Android 10–16 üzerinde PocketNT için Win ve Alt+Tab dahil isteğe bağlı fiziksel klavye yakalama. Aynı anahtarla imzalanmış uyumlu bir PocketNT derlemesi gerektirir. Bu hizmeti Erişilebilirlik ayarlarında elle etkinleştirin. Tuşlar yalnızca Windows görünümü odaktayken gönderilir; PocketNT menüsünü açmak veya uygulama değiştirmek Android kısayollarını geri getirir. Uzun basışlar girişi tekrarlar. Ekran içeriği okunmaz ve tuşlar kaydedilmez veya ağ üzerinden gönderilmez. Yakalamayı durdurmak için hizmeti istediğiniz zaman devre dışı bırakın. Android 17 bunun yerine yerel klavye yakalamayı kullanır.</string>
+    <string name="enable">Erişilebilirlik ayarlarını aç</string>
+    <string name="disable">Klavye yakalamayı devre dışı bırak</string>
+    <string name="enabled">Klavye hizmeti etkin</string>
+    <string name="disabled">Klavye hizmeti devre dışı</string>
+</resources>

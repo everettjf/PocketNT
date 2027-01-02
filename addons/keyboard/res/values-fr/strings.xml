@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Module de clavier PocketNT</string>
+    <string name="about">Capture facultative du clavier physique pour PocketNT sous Android 10–16, y compris Win et Alt+Tab. Nécessite une version compatible de PocketNT signée avec la même clé. Activez ce service manuellement dans les paramètres d’accessibilité. Les touches sont transmises uniquement lorsque la vue Windows a le focus ; ouvrir le menu PocketNT ou changer d’application rétablit les raccourcis Android. Les appuis longs répètent la saisie. Le contenu de l’écran n’est pas lu et les touches ne sont ni enregistrées ni envoyées sur le réseau. Désactivez le service à tout moment pour arrêter la capture. Android 17 utilise la capture native du clavier.</string>
+    <string name="enable">Ouvrir les paramètres d’accessibilité</string>
+    <string name="disable">Désactiver la capture du clavier</string>
+    <string name="enabled">Service de clavier activé</string>
+    <string name="disabled">Service de clavier désactivé</string>
+</resources>

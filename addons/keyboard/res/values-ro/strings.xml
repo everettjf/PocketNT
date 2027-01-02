@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Extensie de tastatură PocketNT</string>
+    <string name="about">Capturare opțională a tastaturii fizice pentru PocketNT pe Android 10–16, inclusiv Win și Alt+Tab. Necesită o versiune compatibilă PocketNT semnată cu aceeași cheie. Activează manual acest serviciu în setările de accesibilitate. Tastele sunt trimise doar când vizualizarea Windows are focalizarea; deschiderea meniului PocketNT sau schimbarea aplicației restabilește comenzile rapide Android. Apăsarea lungă repetă introducerea. Conținutul ecranului nu este citit, iar tastele nu sunt stocate sau trimise prin rețea. Dezactivează serviciul oricând pentru a opri capturarea. Android 17 folosește capturarea nativă a tastaturii.</string>
+    <string name="enable">Deschide setările de accesibilitate</string>
+    <string name="disable">Dezactivează capturarea tastaturii</string>
+    <string name="enabled">Serviciul de tastatură este activat</string>
+    <string name="disabled">Serviciul de tastatură este dezactivat</string>
+</resources>

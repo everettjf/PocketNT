@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">Rétablir à 100 %</string>
     <string name="bar_capture_mouse">Capturer la souris</string>
     <string name="mouse_capture_on">La souris est capturée par Windows. Ouvrez le menu PocketNT en touchant l’écran ou avec le bouton de menu de la barre des tâches pour modifier ce réglage.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Capturer le clavier</string>
+    <string name="keyboard_capture_addon">Capturer le clavier (module requis)</string>
+    <string name="keyboard_addon_about">Sous Android 10–16, installez le module de clavier compatible avec cette version de PocketNT. Ouvrez-le et activez son service dans les paramètres d’accessibilité. Les touches physiques, dont Win et Alt+Tab, sont envoyées à Windows uniquement lorsque sa vue a le focus. Ouvrir le menu PocketNT ou changer d’application rétablit les raccourcis Android. L’application principale ne contient aucun service d’accessibilité.</string>
+    <string name="keyboard_addon_open">Ouvrir le module de clavier</string>
+    <string name="keyboard_capture_enable">Activer la capture</string>
+    <string name="keyboard_capture_disable">Désactiver la capture</string>
+    <string name="keyboard_capture_native">Android 17 et les versions ultérieures utilisent la capture native du clavier. Aucun module de clavier n’est nécessaire.</string>
 </resources>

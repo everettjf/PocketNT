@@ -337,4 +337,13 @@
     <string name="pointer_speed_reset" formatted="false">Redefinir para 100%</string>
     <string name="bar_capture_mouse">Capturar mouse</string>
     <string name="mouse_capture_on">O mouse está sendo capturado pelo Windows. Abra o menu do PocketNT com um toque ou pelo botão de menu da barra de tarefas para alterar a configuração.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Capturar teclado</string>
+    <string name="keyboard_capture_addon">Capturar teclado (requer complemento)</string>
+    <string name="keyboard_addon_about">No Android 10–16, instale o complemento de teclado compatível com esta versão do PocketNT. Abra-o e ative seu serviço nas configurações de acessibilidade. As teclas físicas, incluindo Win e Alt+Tab, só são enviadas ao Windows quando sua tela está em foco. Abrir o menu do PocketNT ou mudar de aplicativo restaura os atalhos do Android. O aplicativo principal não inclui um serviço de acessibilidade.</string>
+    <string name="keyboard_addon_open">Abrir complemento de teclado</string>
+    <string name="keyboard_capture_enable">Ativar captura</string>
+    <string name="keyboard_capture_disable">Desativar captura</string>
+    <string name="keyboard_capture_native">O Android 17 e versões posteriores usam a captura nativa do teclado. O complemento de teclado não é necessário.</string>
 </resources>

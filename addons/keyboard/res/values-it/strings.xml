@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Componente tastiera PocketNT</string>
+    <string name="about">Acquisizione facoltativa della tastiera fisica per PocketNT su Android 10–16, inclusi Win e Alt+Tab. Richiede una versione compatibile di PocketNT firmata con la stessa chiave. Attiva manualmente questo servizio nelle impostazioni di accessibilità. I tasti vengono inviati solo quando la vista Windows ha il focus; aprire il menu PocketNT o cambiare app ripristina le scorciatoie Android. La pressione prolungata ripete l’inserimento. Il contenuto dello schermo non viene letto e i tasti non vengono memorizzati né inviati in rete. Disattiva il servizio in qualsiasi momento per interrompere l’acquisizione. Android 17 usa invece l’acquisizione nativa della tastiera.</string>
+    <string name="enable">Apri impostazioni di accessibilità</string>
+    <string name="disable">Disattiva acquisizione tastiera</string>
+    <string name="enabled">Servizio tastiera attivo</string>
+    <string name="disabled">Servizio tastiera disattivato</string>
+</resources>

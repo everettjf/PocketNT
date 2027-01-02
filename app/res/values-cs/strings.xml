@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">Obnovit na 100 %</string>
     <string name="bar_capture_mouse">Zachytávat myš</string>
     <string name="mouse_capture_on">Myš je zachycena ve Windows. Nastavení změníte otevřením nabídky PocketNT dotykem nebo tlačítkem nabídky na hlavním panelu.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Zachytávat klávesnici</string>
+    <string name="keyboard_capture_addon">Zachytávat klávesnici (vyžaduje doplněk)</string>
+    <string name="keyboard_addon_about">V Androidu 10–16 nainstalujte doplněk klávesnice PocketNT odpovídající této verzi PocketNT. Pak jej otevřete a povolte jeho službu v nastavení přístupnosti. Klávesy fyzické klávesnice včetně Win a Alt+Tab předává do Windows pouze při zaměření jeho obrazovky. Otevření nabídky PocketNT nebo přepnutí aplikace obnoví zkratky Androidu. Hlavní aplikace neobsahuje službu přístupnosti.</string>
+    <string name="keyboard_addon_open">Otevřít doplněk klávesnice</string>
+    <string name="keyboard_capture_enable">Povolit zachytávání</string>
+    <string name="keyboard_capture_disable">Zakázat zachytávání</string>
+    <string name="keyboard_capture_native">Android 17 a novější používá nativní zachytávání klávesnice. Doplněk klávesnice není potřeba.</string>
 </resources>

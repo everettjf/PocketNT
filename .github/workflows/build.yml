@@ -36,6 +36,15 @@ jobs:
         with:
           fetch-depth: 2  # a pull request is checked out as merged: the first parent is what it goes into
       - run: python3 scripts/check_tree.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Keyboard add-on host regressions
+        run: |
+          python3 tests/android/test_keyboard_addon.py
+          python3 tests/android/test_keyboard_transport.py
+          python3 tests/android/test_keyboard_release_delivery.py
       - run: python3 scripts/issue_title.py --test
       - run: for f in scripts/*.sh linux/*.sh macos/*.sh scripts/local/macos/adb; do bash -n "$f" || exit 1; done
       - run: python3 -m compileall -q scripts
@@ -108,10 +117,16 @@ jobs:
             -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Android Debug"
       - name: Build
         run: ./scripts/build_apk.sh
+      - name: Build the optional keyboard add-on with the same debug key
+        run: POCKETNT_KEYSTORE="$HOME/.android/debug.keystore" python3 scripts/build_keyboard_addon.py
       - uses: actions/upload-artifact@v4
         with:
           name: PocketNT-debug
           path: build-apk/PocketNT.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketNT-keyboard-addon-debug
+          path: build-keyboard-addon/PocketNT-keyboard-addon.apk
       - uses: actions/upload-artifact@v4
         with:
           name: kernel-arm64

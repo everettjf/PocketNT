@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketNT キーボードアドオン</string>
+    <string name="about">Android 10–16 の PocketNT で Win や Alt+Tab を含む物理キーボード入力をキャプチャする任意のアドオンです。同じ鍵で署名された互換性のある PocketNT が必要です。ユーザー補助設定でこのサービスを手動で有効にしてください。Windows 画面にフォーカスがある間だけキーを送信します。PocketNT メニューを開くか別のアプリに切り替えると Android のショートカットに戻ります。長押しによる繰り返し入力に対応します。画面の内容は読み取らず、キーを保存したりネットワークで送信したりしません。サービスを無効にするといつでもキャプチャを停止できます。Android 17 ではシステム標準のキーボードキャプチャを使用します。</string>
+    <string name="enable">ユーザー補助設定を開く</string>
+    <string name="disable">キーボードキャプチャを無効にする</string>
+    <string name="enabled">キーボードサービスは有効です</string>
+    <string name="disabled">キーボードサービスは無効です</string>
+</resources>

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Add-on Keyboard PocketNT</string>
+    <string name="about">Penangkapan keyboard fisik opsional untuk PocketNT pada Android 10–16, termasuk Win dan Alt+Tab. Memerlukan versi PocketNT yang kompatibel dan ditandatangani dengan kunci yang sama. Aktifkan layanan ini secara manual di setelan Aksesibilitas. Tombol hanya dikirim saat tampilan Windows memiliki fokus; membuka menu PocketNT atau beralih aplikasi memulihkan pintasan Android. Menahan tombol akan mengulang input. Konten layar tidak dibaca, dan tombol tidak disimpan atau dikirim melalui jaringan. Nonaktifkan layanan kapan saja untuk menghentikan penangkapan. Android 17 menggunakan penangkapan keyboard bawaan.</string>
+    <string name="enable">Buka setelan Aksesibilitas</string>
+    <string name="disable">Nonaktifkan penangkapan keyboard</string>
+    <string name="enabled">Layanan keyboard aktif</string>
+    <string name="disabled">Layanan keyboard nonaktif</string>
+</resources>

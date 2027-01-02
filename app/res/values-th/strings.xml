@@ -337,4 +337,13 @@
     <string name="pointer_speed_reset" formatted="false">รีเซ็ตเป็น 100%</string>
     <string name="bar_capture_mouse">จับเมาส์</string>
     <string name="mouse_capture_on">Windows กำลังจับเมาส์อยู่ หากต้องการเปลี่ยนการตั้งค่า ให้เปิดเมนู PocketNT ด้วยการสัมผัสหรือปุ่มเมนูบนแถบงาน</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">จับแป้นพิมพ์</string>
+    <string name="keyboard_capture_addon">จับแป้นพิมพ์ (ต้องมีส่วนเสริม)</string>
+    <string name="keyboard_addon_about">ใน Android 10–16 ให้ติดตั้งส่วนเสริมแป้นพิมพ์ที่ตรงกับ PocketNT รุ่นนี้ จากนั้นเปิดส่วนเสริมและเปิดบริการในการตั้งค่าการช่วยเหลือพิเศษ ปุ่มจริงรวมถึง Win และ Alt+Tab จะส่งไปยัง Windows เฉพาะเมื่อหน้าจอมีโฟกัส การเปิดเมนู PocketNT หรือสลับแอปจะคืนปุ่มลัด Android แอปหลักไม่มีบริการการช่วยเหลือพิเศษ</string>
+    <string name="keyboard_addon_open">เปิดส่วนเสริมแป้นพิมพ์</string>
+    <string name="keyboard_capture_enable">เปิดการจับ</string>
+    <string name="keyboard_capture_disable">ปิดการจับ</string>
+    <string name="keyboard_capture_native">Android 17 ขึ้นไปใช้การจับแป้นพิมพ์ของระบบ ไม่จำเป็นต้องมีส่วนเสริมแป้นพิมพ์</string>
 </resources>

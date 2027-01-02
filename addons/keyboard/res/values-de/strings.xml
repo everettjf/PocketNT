@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketNT-Tastatur-Zusatz-App</string>
+    <string name="about">Optionale Erfassung physischer Tastaturen für PocketNT unter Android 10–16, einschließlich Win und Alt+Tab. Erfordert eine kompatible PocketNT-Version, die mit demselben Schlüssel signiert ist. Aktiviere diesen Dienst manuell in den Bedienungshilfen. Tasten werden nur bei fokussierter Windows-Ansicht gesendet; das Öffnen des PocketNT-Menüs oder Wechseln der App stellt Android-Tastenkürzel wieder her. Langes Drücken wiederholt die Eingabe. Bildschirminhalte werden nicht gelesen, und Tasten werden weder gespeichert noch über das Netzwerk gesendet. Deaktiviere den Dienst jederzeit, um die Erfassung zu beenden. Android 17 verwendet stattdessen die native Tastaturerfassung.</string>
+    <string name="enable">Bedienungshilfen öffnen</string>
+    <string name="disable">Tastaturerfassung deaktivieren</string>
+    <string name="enabled">Tastaturdienst aktiviert</string>
+    <string name="disabled">Tastaturdienst deaktiviert</string>
+</resources>

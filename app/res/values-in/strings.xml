@@ -347,4 +347,13 @@
     <string name="pointer_speed_reset" formatted="false">Atur ulang ke 100%</string>
     <string name="bar_capture_mouse">Tangkap mouse</string>
     <string name="mouse_capture_on">Mouse ditangkap oleh Windows. Buka menu PocketNT dengan sentuhan atau tombol menu di taskbar untuk mengubah setelan.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Tangkap keyboard</string>
+    <string name="keyboard_capture_addon">Tangkap keyboard (perlu add-on)</string>
+    <string name="keyboard_addon_about">Pada Android 10–16, instal add-on keyboard yang cocok dengan versi PocketNT ini. Buka add-on dan aktifkan layanannya di setelan Aksesibilitas. Tombol fisik, termasuk Win dan Alt+Tab, hanya dikirim ke Windows saat layarnya memiliki fokus. Membuka menu PocketNT atau beralih aplikasi memulihkan pintasan Android. Aplikasi utama tidak menyertakan layanan aksesibilitas.</string>
+    <string name="keyboard_addon_open">Buka add-on keyboard</string>
+    <string name="keyboard_capture_enable">Aktifkan penangkapan</string>
+    <string name="keyboard_capture_disable">Nonaktifkan penangkapan</string>
+    <string name="keyboard_capture_native">Android 17 dan yang lebih baru menggunakan penangkapan keyboard bawaan. Add-on keyboard tidak diperlukan.</string>
 </resources>

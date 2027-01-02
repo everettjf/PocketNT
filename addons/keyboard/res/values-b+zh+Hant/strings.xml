@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketNT 鍵盤附加元件</string>
+    <string name="about">為 Android 10–16 上的 PocketNT 提供可選的實體鍵盤擷取，包括 Win 和 Alt+Tab。需要安裝使用相同金鑰簽署且支援此元件的 PocketNT 建置版本。請在無障礙設定中手動啟用服務。僅在 Windows 視圖取得焦點時傳送按鍵；開啟 PocketNT 選單或切換應用程式後恢復 Android 快捷鍵。支援長按重複輸入。不讀取螢幕內容，不儲存按鍵，也不透過網路傳送。可隨時停用服務以停止擷取。Android 17 使用原生鍵盤擷取。</string>
+    <string name="enable">開啟無障礙設定</string>
+    <string name="disable">停用鍵盤擷取</string>
+    <string name="enabled">鍵盤服務已啟用</string>
+    <string name="disabled">鍵盤服務未啟用</string>
+</resources>

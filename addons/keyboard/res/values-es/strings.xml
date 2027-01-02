@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Complemento de teclado de PocketNT</string>
+    <string name="about">Captura opcional del teclado físico para PocketNT en Android 10–16, incluidas Win y Alt+Tab. Requiere una versión compatible de PocketNT firmada con la misma clave. Activa este servicio manualmente en los ajustes de accesibilidad. Las teclas solo se envían cuando la vista de Windows tiene el foco; abrir el menú de PocketNT o cambiar de aplicación restaura los atajos de Android. Las pulsaciones largas se repiten. No se lee el contenido de la pantalla ni se almacenan o envían las teclas por la red. Desactiva el servicio en cualquier momento para detener la captura. Android 17 utiliza la captura nativa del teclado.</string>
+    <string name="enable">Abrir ajustes de accesibilidad</string>
+    <string name="disable">Desactivar captura del teclado</string>
+    <string name="enabled">Servicio de teclado activado</string>
+    <string name="disabled">Servicio de teclado desactivado</string>
+</resources>

@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">Tetapkan semula kepada 100%</string>
     <string name="bar_capture_mouse">Tangkap tetikus</string>
     <string name="mouse_capture_on">Tetikus ditangkap oleh Windows. Buka menu PocketNT dengan sentuhan atau butang menu pada bar tugas untuk menukar tetapan.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Tangkap papan kekunci</string>
+    <string name="keyboard_capture_addon">Tangkap papan kekunci (perlukan tambahan)</string>
+    <string name="keyboard_addon_about">Pada Android 10–16, pasang tambahan papan kekunci yang sepadan dengan versi PocketNT ini. Bukanya dan dayakan perkhidmatannya dalam tetapan Kebolehcapaian. Kekunci fizikal, termasuk Win dan Alt+Tab, dihantar ke Windows hanya apabila skrinnya mempunyai fokus. Membuka menu PocketNT atau bertukar aplikasi memulihkan pintasan Android. Aplikasi utama tidak mengandungi perkhidmatan kebolehcapaian.</string>
+    <string name="keyboard_addon_open">Buka tambahan papan kekunci</string>
+    <string name="keyboard_capture_enable">Dayakan tangkapan</string>
+    <string name="keyboard_capture_disable">Lumpuhkan tangkapan</string>
+    <string name="keyboard_capture_native">Android 17 dan lebih baharu menggunakan tangkapan papan kekunci asli. Tambahan papan kekunci tidak diperlukan.</string>
 </resources>

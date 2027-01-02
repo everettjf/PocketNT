@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">Ripristina al 100%</string>
     <string name="bar_capture_mouse">Acquisisci mouse</string>
     <string name="mouse_capture_on">Il mouse è acquisito da Windows. Apri il menu PocketNT con un tocco o con il pulsante del menu sulla barra delle applicazioni per cambiare l’impostazione.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Acquisisci tastiera</string>
+    <string name="keyboard_capture_addon">Acquisisci tastiera (richiede componente aggiuntivo)</string>
+    <string name="keyboard_addon_about">Su Android 10–16, installa il componente tastiera compatibile con questa versione di PocketNT. Aprilo e attiva il suo servizio nelle impostazioni di accessibilità. I tasti fisici, inclusi Win e Alt+Tab, vengono inviati a Windows solo quando la sua schermata ha il focus. Aprire il menu PocketNT o cambiare app ripristina le scorciatoie Android. L’app principale non include un servizio di accessibilità.</string>
+    <string name="keyboard_addon_open">Apri componente tastiera</string>
+    <string name="keyboard_capture_enable">Attiva acquisizione</string>
+    <string name="keyboard_capture_disable">Disattiva acquisizione</string>
+    <string name="keyboard_capture_native">Android 17 e versioni successive usano l’acquisizione nativa della tastiera. Il componente aggiuntivo non è necessario.</string>
 </resources>

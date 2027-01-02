@@ -43,7 +43,7 @@ import java.util.function.IntUnaryOperator;
  * the right button. Two fingers scroll, and zoom. A mouse, a pen and a keyboard work as on a PC. Text
  * an input method is still composing is drawn at the caret; where no caret is known, Windows gets it as it comes.
  */
-final class PanelView extends View {
+final class PanelView extends View implements KeyboardAddon.Target {
     private Link link;
     private Runnable touched = () -> { };
     private Runnable threeFingerTap = () -> { };
@@ -71,6 +71,7 @@ final class PanelView extends View {
 
     PanelView(Context ctx) {
         super(ctx);
+        KeyboardAddon.watch(this);
         fling = new OverScroller(ctx);
         slop = ViewConfiguration.get(ctx).getScaledTouchSlop();
         mouseMode = ctx.getSharedPreferences("app", Context.MODE_PRIVATE).getBoolean("mouse mode", false);
@@ -2020,6 +2021,20 @@ final class PanelView extends View {
             }
         };
     }
+
+    @Override public boolean acceptsAddonKeys() {
+        return link != null && getContext() instanceof PanelActivity
+                && ((PanelActivity) getContext()).acceptsAddonKeys();
+    }
+
+    @Override public boolean addonKey(KeyEvent event) {
+        if (!fromKeyboard(event) || link == null) return false;
+        return event.getAction() == KeyEvent.ACTION_DOWN
+                ? handleKeyDown(link, held, event.getKeyCode(), event)
+                : event.getAction() == KeyEvent.ACTION_UP && handleKeyUp(link, held, event.getKeyCode());
+    }
+
+    @Override public void releaseAddonKeys() { if (link != null) releaseKeys(); }
 
     private final Map<Integer, Integer> held = new TreeMap<>();  // Android's code and the key that is down
 

@@ -535,3 +535,7 @@ cancel leaves it unchanged. It applies to captured mice/trackpads, the touch-scr
 mouse movement on an external display. Direct touch positions, uncaptured absolute mouse positions,
 scrolling and buttons keep their existing behavior. Test the same relative mouse displacement at 50%,
 100% and 200%, check saved settings after restarting the app, and check cancel and reset.
+
+## Optional keyboard companion
+
+The separately installed [keyboard add-on](../addons/keyboard/README.md) provides user-enabled accessibility keyboard capture on Android 10?16. Only the companion declares the accessibility service; the main app exposes a same-signature, focused-view transport. Both APKs must use the same signing certificate. An unmodified official APK cannot receive companion events.

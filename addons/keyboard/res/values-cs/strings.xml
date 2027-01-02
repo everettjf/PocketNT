@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Doplněk klávesnice PocketNT</string>
+    <string name="about">Volitelné zachytávání fyzické klávesnice pro PocketNT na Androidu 10–16, včetně Win a Alt+Tab. Vyžaduje kompatibilní sestavení PocketNT podepsané stejným klíčem. Tuto službu povolte ručně v nastavení přístupnosti. Klávesy se předávají pouze při zaměření zobrazení Windows; otevření nabídky PocketNT nebo přepnutí aplikace obnoví zkratky Androidu. Dlouhé stisknutí se opakuje. Obsah obrazovky se nečte a klávesy se neukládají ani neodesílají po síti. Zachytávání můžete kdykoli zastavit zakázáním služby. Android 17 místo toho používá nativní zachytávání klávesnice.</string>
+    <string name="enable">Otevřít nastavení přístupnosti</string>
+    <string name="disable">Zakázat zachytávání klávesnice</string>
+    <string name="enabled">Služba klávesnice je povolena</string>
+    <string name="disabled">Služba klávesnice je zakázána</string>
+</resources>

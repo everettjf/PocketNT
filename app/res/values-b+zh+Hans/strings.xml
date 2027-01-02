@@ -390,4 +390,13 @@
 
     <string name="bar_capture_mouse">捕获鼠标</string>
     <string name="mouse_capture_on">鼠标已由 Windows 捕获。触摸屏幕或点击任务栏菜单按钮打开 PocketNT 菜单，即可更改设置。</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">捕获键盘</string>
+    <string name="keyboard_capture_addon">捕获键盘（需要附加组件）</string>
+    <string name="keyboard_addon_about">Android 10–16 需要安装与当前 PocketNT 匹配的“PocketNT 键盘附加组件”，然后打开组件，在无障碍设置中启用其服务。仅在 Windows 画面获得焦点时，将外接键盘按键（包括 Win 和 Alt+Tab）传给 Windows。打开 PocketNT 菜单或切换应用后恢复 Android 快捷键。主应用不包含无障碍服务。</string>
+    <string name="keyboard_addon_open">打开键盘附加组件</string>
+    <string name="keyboard_capture_enable">启用捕获</string>
+    <string name="keyboard_capture_disable">停用捕获</string>
+    <string name="keyboard_capture_native">Android 17 及更高版本使用系统原生键盘捕获，无需安装键盘附加组件。</string>
 </resources>

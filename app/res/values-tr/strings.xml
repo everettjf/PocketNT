@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">100% değerine sıfırla</string>
     <string name="bar_capture_mouse">Fareyi yakala</string>
     <string name="mouse_capture_on">Fare Windows tarafından yakalanıyor. Ayarı değiştirmek için dokunarak veya görev çubuğundaki menü düğmesiyle PocketNT menüsünü açın.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Klavyeyi yakala</string>
+    <string name="keyboard_capture_addon">Klavyeyi yakala (eklenti gerekli)</string>
+    <string name="keyboard_addon_about">Android 10–16 üzerinde, bu PocketNT sürümüyle uyumlu klavye eklentisini yükleyin. Eklentiyi açıp Erişilebilirlik ayarlarında hizmetini etkinleştirin. Win ve Alt+Tab dahil fiziksel tuşlar yalnızca Windows ekranı odaktayken Windows’a gönderilir. PocketNT menüsünü açmak veya uygulama değiştirmek Android kısayollarını geri getirir. Ana uygulama erişilebilirlik hizmeti içermez.</string>
+    <string name="keyboard_addon_open">Klavye eklentisini aç</string>
+    <string name="keyboard_capture_enable">Yakalamayı etkinleştir</string>
+    <string name="keyboard_capture_disable">Yakalamayı devre dışı bırak</string>
+    <string name="keyboard_capture_native">Android 17 ve sonraki sürümler yerel klavye yakalamayı kullanır. Klavye eklentisi gerekmez.</string>
 </resources>

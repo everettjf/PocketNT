@@ -369,4 +369,13 @@
     <string name="pointer_speed_reset" formatted="false">Сбросить до 100%</string>
     <string name="bar_capture_mouse">Захват мыши</string>
     <string name="mouse_capture_on">Мышь захвачена Windows. Чтобы изменить настройку, откройте меню PocketNT касанием или кнопкой меню на панели задач.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Захват клавиатуры</string>
+    <string name="keyboard_capture_addon">Захват клавиатуры (нужно дополнение)</string>
+    <string name="keyboard_addon_about">В Android 10–16 установите дополнение клавиатуры, совместимое с этой версией PocketNT. Откройте его и включите службу в настройках специальных возможностей. Физические клавиши, включая Win и Alt+Tab, передаются в Windows только когда его экран в фокусе. Открытие меню PocketNT или переключение приложения возвращает сочетания Android. Основное приложение не содержит службы специальных возможностей.</string>
+    <string name="keyboard_addon_open">Открыть дополнение клавиатуры</string>
+    <string name="keyboard_capture_enable">Включить захват</string>
+    <string name="keyboard_capture_disable">Выключить захват</string>
+    <string name="keyboard_capture_native">Android 17 и более новые версии используют встроенный захват клавиатуры. Дополнение клавиатуры не требуется.</string>
 </resources>

@@ -270,6 +270,7 @@ abstract class PanelActivity extends Activity implements Link.Listener {
     // ---- A mouse or trackpad for Windows alone ----
 
     private TextView captureButton;
+    private TextView keyboardCaptureButton;
     private TextView keysButton;  // the same for a keyboard with keys: its letters do not go to Android's input method first
     private boolean held;  // a game turns its view with the mouse, which would stop at the edge of the screen
 
@@ -284,6 +285,10 @@ abstract class PanelActivity extends Activity implements Link.Listener {
         MouseCapture.match(panel, on);
         if (pointerSpeedButton != null)
             pointerSpeedButton.setText(getString(R.string.pointer_speed, MouseCapture.speedPercent(this)));
+        if (keyboardCaptureButton != null) {
+            int label = Build.VERSION.SDK_INT >= 37 ? R.string.bar_capture_keyboard : R.string.keyboard_capture_addon;
+            keyboardCaptureButton.setText((KeyboardAddon.active(this) ? "\u2713 " : "") + getString(label));
+        }
         if (captureButton == null) return;
         final boolean keys = getSharedPreferences("app", MODE_PRIVATE).getBoolean("keys_windows", false);
         panel.keysForWindows(keys);
@@ -320,6 +325,8 @@ abstract class PanelActivity extends Activity implements Link.Listener {
     };
 
     protected void addCaptureButton() {
+        keyboardCaptureButton = barButton(R.string.keyboard_capture_addon, R.drawable.ic_menu_keyboard,
+                () -> KeyboardAddon.show(this));
         captureButton = barButton(R.string.bar_capture_mouse, R.drawable.ic_menu_capture, () -> {
             boolean on = !wantsCapture();
             MouseCapture.choose(this, on, held || isExternalOutputActive());
@@ -666,6 +673,10 @@ abstract class PanelActivity extends Activity implements Link.Listener {
     }
 
     // ---- The panel ----
+
+    boolean acceptsAddonKeys() {
+        return bar != null && bar.getVisibility() != View.VISIBLE && link() != null;
+    }
 
     protected void showPanel() {
         captureKeys();

@@ -347,4 +347,13 @@
     <string name="pointer_speed_reset" formatted="false">重設為 100%</string>
     <string name="bar_capture_mouse">擷取滑鼠</string>
     <string name="mouse_capture_on">Windows 已擷取滑鼠。請透過觸控或工作列的選單按鈕開啟 PocketNT 選單來變更設定。</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">擷取鍵盤</string>
+    <string name="keyboard_capture_addon">擷取鍵盤（需要附加元件）</string>
+    <string name="keyboard_addon_about">Android 10–16 需要安裝與目前 PocketNT 相符的「PocketNT 鍵盤附加元件」，然後開啟元件，在無障礙設定中啟用其服務。僅在 Windows 畫面取得焦點時，將實體鍵盤按鍵（包括 Win 和 Alt+Tab）傳送至 Windows。開啟 PocketNT 選單或切換應用程式後恢復 Android 快捷鍵。主應用程式不包含無障礙服務。</string>
+    <string name="keyboard_addon_open">開啟鍵盤附加元件</string>
+    <string name="keyboard_capture_enable">啟用擷取</string>
+    <string name="keyboard_capture_disable">停用擷取</string>
+    <string name="keyboard_capture_native">Android 17 及更新版本使用系統原生鍵盤擷取，無需安裝鍵盤附加元件。</string>
 </resources>

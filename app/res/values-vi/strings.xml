@@ -339,4 +339,13 @@
     <string name="pointer_speed_reset" formatted="false">Đặt lại về 100%</string>
     <string name="bar_capture_mouse">Thu giữ chuột</string>
     <string name="mouse_capture_on">Chuột đang được Windows thu giữ. Mở menu PocketNT bằng thao tác chạm hoặc nút menu trên thanh tác vụ để đổi cài đặt.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Thu giữ bàn phím</string>
+    <string name="keyboard_capture_addon">Thu giữ bàn phím (cần tiện ích bổ sung)</string>
+    <string name="keyboard_addon_about">Trên Android 10–16, hãy cài tiện ích bàn phím tương thích với phiên bản PocketNT này. Mở tiện ích và bật dịch vụ trong cài đặt Trợ năng. Các phím vật lý, gồm Win và Alt+Tab, chỉ được gửi đến Windows khi màn hình có tiêu điểm. Mở menu PocketNT hoặc chuyển ứng dụng sẽ khôi phục phím tắt Android. Ứng dụng chính không chứa dịch vụ trợ năng.</string>
+    <string name="keyboard_addon_open">Mở tiện ích bàn phím</string>
+    <string name="keyboard_capture_enable">Bật thu giữ</string>
+    <string name="keyboard_capture_disable">Tắt thu giữ</string>
+    <string name="keyboard_capture_native">Android 17 trở lên sử dụng tính năng thu giữ bàn phím của hệ thống. Không cần tiện ích bàn phím.</string>
 </resources>

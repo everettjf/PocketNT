@@ -363,4 +363,13 @@
     <string name="pointer_speed_reset" formatted="false">إعادة الضبط إلى 100%</string>
     <string name="bar_capture_mouse">التقاط الفأرة</string>
     <string name="mouse_capture_on">يلتقط Windows الفأرة. افتح قائمة PocketNT باللمس أو بزر القائمة في شريط المهام لتغيير الإعداد.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">التقاط لوحة المفاتيح</string>
+    <string name="keyboard_capture_addon">التقاط لوحة المفاتيح (يتطلب إضافة)</string>
+    <string name="keyboard_addon_about">في Android 10–16، ثبّت إضافة لوحة مفاتيح PocketNT المتوافقة مع هذا الإصدار، ثم افتحها وفعّل خدمتها في إعدادات تسهيل الاستخدام. ترسل المفاتيح الفعلية، بما فيها Win وAlt+Tab، إلى Windows فقط عندما تكون شاشته موضع التركيز. فتح قائمة PocketNT أو تبديل التطبيق يعيد اختصارات Android. لا يتضمن التطبيق الرئيسي خدمة لتسهيل الاستخدام.</string>
+    <string name="keyboard_addon_open">فتح إضافة لوحة المفاتيح</string>
+    <string name="keyboard_capture_enable">تفعيل الالتقاط</string>
+    <string name="keyboard_capture_disable">تعطيل الالتقاط</string>
+    <string name="keyboard_capture_native">يستخدم Android 17 والإصدارات الأحدث التقاط لوحة المفاتيح الأصلي. لا حاجة إلى إضافة لوحة المفاتيح.</string>
 </resources>

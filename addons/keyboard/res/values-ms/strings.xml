@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tambahan Papan Kekunci PocketNT</string>
+    <string name="about">Tangkapan papan kekunci fizikal pilihan untuk PocketNT pada Android 10–16, termasuk Win dan Alt+Tab. Memerlukan versi PocketNT yang serasi dan ditandatangani dengan kunci yang sama. Dayakan perkhidmatan ini secara manual dalam tetapan Kebolehcapaian. Kekunci dihantar hanya apabila paparan Windows mempunyai fokus; membuka menu PocketNT atau bertukar aplikasi memulihkan pintasan Android. Tekanan lama mengulangi input. Kandungan skrin tidak dibaca, dan kekunci tidak disimpan atau dihantar melalui rangkaian. Lumpuhkan perkhidmatan pada bila-bila masa untuk menghentikan tangkapan. Android 17 menggunakan tangkapan papan kekunci asli.</string>
+    <string name="enable">Buka tetapan Kebolehcapaian</string>
+    <string name="disable">Lumpuhkan tangkapan papan kekunci</string>
+    <string name="enabled">Perkhidmatan papan kekunci didayakan</string>
+    <string name="disabled">Perkhidmatan papan kekunci dilumpuhkan</string>
+</resources>

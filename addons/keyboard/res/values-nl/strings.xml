@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketNT-toetsenbordadd-on</string>
+    <string name="about">Optionele vastlegging van fysieke toetsenborden voor PocketNT op Android 10–16, waaronder Win en Alt+Tab. Vereist een compatibele PocketNT-versie die met dezelfde sleutel is ondertekend. Schakel deze service handmatig in bij de toegankelijkheidsinstellingen. Toetsen worden alleen verzonden wanneer de Windows-weergave de focus heeft; openen van het PocketNT-menu of wisselen van app herstelt Android-sneltoetsen. Lang indrukken herhaalt de invoer. Scherminhoud wordt niet gelezen en toetsen worden niet opgeslagen of via het netwerk verzonden. Schakel de service op elk moment uit om het vastleggen te stoppen. Android 17 gebruikt de ingebouwde toetsenbordvastlegging.</string>
+    <string name="enable">Toegankelijkheidsinstellingen openen</string>
+    <string name="disable">Toetsenbordvastlegging uitschakelen</string>
+    <string name="enabled">Toetsenbordservice ingeschakeld</string>
+    <string name="disabled">Toetsenbordservice uitgeschakeld</string>
+</resources>

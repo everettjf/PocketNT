@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dodatek klawiatury PocketNT</string>
+    <string name="about">Opcjonalne przechwytywanie fizycznej klawiatury dla PocketNT na Androidzie 10–16, w tym Win i Alt+Tab. Wymaga zgodnej wersji PocketNT podpisanej tym samym kluczem. Włącz tę usługę ręcznie w ustawieniach ułatwień dostępu. Klawisze są przekazywane tylko wtedy, gdy widok Windows ma fokus; otwarcie menu PocketNT lub zmiana aplikacji przywraca skróty Androida. Przytrzymanie klawisza powtarza wpisywanie. Zawartość ekranu nie jest odczytywana, a klawisze nie są zapisywane ani wysyłane przez sieć. Wyłącz usługę w dowolnej chwili, aby zatrzymać przechwytywanie. Android 17 używa natywnego przechwytywania klawiatury.</string>
+    <string name="enable">Otwórz ustawienia ułatwień dostępu</string>
+    <string name="disable">Wyłącz przechwytywanie klawiatury</string>
+    <string name="enabled">Usługa klawiatury włączona</string>
+    <string name="disabled">Usługa klawiatury wyłączona</string>
+</resources>

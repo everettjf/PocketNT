@@ -337,4 +337,13 @@
     <string name="pointer_speed_reset" formatted="false">100% に戻す</string>
     <string name="bar_capture_mouse">マウスをキャプチャ</string>
     <string name="mouse_capture_on">マウスは Windows にキャプチャされています。設定を変更するには、画面をタッチするかタスクバーのメニューボタンで PocketNT メニューを開いてください。</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">キーボードをキャプチャ</string>
+    <string name="keyboard_capture_addon">キーボードをキャプチャ（アドオンが必要）</string>
+    <string name="keyboard_addon_about">Android 10–16 では、この PocketNT と互換性のあるキーボードアドオンをインストールし、アドオンを開いてユーザー補助設定でサービスを有効にしてください。Windows 画面にフォーカスがある間だけ、Win や Alt+Tab を含む物理キーを Windows に送信します。PocketNT メニューを開くか別のアプリに切り替えると Android のショートカットに戻ります。メインアプリにユーザー補助サービスは含まれません。</string>
+    <string name="keyboard_addon_open">キーボードアドオンを開く</string>
+    <string name="keyboard_capture_enable">キャプチャを有効にする</string>
+    <string name="keyboard_capture_disable">キャプチャを無効にする</string>
+    <string name="keyboard_capture_native">Android 17 以降ではシステム標準のキーボードキャプチャを使用します。キーボードアドオンは不要です。</string>
 </resources>

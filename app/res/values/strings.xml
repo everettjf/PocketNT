@@ -410,4 +410,13 @@
 
     <string name="bar_capture_mouse">Capture mouse</string>
     <string name="mouse_capture_on">The mouse is captured by Windows. Open the PocketNT menu with a touch or the taskbar menu button to change the setting.</string>
+
+    <!-- Optional keyboard companion -->
+    <string name="bar_capture_keyboard">Capture keyboard</string>
+    <string name="keyboard_capture_addon">Capture keyboard (requires add-on)</string>
+    <string name="keyboard_addon_about">On Android 10–16, install the PocketNT Keyboard Add-on that matches this PocketNT build, then open it and enable its service in Accessibility settings. It sends physical keys, including Win and Alt+Tab, to Windows only while its screen has focus. Opening the PocketNT menu or switching apps restores Android shortcuts. The main app does not include an accessibility service.</string>
+    <string name="keyboard_addon_open">Open keyboard add-on</string>
+    <string name="keyboard_capture_enable">Enable capture</string>
+    <string name="keyboard_capture_disable">Disable capture</string>
+    <string name="keyboard_capture_native">Android 17 and later use native keyboard capture. No keyboard add-on is required.</string>
 </resources>

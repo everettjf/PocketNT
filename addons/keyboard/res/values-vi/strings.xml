@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tiện ích bàn phím PocketNT</string>
+    <string name="about">Thu giữ bàn phím vật lý tùy chọn cho PocketNT trên Android 10–16, gồm Win và Alt+Tab. Cần bản dựng PocketNT tương thích được ký bằng cùng khóa. Bật dịch vụ này thủ công trong cài đặt Trợ năng. Phím chỉ được gửi khi giao diện Windows có tiêu điểm; mở menu PocketNT hoặc chuyển ứng dụng sẽ khôi phục phím tắt Android. Nhấn giữ sẽ lặp lại đầu vào. Nội dung màn hình không được đọc và phím không được lưu hay gửi qua mạng. Tắt dịch vụ bất cứ lúc nào để dừng thu giữ. Android 17 sử dụng tính năng thu giữ bàn phím của hệ thống.</string>
+    <string name="enable">Mở cài đặt Trợ năng</string>
+    <string name="disable">Tắt thu giữ bàn phím</string>
+    <string name="enabled">Dịch vụ bàn phím đã bật</string>
+    <string name="disabled">Dịch vụ bàn phím đã tắt</string>
+</resources>

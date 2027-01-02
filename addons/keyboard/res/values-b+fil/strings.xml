@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PocketNT Keyboard Add-on</string>
+    <string name="about">Opsyonal na pag-capture ng pisikal na keyboard para sa PocketNT sa Android 10–16, kasama ang Win at Alt+Tab. Kailangan ng katugmang bersyon ng PocketNT na nilagdaan gamit ang parehong key. Manu-manong paganahin ang serbisyong ito sa mga setting ng Accessibility. Ipinapadala lang ang mga key kapag nakatuon sa Windows view; ibinabalik ng pagbukas ng menu ng PocketNT o paglipat ng app ang mga shortcut ng Android. Nauulit ang input kapag matagal na pinindot. Hindi binabasa ang nilalaman ng screen, at hindi iniimbak o ipinapadala sa network ang mga key. I-disable ang serbisyo anumang oras upang ihinto ang capture. Gumagamit ang Android 17 ng katutubong keyboard capture.</string>
+    <string name="enable">Buksan ang mga setting ng Accessibility</string>
+    <string name="disable">I-disable ang keyboard capture</string>
+    <string name="enabled">Naka-enable ang serbisyo ng keyboard</string>
+    <string name="disabled">Naka-disable ang serbisyo ng keyboard</string>
+</resources>
