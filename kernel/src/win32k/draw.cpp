@@ -195,7 +195,7 @@ bool text_turn(const Dc& d, float turn[4]) {
     return true;
 }
 
-std::shared_ptr<FontInstance> dc_font(Dc& d, float scale) {
+std::shared_ptr<FontInstance> dc_font(Dc& d, bool device) {
     auto f = gdi_get_as<Font>(d.font ? d.font : stock_object(13), GDI_FONT);
     if (!f) f = gdi_get_as<Font>(stock_object(13), GDI_FONT);
     if (!f) return nullptr;
@@ -209,10 +209,20 @@ std::shared_ptr<FontInstance> dc_font(Dc& d, float scale) {
     float turn[4], kx, ky;
     world_scale(d, kx, ky);
     const bool own = f->quality != 6 && kx == 1 && ky == 1 && !text_turn(d, turn);
-    auto i = font_instance(face, h, f->weight, f->italic, f->underline, f->strikeout, f->charset, own);
-    if (!i || scale == 1) return i;
-    h = static_cast<i32>(std::lround((h ? h : -i->em) * scale));
-    return font_instance(face, h ? h : -1, f->weight, f->italic, f->underline, f->strikeout, f->charset, own);
+    auto sized = [&](i32 height, bool widths, double stretch) {
+        return font_instance(face, height, f->weight, f->italic, f->underline, f->strikeout, f->charset, widths, stretch);
+    };
+    auto i = sized(h, own, 1);
+    if (!i) return nullptr;
+    // A width is the one that the font's average character is to have. If that is how wide it is anyway, one with a table of sizes stays as it is.
+    const i32 width = static_cast<i32>(std::min<i64>(std::abs(i64(f->width)), 0x7FFF));
+    const bool same = !width || (i->own_sizes && width == i->ave_width);
+    const double stretch = same ? 1 : double(width) * i->file->units_per_em / (std::max(1, i->file->avg_width) * i->width_em);
+    const bool scaled = device && (kx != 1 || ky != 1);
+    if (scaled) h = static_cast<i32>(std::lround((h ? h : -i->em) * ky));
+    if (scaled || stretch != 1) i = sized(scaled && !h ? -1 : h, false, stretch);
+    const float upright[4] = {1, 0, 0, 1};
+    return i && scaled && std::fabs(kx / ky - 1) > 0.0005f ? turned_font(i, upright, kx / ky) : i;
 }
 
 i32 text_width(FontInstance& f, const char16_t* s, size_t n, bool glyphs) {
@@ -623,7 +633,7 @@ NTSYS(NtGdiExtTextOutW) {
     u64 pdx = c.arg(7);
     float kx, ky;
     world_scale(*d, kx, ky);
-    auto f = dc_font(*d, ky);
+    auto f = dc_font(*d, true);
     if (!f) return 0;
     auto to_x = [&](i32 v) { return static_cast<i32>(std::lround(v * kx)); };
     auto to_y = [&](i32 v) { return static_cast<i32>(std::lround(v * ky)); };

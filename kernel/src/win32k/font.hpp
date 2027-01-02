@@ -132,6 +132,9 @@ struct FontInstance {
     std::shared_ptr<FontFile> fallback;  // the font of the installed language, where the face is not for it
     float scale = 0;   // pixels per font unit
     i32 em = 0;        // pixels
+    double stretch = 1;   // how much wider than high a unit is, for a font with a width of its own or a world transform
+    double width_em = 0;  // the size that a width asked for counts for
+    bool own_sizes = false;  // the font has a table of sizes
     i32 ascent = 0, descent = 0, internal_leading = 0, external_leading = 0;
     i32 ave_width = 0, max_width = 0;
     i32 weight = 400;
@@ -154,6 +157,8 @@ struct FontInstance {
     LinkedGlyph glyph_source(u16 id) const;
     // How wide it is at a size, without what makes it bold.
     i32 advance_for(u16 id, i32 size) const;
+    // So many of a font's units across, in pixels.
+    static i32 across(const FontFile& f, i32 units, i32 size, double stretch);
     // Its contours in pixels, y up, through a matrix as in MAT2: to 1/64, as Windows has them.
     Contours outline(u16 id, const float m[4], bool bold) const;
 };
@@ -165,10 +170,10 @@ Glyph outline_picture(const Contours& contours, i32 fine, i32 bold_x, i32 bold_y
 // The instance for a LOGFONT (height as LOGFONT.lfHeight: negative = em height, positive =
 // cell height, 0 = default).
 std::shared_ptr<FontInstance> font_instance(const std::u16string& face, i32 height, i32 weight, bool italic,
-                                            bool underline, bool strikeout, u8 charset, bool own_widths = true);
+                                            bool underline, bool strikeout, u8 charset, bool own_widths = true, double stretch = 1);
 
-// The same with its glyphs turned; their advance stays that along the line.
-std::shared_ptr<FontInstance> turned_font(const std::shared_ptr<FontInstance>& f, const float turn[4]);
+// The same with its glyphs turned, their advance stays that along the line; and so many times as wide, for drawing: the metrics are as they were.
+std::shared_ptr<FontInstance> turned_font(const std::shared_ptr<FontInstance>& f, const float turn[4], double across = 1);
 
 // Every face in C:\\Windows\\Fonts, and after them those the program added for itself. Its order stays, as programs know a face
 // by its place.

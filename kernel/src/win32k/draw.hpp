@@ -137,7 +137,8 @@ i32 draw_text(Dc& d, FontInstance& f, i32 x, i32 baseline, const char16_t* s, si
 bool text_turn(const Dc& d, float turn[4]);
 // The world transform's scale: 1, 1 with a rotation or a mirror, which only text follows.
 void world_scale(const Dc& d, float& x, float& y);
-std::shared_ptr<FontInstance> dc_font(Dc& d, float scale = 1);
+// The DC's font: in the program's units, or as large as it is drawn.
+std::shared_ptr<FontInstance> dc_font(Dc& d, bool device = false);
 i32 text_width(FontInstance& f, const char16_t* s, size_t n, bool glyphs = false);
 // bidi.cpp: a line of text as it is drawn from the left, in a window that is laid out from the right or not; from: where each
 // character was.

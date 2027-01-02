@@ -313,6 +313,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `touches` | Fingers, put in with Windows' own functions for that: WM_POINTER messages, what the functions for them say, WM_TOUCH, and the mouse for what no window took |
 | `slantedletters` | How far letters are slanted in a font without italic ones, and a contour that has control points of curves only, with a font that the test makes |
 | `glyphoutline` | What GetGlyphOutline says: how large a glyph is, where it starts, its pictures and contours, also through a matrix and of a font that is turned, slanted or made bold, with a font that the test makes |
+| `widefont` | Fonts with a width of their own (lfWidth), and under a world transform that is wider than high: metrics, and how wide letters are drawn |
 | `glyphsides` | Where a glyph goes that starts elsewhere in `hmtx` than in its outline, alone and made of others, its widths, and text drawn with it |
 | `addresses` | Code runs at every address below 4 GB that a program can have it at, in 32-bit programs too |
 | `resources` | Files opened only for their resources, also those for another processor, in 32-bit programs too |
