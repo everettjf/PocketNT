@@ -243,6 +243,9 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         else if (d == u"DEVICEAPI\\CMNOTIFY") attach_endpoint(*(f = make_fd_file(-1, false, Device::CmNotify)), -1);
         // ... and for lists of them (DevGetObjects).
         else if (d == u"DEVICEAPI\\DEV\\QUERY") attach_endpoint(*(f = make_fd_file(-1, false, Device::DevQuery)), -1);
+        // What drivers say of themselves through WMI: nobody has anything to say. The WMI service takes "not found" from opening it for an
+        // answer, and then reads what nobody wrote.
+        else if (d == u"WMIDATADEVICE" || d == u"WMIADMINDEVICE") f = make_fd_file(-1, false, Device::Wmi);
         else if (d == u"PCWDRV") attach_endpoint(*(f = make_fd_file(-1, false, Device::Pcw)), -1);
         // The kernel crypto driver: bcryptprimitives seeds its generator from it.
         else if (d == u"CNG") f = make_fd_file(-1, false, Device::Random);
@@ -1457,6 +1460,7 @@ NTSYS(NtDeviceIoControlFile) {
         return s;
     }
     if (f->dev == Device::Filters) return st::NO_MORE_ENTRIES;
+    if (f->dev == Device::Wmi) return 0xC0000295;  // STATUS_WMI_GUID_NOT_FOUND
     if (f->dev == Device::Mount) {
         u64 info = 0;
         s = mount_ioctl(c.arg32(5), c.arg(6), c.arg32(7), c.arg(8), c.arg32(9), info);
