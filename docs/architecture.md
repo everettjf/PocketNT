@@ -321,6 +321,12 @@ program that the session's host starts when there is something to hear, mixes th
 stream and fills the rings of those that record. A program's event for a stream is set as its buffers run
 down, so nothing goes through system calls while it plays.
 
+A stream of more than the two of a pair is taken for a layout that names its speakers, since that is the only way
+to know where each of them sits: 5.1 and 7.1 reach `pntaudio.dll` in the order of the bits of the layout, and each
+of them is added to the two ears by where it stands around the listener, with the bass of `.1` at a tenth because
+the phone's speakers cannot make it and it would cover the voices. A stream that does not name them is folded as
+before, and the mix format stays a pair, as the phone has two speakers.
+
 Windows' audio services do not run, as they need a sound card's driver. But some programs ask the service manager for them first, and the sound
 settings (`mmsys.cpl`) go no further without. So `Audiosrv` and `AudioEndpointBuilder` are `pntaudio.dll` too (`driver/audio/service.cpp`): they say
 that they run, and do nothing. They share the process of `NSI`, which always runs.
