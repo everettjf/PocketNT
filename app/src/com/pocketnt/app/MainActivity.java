@@ -289,6 +289,7 @@ public final class MainActivity extends PanelActivity {
         });
         barButton(R.string.bar_start_home, R.drawable.ic_menu_programs, () -> ProgramActivity.pinApps(this));
         addStartSwitch();
+        addNotificationSwitches();
         View storage = barButton(R.string.bar_storage, R.drawable.ic_menu_storage, this::askForStorage);
         storage.setVisibility(Older.mayUseFiles(this) ? View.GONE : View.VISIBLE);
         barButton(R.string.bar_features, R.drawable.ic_menu_features, () -> Services.show(this));

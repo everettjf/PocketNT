@@ -696,6 +696,7 @@ struct Display {
     std::atomic<u32> gateway{0};   // the way out of that network, an IPv4 address as in memory; 0: not known
     std::atomic<u32> battery{0};  // percentage, then present, online, charging, discharging, saver in bits 8..12
     phone_status::Info phone{};   // live Android status (host.cpp -> \Device\PntAndroid)
+    phone_status::Notes notes{};  // the phone's notifications, for the shell (host.cpp -> \Device\PntAndroid)
     DisplayRequest requests[32];
     std::atomic<u32> said{0};      // `message` is for the display
     char message[4096];

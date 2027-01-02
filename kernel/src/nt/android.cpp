@@ -28,6 +28,17 @@ NTSTATUS android_ioctl(u32 code, u64 in, u32 in_len, u64 out, u32 out_len, u64& 
         info = sizeof copy;
         return st::SUCCESS;
     }
+    if (code == phone_status::kIoctlNotes) {
+        if (!out || out_len < sizeof(phone_status::Notes)) return st::BUFFER_TOO_SMALL;
+        phone_status::Notes copy{};
+        {
+            win32k::UserGuard g;
+            copy = win32k::display().notes;
+        }
+        std::memcpy(gp<void>(out), &copy, sizeof copy);
+        info = sizeof copy;
+        return st::SUCCESS;
+    }
     if (code != 0x222000) return st::INVALID_DEVICE_REQUEST;
     const std::u16string text(gp<char16_t>(in), in_len / 2);
     const size_t tab = text.find(u'\t');

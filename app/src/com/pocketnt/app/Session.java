@@ -583,6 +583,7 @@ final class Session implements Link.Listener {
     @Override
     public void onShell() {
         tell("shell");
+        if (PhoneNotes.toWindows(app) && PhoneNotes.accessGranted(app)) PhoneNotes.snapshot(app, PhoneNotesListener.active());
         main.post(() -> {
             Link at = link;
             shellThere = true;
