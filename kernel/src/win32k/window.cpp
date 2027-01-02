@@ -1089,9 +1089,10 @@ static void activate_shown(Call& c, Window* w) {
 constexpr i32 kMinimizedWidth = 160, kMinimizedHeight = 28;  // at 96 DPI
 
 // The taskbar learns which program hid it: another one is in its place for as long as that runs, and it may take a while to have a window.
+// That counts also when it is hidden already, as it is while a program has the whole screen.
 static void note_hider(Window* w) {
     u16 atom = 0;
-    if (!w || !w->visible() || !w->cls || str(w->cls->name) != u"Shell_TrayWnd" || w->pid == static_cast<u32>(process().pid)) return;
+    if (!w || !w->cls || str(w->cls->name) != u"Shell_TrayWnd" || w->pid == static_cast<u32>(process().pid)) return;
     if (nt_success(atom_add(global_atoms(), u"PocketNT.HiddenBy", atom))) w->props[atom] = static_cast<u32>(process().pid);
 }
 
@@ -1317,7 +1318,7 @@ bool show_window(Call& c, Window* w, u32 cmd) {
     bool top = w->top_level();
     if (cmd == 10) cmd = 1;          // SW_SHOWDEFAULT
     if (cmd == 11) cmd = 6;          // SW_FORCEMINIMIZE
-    if (cmd == 0 && !was) return was;
+    if (cmd == 0 && !was) return note_hider(w), was;
     bool minimize = cmd == 2 || cmd == 6 || cmd == 7;
     if (cmd == 9 && (st & WS_MINIMIZE) && w->was_maximized) cmd = 3;  // back to maximized
     bool maximize = cmd == 3;

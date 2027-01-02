@@ -35,6 +35,25 @@ int main() {
     ShowWindow(large, SW_MAXIMIZE);
     const RECT room = work(), fits = place(large);
     const int cx = GetSystemMetrics(SM_CXSCREEN), cy = GetSystemMetrics(SM_CYSCREEN);
+    // Hidden while a program has the whole screen, when it is not there anyway; and the screen changes before ours has looked around.
+    HWND whole = CreateWindowExW(0, L"taskbar", L"whole", WS_POPUP | WS_VISIBLE, 0, 0, cx, cy, 0, 0, 0, 0);
+    SetForegroundWindow(whole);
+    pump(2500);
+    printf("the whole screen is taken: ours hidden %s", IsWindowVisible(ours) ? "no" : "yes");
+    ShowWindow(ours, SW_HIDE);
+    DestroyWindow(whole);
+    SetForegroundWindow(large);
+    pump(5000);
+    printf(", and after it was hidden by another one and the screen is free: %s\n", IsWindowVisible(ours) ? "no" : "yes");
+    ShowWindow(ours, SW_SHOWNA);
+    pump(2500);
+    ShowWindow(ours, SW_HIDE);
+    SendMessageW(ours, WM_DISPLAYCHANGE, 32, MAKELPARAM(cx, cy));
+    printf("the screen changes: ours hidden %s", IsWindowVisible(ours) ? "no" : "yes");
+    pump(5000);
+    printf(", and later %s\n", IsWindowVisible(ours) ? "no" : "yes");
+    ShowWindow(ours, SW_SHOWNA);
+    pump(2500);
     for (int ours_first = 0; ours_first < 2; ++ours_first) {
         if (!ours_first) {  // some have their window much later
             ShowWindow(ours, SW_HIDE);

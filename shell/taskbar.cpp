@@ -546,11 +546,27 @@ static void close_popup();
 static bool g_away;                    // hidden by ourselves
 static std::vector<HANDLE> g_hiders;  // processes
 
+static constexpr wchar_t kHiddenBy[] = L"PocketNT.HiddenBy";
+
+static HANDLE hider() { return OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(GetPropW(g_window, kHiddenBy)))); }
+
+// Whether who hid it still runs: known at once, when nobody has looked around yet, and also when it was hidden by ourselves before that.
+static bool hider_runs() {
+    HANDLE h = hider();
+    const bool runs = h && WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+    if (h) CloseHandle(h);
+    return runs;
+}
+
 static bool hidden_by_others() {
     static ULONGLONG since;  // when nobody was seen; one that starts gets a little time for its window
     if (g_away) return false;
     if (IsWindowVisible(g_window)) {
         since = 0;
+        if (HANDLE by = GetPropW(g_window, kHiddenBy)) {
+            RemovePropW(g_window, kHiddenBy);
+            if (!IsWindowVisible(g_window)) SetPropW(g_window, kHiddenBy, by);  // it was hidden just now
+        }
         for (HANDLE h : g_hiders) CloseHandle(h);
         g_hiders.clear();
         const RECT work = ui::work_area();
@@ -568,7 +584,7 @@ static bool hidden_by_others() {
                 ids.push_back(id);
             return TRUE;
         }, reinterpret_cast<LPARAM>(&ids));
-        ids.push_back(static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(GetPropW(g_window, L"PocketNT.HiddenBy"))));
+        if (HANDLE h = hider()) g_hiders.push_back(h);
         for (DWORD id : ids)
             if (HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, id)) g_hiders.push_back(h);
     }
@@ -607,7 +623,7 @@ static void refresh() {
     const bool away = whole_screen(front ? GetAncestor(front, GA_ROOT) : nullptr);
     if (!hidden_by_others() && away != g_away) {
         g_away = away;
-        ShowWindow(g_window, away ? SW_HIDE : SW_SHOWNOACTIVATE);
+        if (away || !hider_runs()) ShowWindow(g_window, away ? SW_HIDE : SW_SHOWNOACTIVATE);
     }
 }
 
@@ -1032,7 +1048,7 @@ void hide_tip() { ShowWindow(g_tip, SW_HIDE); }
 static void place() {
     int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN), tall = px(g_small ? 32 : 44);
     RECT work{g_edge, 0, w - g_edge, h - tall};
-    const bool theirs = !g_hiders.empty();  // the work area is, too
+    const bool theirs = !g_hiders.empty() || hider_runs();  // the work area is, too
     if (!theirs) SystemParametersInfoW(SPI_SETWORKAREA, 0, &work, SPIF_SENDCHANGE);
     SetWindowPos(g_window, HWND_TOPMOST, 0, h - tall, w, tall, SWP_NOACTIVATE | (theirs || g_away ? 0 : SWP_SHOWWINDOW));
 }
