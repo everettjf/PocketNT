@@ -633,6 +633,11 @@ NTSYS(NtGdiSetMiterLimit) {
     return 1;
 }
 
+// NtGdiSetFontXform(hdc, across, down): how many hundredths of a millimetre a unit was where a metafile's text was written down, as a float
+// each. gdi32 says so before it draws such a text, and where it fails the whole metafile ends there. Text has the size that the
+// transform of the metafile gives it, like everything else in it.
+NTSYS(NtGdiSetFontXform) { return gdi_get_as<Dc>(c.arg(0), GDI_DC) ? 1 : 0; }
+
 // NtGdiSetVirtualResolution(hdc, pixels across, down, millimetres across, down): for the map modes that count in lengths. gdi32 sets
 // that of the device a metafile was made for. All 0 is the device's own.
 NTSYS(NtGdiSetVirtualResolution) {

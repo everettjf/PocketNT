@@ -119,6 +119,8 @@ struct Font : GdiObject {
     i32 height = 0, width = 0, escapement = 0, orientation = 0, weight = 400;
     u8 italic = 0, underline = 0, strikeout = 0, charset = 1, quality = 0;
     std::u16string face;
+    static constexpr u32 kSize = 0x164;  // ENUMLOGFONTEXDVW without axes
+    u8 given[kSize] = {};  // as the program gave it, for GetObject
 };
 
 struct Region : GdiObject {

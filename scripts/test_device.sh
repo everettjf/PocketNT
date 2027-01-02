@@ -268,6 +268,7 @@ if command -v zig >/dev/null; then
     guest oldscreen tests/guest/src/oldscreen9.cpp -lddraw -ld3d9 -luser32 -lgdi32
     guest surfaces -lddraw -luser32 -lgdi32
     guest metafile -lgdi32 -luser32
+    guest metafiletext -lgdi32
     guest video -ld3d11 -ld3dcompiler_47 -ldxguid -luuid
     guest mpeg -lstrmiids -lole32 -loleaut32 -ladvapi32 -luuid -lwmcodecdspuuid
     guest textscale -luser32 -lgdi32

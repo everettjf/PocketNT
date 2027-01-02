@@ -1,0 +1,19 @@
+text: font: -24 high, angle 0, quality 4, Arial; as it was: as drawn; elsewhere: as drawn; twice as large: as drawn;
+ANSI: font: -24 high, angle 0, quality 3, Arial; as it was: as drawn; elsewhere: as drawn; twice as large: as drawn;
+with widths: font: -24 high, angle 0, quality 4, Arial; as it was: as drawn; elsewhere: as drawn; twice as large: as drawn;
+on a colour: font: -24 high, angle 0, quality 4, Arial; as it was: as drawn; elsewhere: as drawn; twice as large: as drawn;
+on its baseline: font: -24 high, angle 0, quality 4, Arial; as it was: as drawn; elsewhere: as drawn; twice as large: as drawn;
+upwards: font: -24 high, angle 900, quality 4, Arial; as it was: as drawn; elsewhere: as drawn; twice as large: as drawn;
+downwards: font: -24 high, angle 2700, quality 4, Arial; as it was: as drawn; elsewhere: as drawn; twice as large: as drawn;
+and a square after it: font: -24 high, angle 0, quality 4, Arial; as it was: as drawn; elsewhere: as drawn;
+all given: 92 of 92 bytes: -20 7, angles 900 450, 650, 1 1 1, 161, 3 2 5 34, Arial
+  long: 356, 356, "", "", ""
+odd ones: 92 of 92 bytes: -20 7, angles 4000 -450, 1200, 2 3 255, 1, 99 146 77 255, No such font
+  long: 356, 356, "", "", ""
+none given: 92 of 92 bytes: 0 0, angles 0 0, 0, 0 0 0, 0, 0 0 0 0, 
+  long: 356, 356, "", "", ""
+with names: 92 of 92 bytes: -30 0, angles 100 200, 700, 0 0 0, 0, 0 0 0 0, Arial
+  long: 356, 356, "Full", "Style", "Script"
+ANSI: 60 bytes, angle 4000, quality 77, No such font
+exit code 0
+[exit 0]
