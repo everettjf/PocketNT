@@ -253,7 +253,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `portcount` | How many messages a port to the power coordinator has got, by which a program knows when it can let go of it: none comes when the program itself disconnects |
 | `unanswered` | One side of a remote procedure call ends in the middle of it, and the other one's call fails |
 | `pipenowait` | A pipe with `PIPE_NOWAIT` answers at once: nobody has connected, nothing to read, no more room |
-| `drivers` | The driver store refuses a package that is not signed, for that, also when its service has ended before, and at once when that is disabled; and the database that Windows keeps it in |
+| `drivers` | The driver store refuses a package that is not signed, for that, also when its service has ended before, and at once when that is disabled; and the database that Windows keeps it in, hardware ids as paths (`PCI\VEN_10DE&DEV_2684`) and all |
 | `textures` | Textures that two devices of a program share: with handles, numbers, keyed mutexes and fences, with WARP and with the GPU |
 | `rows` | Textures that the processor maps: rows at multiples of 64 bytes, and every byte in its place |
 | `gpumemory` | Graphics memory that a program took for many pictures at once goes back to the system when it needs little, and is there again when it needs much. That is the driver's own doing: Windows with an Intel GPU keeps it, but can swap it out |

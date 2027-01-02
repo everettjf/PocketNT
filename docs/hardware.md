@@ -60,6 +60,12 @@ working. None can be disabled. A network card that comes later is listed when a 
 Queries (`DevGetObjects`, `DevCreateObjectQuery`; `pnputil` lists with them) find the same devices and the setup classes
 (`kernel/src/nt/devquery.cpp`). A query that stays open is not told of later changes.
 
+The store of drivers (`kernel/src/nt/drivers.cpp`) is `HKLM\SYSTEM\DriverDatabase` for Windows' own packages and
+`HKLM\DRIVERS\DriverDatabase` for those that somebody adds. `pnputil /add-driver` and SetupAPI take a signed package of the
+machine's architecture in, with its catalog, and list it by package name, `.inf` name and hardware id (`PCI\VEN_...`, a path
+under `DeviceIds`); `pnputil /delete-driver` takes it out. What is added stays across restarts. Nothing in the store is
+loaded, so a display package is kept and listed, and the display adapter goes on with the driver below.
+
 ## Limits
 
 - Android does not give apps access to the GPU driver's privileged registers, sensors (temperature, power,
@@ -72,7 +78,9 @@ Queries (`DevGetObjects`, `DevCreateObjectQuery`; `pnputil` lists with them) fin
 - Windows' performance counters for GPU engines are not there yet, so Task Manager has no page for the GPU.
 - The Windows display driver is PocketNT's Vulkan driver (`pntd3d.dll`), not a native Windows GPU vendor
   driver. Its WDDM/UMD version is reported as PocketNT's build; the host Vulkan driver name/version is
-  exposed in the adapter registry information string.
+  exposed in the adapter registry information string. A vendor's display package (INF) can be added to the
+  driver store and listed there with its hardware ids, but no driver of it is loaded, so it cannot take over
+  the display.
 - `msinfo32.exe` relies on WMI for many pages and PocketNT does not run WMI; the registry and firmware
   table values are available to it and other programs that read those interfaces directly.
 - Tests run on a physical device cover Task Manager, dxdiag, msinfo32 and HWiNFO only when those programs

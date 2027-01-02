@@ -1,5 +1,6 @@
 // The driver store: a package that nobody signed is refused for that, and not because the store is not there. And the database that
-// Windows keeps it in, asked for as setupapi asks. The service that adds a package starts when somebody looks for it.
+// Windows keeps it in, asked for as setupapi asks. A hardware id is a path in it, as PCI\VEN_10DE&DEV_2684. The service that adds a
+// package starts when somebody looks for it.
 #include <windows.h>
 #include <setupapi.h>
 #include <winternl.h>
@@ -7,7 +8,8 @@
 #include <cstdio>
 #include <cstring>
 
-constexpr ULONG kInf = 0x10003;  // what is known about an .inf file, one of the kinds of things in the database
+constexpr ULONG kInf = 0x10003;       // what is known about an .inf file, one of the kinds of things in the database
+constexpr ULONG kDeviceId = 0x10005;  // for which devices a package is, hardware ids which are paths
 
 struct Key { GUID format; ULONG id; };
 
@@ -29,8 +31,8 @@ static ULONG ask(ULONG code, T& in, ULONG room) {
     return s ? s : g_answer.word[1];
 }
 
-static ULONG open(const wchar_t* name, ULONG how) {
-    Open in{0, 0, kInf, name, static_cast<ULONG>(wcslen(name) + 1) * 2, KEY_READ, how, 0, 0};
+static ULONG open(const wchar_t* name, ULONG how, ULONG kind = kInf) {
+    Open in{0, 0, kind, name, static_cast<ULONG>(wcslen(name) + 1) * 2, KEY_READ, how, 0, 0};
     const ULONG s = ask(0x47086B, in, 16);
     if (!s) {
         HANDLE key;
@@ -44,18 +46,18 @@ static ULONG open(const wchar_t* name, ULONG how) {
     return s;
 }
 
-static ULONG remove(const wchar_t* name) {
-    Delete in{0, 0, kInf, name, static_cast<ULONG>(wcslen(name) + 1) * 2, 0, 0, 0};
+static ULONG remove(const wchar_t* name, ULONG kind = kInf) {
+    Delete in{0, 0, kind, name, static_cast<ULONG>(wcslen(name) + 1) * 2, 0, 0, 0};
     return ask(0x470873, in, 8);
 }
 
-static Property property(const wchar_t* name) {
+static Property property(const wchar_t* name, ULONG kind = kInf) {
     constexpr Key provider = {{0x8163eb01, 0x142c, 0x4f7a, {0x94, 0xe1, 0xa2, 0x74, 0xcc, 0x47, 0xdb, 0xba}}, 3};
-    return {0, 0, kInf, name, static_cast<ULONG>(wcslen(name) + 1) * 2, provider, 0, nullptr, 0, 0};
+    return {0, 0, kind, name, static_cast<ULONG>(wcslen(name) + 1) * 2, provider, 0, nullptr, 0, 0};
 }
 
-static int listed(const wchar_t* name) {
-    List in{0, 0, kInf, {}, 0, 0};
+static int listed(const wchar_t* name, ULONG kind = kInf) {
+    List in{0, 0, kind, {}, 0, 0};
     ULONG s = ask(0x470877, in, 20);
     const ULONG bytes = g_answer.word[2];
     if (s != 0xC0000023) return printf("  the size of the list: %lx\n", s), -1;
@@ -161,4 +163,32 @@ int main(int argc, char**) {
     const wchar_t* names[] = {L"", L"@DRIVERS:", L"@NOWHERE:pntstore_test.inf", L"..\\pntstore_test.inf"};
     for (auto* wrong : names)
         printf("not a name: made %lx", open(wrong, 1)), printf(", deleted %lx\n", remove(wrong));
+
+    // For which devices there are packages: hardware ids, which are paths of the database, as PCI\VEN_10DE&DEV_2684.
+    const wchar_t* hwid = L"PCI\\VEN_10DE&DEV_2684", *added_id = L"@DRIVERS:PCI\\VEN_10DE&DEV_2684";
+    printf("no such device id: %lx\n", open(hwid, 2, kDeviceId));
+    printf("one Windows has: %lx\n", open(L"@SYSTEM:PCI\\CC_0101", 2, kDeviceId));
+    printf("made: %lx\n", open(added_id, 1, kDeviceId));
+    printf("there: %lx, among Windows' own: %lx\n", open(hwid, 2, kDeviceId), open(L"@SYSTEM:PCI\\VEN_10DE&DEV_2684", 2, kDeviceId));
+    auto d = property(added_id, kDeviceId);
+    printf("its property: %lx", ask(0x470813, d, 64));
+    d.type = 0x12, d.value = L"PocketNT", d.value_bytes = 18;
+    printf(", set %lx", ask(0x470817, d, 8));
+    d = property(hwid, kDeviceId);
+    printf(", then %lx", ask(0x470813, d, 64));
+    printf(" type %lx, %lu bytes: %ls\n", g_answer.word[3], g_answer.word[2], reinterpret_cast<wchar_t*>(g_answer.word + 4));
+    printf("deleted id: %lx", remove(added_id, kDeviceId));
+    printf(", again %lx, gone: %lx\n", remove(added_id, kDeviceId), open(hwid, 2, kDeviceId));
+    printf("the enumerator: %lx", remove(L"@DRIVERS:PCI", kDeviceId));
+    printf(", listed %d\n", listed(L"PCI", kDeviceId));
+
+    printf("another: %lx\n", open(L"@DRIVERS:PNTTEST\\DEV0001", 1, kDeviceId));
+    printf("listed there: %d\n", listed(L"PNTTEST", kDeviceId));
+    printf("its id: %lx\n", open(L"PNTTEST\\DEV0001", 2, kDeviceId));
+    printf("whole: %lx", remove(L"@DRIVERS:PNTTEST", kDeviceId));
+    printf(", listed %d, then %lx\n", listed(L"PNTTEST", kDeviceId), open(L"PNTTEST\\DEV0001", 2, kDeviceId));
+    const wchar_t* bad_ids[] = {L"@DRIVERS:PNTTEST\\", L"@DRIVERS:\\DEV0001", L"@DRIVERS:PNTTEST\\\\DEV0001", L"@DRIVERS:PNTTEST\\..\\DEV0001",
+                                L"@DRIVERS:."};
+    for (auto* bad : bad_ids)
+        printf("not a device id: made %lx", open(bad, 1, kDeviceId)), printf(", deleted %lx\n", remove(bad, kDeviceId));
 }
