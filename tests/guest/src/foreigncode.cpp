@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <cstdio>
+#include <initializer_list>
 
 static const char* g_line;
 static PROCESS_INFORMATION start() {
