@@ -1,4 +1,5 @@
 @echo off
+C:\t\x64.exe views
 C:\t\x64.exe
 echo ended %errorlevel%
 rem The other way: an ARM64 program that an x64 one starts, and back.

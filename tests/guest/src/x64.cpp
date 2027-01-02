@@ -308,12 +308,84 @@ static void arm64ec_gl() {
     DestroyWindow(w);
 }
 
-int main(int count, char **) {
+// The EC bit belongs to a view, not the section or the process that asked for the mapping.
+// Query the addresses in their own process. No instructions are run from these pages.
+struct Views { void *ec, *code, *data, *placeholder; };
+
+static bool map_views(HANDLE section, HANDLE process, Views& v) {
+    using Reserve = void* (WINAPI*)(HANDLE, void*, SIZE_T, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
+    using Map = LONG (NTAPI*)(HANDLE, HANDLE, void**, ULONG64*, SIZE_T*, ULONG, ULONG, MEM_EXTENDED_PARAMETER*, ULONG);
+    auto reserve = reinterpret_cast<Reserve>(GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "VirtualAlloc2"));
+    auto map = reinterpret_cast<Map>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtMapViewOfSectionEx"));
+    if (!reserve || !map) return false;
+    MEM_EXTENDED_PARAMETER ec{};
+    ec.Type = MemExtendedParameterAttributeFlags;
+    ec.ULong64 = MEM_EXTENDED_PARAMETER_EC_CODE;
+    SIZE_T n = 65536;
+    v.placeholder = reserve(process, nullptr, n, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0);
+    return v.placeholder && map(section, process, &v.ec, nullptr, &n, 0, PAGE_EXECUTE_READ, &ec, 1) >= 0 &&
+           map(section, process, &v.code, nullptr, &n, 0, PAGE_EXECUTE_READ, nullptr, 0) >= 0 &&
+           map(section, process, &v.data, nullptr, &n, 0, PAGE_READONLY, nullptr, 0) >= 0 &&
+           map(section, process, &v.placeholder, nullptr, &n, MEM_REPLACE_PLACEHOLDER, PAGE_EXECUTE_READ, &ec, 1) >= 0;
+}
+
+static bool check_views(const Views& v) {
+    using IsEc = BOOLEAN (NTAPI*)(void*);
+    using Unmap = LONG (NTAPI*)(HANDLE, void*, ULONG);
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    auto is_ec = reinterpret_cast<IsEc>(GetProcAddress(nt, "RtlIsEcCode"));
+    auto unmap = reinterpret_cast<Unmap>(GetProcAddress(nt, "NtUnmapViewOfSectionEx"));
+    if (!is_ec || !unmap || !v.ec || !v.code || !v.data || !v.placeholder) return false;
+    bool distinct = is_ec(v.ec) && !is_ec(v.code) && !is_ec(v.data) && is_ec(v.placeholder);
+    if (unmap(GetCurrentProcess(), v.placeholder, MEM_PRESERVE_PLACEHOLDER) < 0) return false;
+    MEMORY_BASIC_INFORMATION m{};
+    bool cleared = VirtualQuery(v.placeholder, &m, sizeof m) && m.State == MEM_RESERVE && !is_ec(v.placeholder);
+    return distinct && cleared && is_ec(v.ec);
+}
+
+static int section_views(const char* inherited) {
+    if (inherited) {
+        HANDLE h = reinterpret_cast<HANDLE>(strtoull(inherited, nullptr, 10));
+        auto* v = static_cast<Views*>(MapViewOfFile(h, FILE_MAP_READ, 0, 0, sizeof(Views)));
+        return v && check_views(*v) ? 0 : 1;
+    }
+    HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_EXECUTE_READWRITE, 0, 65536, nullptr);
+    Views local{};
+    bool here = section && map_views(section, GetCurrentProcess(), local) && check_views(local);
+    printf("EC views and placeholder: local %d", here);
+
+    // Map the same section into a suspended child. Only the address list is inherited.
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE info = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, sizeof(Views), nullptr);
+    auto* remote = static_cast<Views*>(MapViewOfFile(info, FILE_MAP_WRITE, 0, 0, sizeof(Views)));
+    wchar_t path[MAX_PATH], line[MAX_PATH + 48];
+    if (!remote || !GetModuleFileNameW(nullptr, path, MAX_PATH)) return 2;
+    swprintf(line, MAX_PATH + 48, L"\"%ls\" views %llu", path, static_cast<unsigned long long>(reinterpret_cast<ULONG_PTR>(info)));
+    PROCESS_INFORMATION pi{};
+    STARTUPINFOW si{sizeof si};
+    if (!CreateProcessW(path, line, nullptr, nullptr, TRUE, CREATE_SUSPENDED, nullptr, nullptr, &si, &pi)) return 3;
+    bool mapped = map_views(section, pi.hProcess, *remote);
+    if (ResumeThread(pi.hThread) == DWORD(-1) || WaitForSingleObject(pi.hProcess, 15000) != WAIT_OBJECT_0) {
+        TerminateProcess(pi.hProcess, 4);
+        return 4;
+    }
+    DWORD code;
+    bool there = mapped && GetExitCodeProcess(pi.hProcess, &code) && code == 0;
+    printf(", child %d\n", there);
+    return here && there ? 0 : 5;
+}
+
+int main(int count, char **argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     int id[4];
     __cpuid(id, 1);
     USHORT machine = 1, native = 1;
     IsWow64Process2(GetCurrentProcess(), &machine, &native);
+    if (count >= 2 && !strcmp(argv[1], "views")) {
+        if (native == IMAGE_FILE_MACHINE_AMD64) return 0;  // No EC bitmap on x64 Windows.
+        if (native != IMAGE_FILE_MACHINE_ARM64) return 1;
+        return section_views(count == 3 ? argv[2] : nullptr);
+    }
     printf("sse4.2 %d, process %x on %x, %s\n", id[2] >> 20 & 1, machine, native, getenv("PROCESSOR_ARCHITECTURE"));
     if (count > 1) return 5;
     SYSTEM_INFO info{}, real{};

@@ -2086,7 +2086,7 @@ NTSYS(NtOpenSection) {
     return st::SUCCESS;
 }
 
-NTSTATUS map_section(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bits, u64& offset, u64& size, u32 type, u32 prot) {
+NTSTATUS map_section(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bits, u64& offset, u64& size, u32 type, u32 prot, bool ec) {
     NTSTATUS s;
     if (sec->image) {
         // The translator of 32-bit programs keeps the address of a page of its own in 32 bits. Above 4 GB they were also those of a page
@@ -2121,7 +2121,8 @@ NTSTATUS map_section(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bi
     size += offset - aligned_off;
     bool shared = !(prot & (PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY));
     // Code that the translator kept is changed here as the one that it makes now is (unaligned.cpp), but not in the file.
-    if (prot & 0xF0 && sec->host_path.find("/Windows/XtaCache/") != std::string::npos) sec->translated = true, shared = false;
+    const bool translated = (prot & 0xF0) && sec->host_path.find("/Windows/XtaCache/") != std::string::npos;
+    if (translated) shared = false;
     // A view may be longer than its section only when the rest is just reserved.
     u64 there = align_up(sec->size, kPage), committed = 0;
     if (aligned_off + size > there) {
@@ -2132,11 +2133,13 @@ NTSTATUS map_section(const std::shared_ptr<Section>& sec, u64& base, u64 zero_bi
     if (!nt_success(s)) return s;
     size = align_up(size, kPage);
     offset = aligned_off;
-    if (sec->translated) room_behind(base, size);
+    // The section can also have ordinary data views. Only this view's attributes determine its code bitmap.
+    if (ec || translated) ec_mark(base, size, true);
+    if (translated) sec->translated = true, room_behind(base, size);
     return st::SUCCESS;
 }
 
-static NTSTATUS map_view(u64 sh, u64 ph, u64 base_ptr, u64 zero_bits, u64 offset_ptr, u64 size_ptr, u32 type, u32 prot) {
+static NTSTATUS map_view(u64 sh, u64 ph, u64 base_ptr, u64 zero_bits, u64 offset_ptr, u64 size_ptr, u32 type, u32 prot, bool ec = false) {
     auto other = ph == kCurrentProcess ? nullptr : remote_process(ph);
     if (ph != kCurrentProcess && !other) {
         auto o = handles().get(ph);
@@ -2155,10 +2158,11 @@ static NTSTATUS map_view(u64 sh, u64 ph, u64 base_ptr, u64 zero_bits, u64 offset
         q.objects.push_back(h);
         u64 i = 0;
         for (u64 v : {base, offset, size, u64{type}, u64{prot}, zero_bits}) q.a[i++] = v;
+        if (ec) q.a[3] |= kMapViewEc;
         if (!ke::call(other->host_pid, q, a)) return st::PROCESS_IS_TERMINATING;
         s = a.status, base = a.a[0], offset = a.a[1], size = a.a[2];
     } else {
-        s = map_section(sec, base, zero_bits, offset, size, type, prot);
+        s = map_section(sec, base, zero_bits, offset, size, type, prot, ec);
     }
     if (!nt_success(s)) return s;
     const bool image = sec->image;
@@ -2186,9 +2190,13 @@ NTSYS(NtMapViewOfSection) {
 
 NTSYS(NtMapViewOfSectionEx) {
     u64 highest = 0;
-    for (u32 i = 0; c.arg(7) && i < c.arg32(8); ++i)  // MEM_EXTENDED_PARAMETER, as for NtAllocateVirtualMemoryEx
-        if (const u64 at = c.arg(7) + 16 * i, val = *gp<u64>(at + 8); (*gp<u64>(at) & 0xFF) == 1 && val) highest = *gp<u64>(val + 8);
-    return map_view(c.arg(0), c.arg(1), c.arg(2), highest, c.arg(3), c.arg(4), c.arg32(5), c.arg32(6));
+    bool ec = false;
+    for (u32 i = 0; c.arg(7) && i < c.arg32(8); ++i) {  // MEM_EXTENDED_PARAMETER, as for NtAllocateVirtualMemoryEx
+        const u64 at = c.arg(7) + 16 * i, val = *gp<u64>(at + 8), kind = *gp<u64>(at) & 0xFF;
+        if (kind == 1 && val) highest = *gp<u64>(val + 8);
+        if (kind == 5 && (val & 0x40)) ec = true;  // MEM_EXTENDED_PARAMETER_EC_CODE
+    }
+    return map_view(c.arg(0), c.arg(1), c.arg(2), highest, c.arg(3), c.arg(4), c.arg32(5), c.arg32(6), ec);
 }
 
 NTSYS(NtExtendSection) {  // handle, size (in and out)
