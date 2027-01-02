@@ -52,4 +52,5 @@ TEXT_(CombineWhenFull, u"Коли панель завдань заповнена
 TEXT_(CombineNever, u"Ніколи")
 TEXT_(TaskbarSettings, u"Налаштування панелі завдань")
 TEXT_(SearchBox, u"Поле пошуку")
+TEXT_(SearchIcon, u"Лише піктограма пошуку")
 TEXT_(NoBattery, u"Батарею не виявлено")
