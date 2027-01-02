@@ -294,6 +294,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `turnedicons` | An icon or a pointer without transparency of its own turns what is below it around where its mask is set: white inverts it, black leaves it. So is the text pointer in its larger sizes |
 | `dragged` | Programs that draw their own title bar have Windows move or size the window, and name no place for it |
 | `dropfiles` | Files that are dropped on a window of another program: it gets the list, and who posted it has it no more |
+| `paintfirst` | A window that is maximized or restored is not shown with its new size before the program has painted it |
 | `snapped` | A window that is dragged to an edge of the screen gets half of it, or all, and its own size again when it is dragged away |
 | `captured` | A window hears that it lost the mouse, also when Windows took it: to move the window, for a menu, a scroll bar, a button of the frame |
 | `captionbuttons` | The mouse on the title bar: its buttons are where they are drawn, also where the window says something else |

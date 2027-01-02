@@ -749,6 +749,7 @@ struct Picture {
     std::vector<u32> pixels;
     Motion kind = Motion::Still;
     u64 start = 0, below = 0;
+    u64 grown = 0;  // since when it has another size that the program has not painted yet, 0: it has
     bool minimized = false, maximized = false, active = false, seen = false;
 
     bool dropdown = false, above = false;
@@ -793,28 +794,45 @@ struct Picture {
         std::vector<int> columns(size_t(clip.width()));
         for (int x = clip.left; x < clip.right; ++x)
             columns[x - clip.left] = coord(x - box.left, width, box.width());
-        for (int y = clip.top; y < clip.bottom; ++y) {
-            int v = coord(y - box.top, height, box.height());
-            auto a = pixels.data() + size_t(v >> 8) * width;
-            auto b = (v >> 8) + 1 < height ? a + width : a;
-            u32* out = frame_pixels() + size_t(y) * g_to.w;
-            for (int x = clip.left; x < clip.right; ++x) {
-                int u = columns[x - clip.left];
-                int i = u >> 8, j = std::min(i + 1, width - 1);
-                out[x] = mix(mix(b[j], b[i], u & 255), mix(a[j], a[i], u & 255), v & 255);
+        // Each row of the picture is brought to its new width once, as up to three rows of the screen are made of it.
+        const size_t n = columns.size();
+        std::vector<u32> rows[2] = {std::vector<u32>(n), std::vector<u32>(n)};
+        int have[2] = {-1, -1};
+        auto wide = [&](int y) -> const u32* {
+            auto& row = rows[y & 1];
+            if (std::exchange(have[y & 1], y) == y) return row.data();
+            const u32* from = pixels.data() + size_t(y) * width;
+            for (size_t x = 0; x < n; ++x) {
+                const int u = columns[x], i = u >> 8;
+                row[x] = mix(from[std::min(i + 1, width - 1)], from[i], u & 255);
             }
+            return row.data();
+        };
+        for (int y = clip.top; y < clip.bottom; ++y) {
+            const int v = coord(y - box.top, height, box.height()), i = v >> 8;
+            const u32 *a = wide(i), *b = i + 1 < height ? wide(i + 1) : a;
+            u32* __restrict out = frame_pixels() + size_t(y) * g_to.w + clip.left;
+            for (size_t x = 0; x < n; ++x) out[x] = mix(b[x], a[x], v & 255);
         }
     }
 };
 
 std::map<u64, Picture> pictures;
-bool moving = false;
+bool moving = false, waiting = false;  // waiting: for a program to paint its window for a new size
+
+// Whether the program still has to paint something in the window.
+bool unpainted(Window* w) {
+    if (!w->update.empty() || w->painting) return true;
+    for (Window* k = w->first_child(); k; k = k->next())
+        if (k->visible() && unpainted(k)) return true;
+    return false;
+}
 
 void update_motion(Rect& dirty) {
     static std::vector<u32> scratch;
     static int width = 0, height = 0;
     const Rect screen{0, 0, g_to.w, g_to.h};
-    moving = false;
+    moving = waiting = false;
     const bool resized = width && (width != g_to.w || height != g_to.h);
     if (!ready() || !width || resized) {
         pictures.clear();
@@ -836,6 +854,7 @@ void update_motion(Rect& dirty) {
         bool mini = w->style() & WS_MINIMIZE, maxi = w->style() & WS_MAXIMIZE;
         auto& p = pictures[w->hwnd];
         p.seen = true;
+        const u64 grown = std::exchange(p.grown, 0);
         if (mini) {
             if (!p.minimized && !p.pixels.empty()) p.begin(Motion::Minimize, p.box, task_icon(w, p.box), now);
             p.minimized = true;
@@ -859,6 +878,19 @@ void update_motion(Rect& dirty) {
             continue;
         }
         budget -= count;
+        // A window that is maximized or restored has nothing yet where it has become larger, which is black, and its parts are where they were.
+        // It is shown as it was until the program has painted it, but not for long.
+        constexpr u64 kLongest = 200;
+        if (!list && !resized && !p.source.empty() && !p.minimized && !p.pixels.empty() && p.kind != Motion::Close && maxi != p.maximized) {
+            const u64 since = grown ? grown : now;
+            const bool same = p.source.left == b.left && p.source.top == b.top && p.source.right == b.right && p.source.bottom == b.bottom;
+            if (now - since < kLongest && (same || unpainted(w))) {
+                p.grown = since;
+                p.kind = Motion::Resize;  // its picture is shown, not the window
+                continue;
+            }
+        }
+        const u64 waited = grown ? now - grown : 0;
         p.below = w->next() ? w->next()->hwnd : 0;
         p.active = w->nc_active;
         bool first = p.source.empty();
@@ -878,7 +910,7 @@ void update_motion(Rect& dirty) {
             p.begin(Motion::Restore, p.box, b, now);
         else if (p.minimized) p.begin(Motion::Restore, task_icon(w, b), b, now);
         else if (first) p.begin(Motion::Open, inset_picture(b, 12), b, now);
-        else if (maxi != p.maximized) p.begin(Motion::Resize, p.box, b, now);
+        else if (maxi != p.maximized) p.begin(Motion::Resize, p.box, b, now - std::min<u64>(waited, 100));  // it hardly moves before that
         else if (moved && p.kind == Motion::Resize) p.to = b;
         else if (moved) {
             dirty = unite(dirty, shadow_bounds(p.box));
@@ -889,7 +921,7 @@ void update_motion(Rect& dirty) {
         p.maximized = maxi;
         // Render through the normal glass and overlay paths in screen coordinates.
         // Refresh only damaged pixels, never copy the desktop or an occluding window.
-        Rect part = moved || p.pixels.empty() ? b : intersect(changed, b);
+        Rect part = moved || waited || p.pixels.empty() ? b : intersect(changed, b);
         if (!part.empty()) {
             const u32* src = w->surf + size_t(part.top - wr.top) * w->surf_w + (part.left - wr.left);
             int stride = w->surf_w;
@@ -924,7 +956,8 @@ void update_motion(Rect& dirty) {
         }
         if (!p.seen && !p.minimized && !p.pixels.empty() && p.kind != Motion::Close)
             p.begin(Motion::Close, p.box, p.dropdown ? p.collapsed(p.box) : inset_picture(p.box, 5), now);
-        if (p.kind != Motion::Still) {
+        if (p.grown && p.seen) moving = waiting = true;  // nothing new to draw, so the program has all the time
+        else if (p.kind != Motion::Still) {
             dirty = unite(dirty, shadow_bounds(p.box));
             auto kind = p.kind;
             p.step(now);
@@ -1841,9 +1874,11 @@ bool show_direct(std::vector<std::shared_ptr<Client>>& all, u32& last) {
             display().theme = 3;
         }
         // At most about 120 frames a second. What composing took is part of the time, but programs always get a moment to draw.
-        if (!dirty.empty()) ::usleep(static_cast<useconds_t>(std::clamp<i64>(8000 - (now_us() - began), 1000, 8000)));
+        // While windows move it is as long as that took: a large screen takes most of the time otherwise, and programs paint only afterwards.
+        const i64 took = now_us() - began;
+        if (!dirty.empty()) ::usleep(static_cast<useconds_t>(std::clamp<i64>(8000 - took, moving ? std::clamp<i64>(took, 1000, 16000) : 1000, 16000)));
         else if (held) ::usleep(1000);  // not at once again for each thing that a program draws
-        const u64 most = display().theme == 2 || display().services == 2 || logon > 0 || scheduler > 0 || manager > 0 || present > 0 ? 10 : unwritten && path ? 50 : asleep ? 1000 : 250;
+        const u64 most = waiting ? 8 : display().theme == 2 || display().services == 2 || logon > 0 || scheduler > 0 || manager > 0 || present > 0 ? 10 : unwritten && path ? 50 : asleep ? 1000 : 250;
         if (moving && !dirty.empty()) continue;
         ev->wait(seen, std::exchange(direct_waits, false) ? 4 : blank ? std::min(blank, most) : most);
     }
