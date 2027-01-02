@@ -68,7 +68,7 @@ namespace vis { enum : u32 {
 // The anchor is a share of the visual's size; the scale and the angle are around the centre.
 namespace turn { enum : u32 { Anchor = 1, Centre = 2, Angle = 5, Axis = 7, Scale = 8, Matrix = 9 }; }
 // Insets are from the edges of what is clipped: four floats, and each by itself where an edge has its place.
-namespace clip { enum : u32 { Left = 5, Top = 6, Right = 7, Bottom = 8, Insets = 17, IsInset = 21 }; }
+namespace clip { enum : u32 { Left = 5, Top = 6, Right = 7, Bottom = 8, FirstRadius = 9, Insets = 17, IsInset = 21 }; }
 // What a sprite is painted with, and for a brush made of a surface: where in the surface its picture is, in whole numbers (2 is the
 // part of it that has changed). It is shown as large as it is, or as the sprite: exactly, inside of it or around it; what is left
 // over is shared out by the two alignments.
@@ -232,6 +232,19 @@ struct Box {
     bool operator==(const Box&) const = default;
 };
 
+// The intersection with an ancestor does not move the centre of the rounded corners.
+struct RoundedClip {
+    Box bounds;
+    float radius;
+    bool operator==(const RoundedClip&) const = default;
+    u32 coverage(float x, float y) const {
+        const float dx = std::max(bounds.l - x, x - bounds.r) + radius;
+        const float dy = std::max(bounds.t - y, y - bounds.b) + radius;
+        if (dx <= 0 || dy <= 0) return 256;
+        return u32(256 * std::clamp(radius + .5f - std::sqrt(dx * dx + dy * dy), 0.f, 1.f));
+    }
+};
+
 // One of the pictures that a tree of visuals comes to: `from` of a frame at `to` (local coordinates) through m, or all of one colour.
 struct Picture {
     std::shared_ptr<const Frame> frame;  // only until it is drawn: what a window shows is not to keep a program's memory
@@ -240,13 +253,18 @@ struct Picture {
     Box from{0, 0, 1, 1}, to{};
     Matrix m;
     Box clip{};
+    std::vector<RoundedClip> rounded;
+    u32 clipped_alpha(u32 alpha, i32 x, i32 y) const {
+        for (const auto& clip : rounded) alpha = alpha * clip.coverage(x + .5f, y + .5f) / 256;
+        return alpha;
+    }
     float opacity = 1;
     Stamp stamp{};
     bool opaque = false;
     Rect at;  // the pixels of the window it can cover
     bool same_but_for_pixels(const Picture& o) const {
         return colour == o.colour && inverts == o.inverts && from == o.from && to == o.to && m == o.m && clip == o.clip && opacity == o.opacity &&
-               opaque == o.opaque && stamp.width == o.stamp.width && stamp.height == o.stamp.height;
+               rounded == o.rounded && opaque == o.opaque && stamp.width == o.stamp.width && stamp.height == o.stamp.height;
     }
 };
 
@@ -650,7 +668,7 @@ void put(Canvas& cv, const Picture& p) {
     auto [x0, y0, x1, y1] = r;
     if (p.inverts) {  // as a text cursor does it
         for (i32 y = y0; y < y1; ++y)
-            for (i32 x = x0; x < x1; ++x) cv.px[size_t(y) * cv.w + x] ^= scaled(p.colour, u32(p.opacity * 256)) & 0xFFFFFF;
+            for (i32 x = x0; x < x1; ++x) cv.px[size_t(y) * cv.w + x] ^= scaled(p.colour, p.clipped_alpha(u32(p.opacity * 256), x, y)) & 0xFFFFFF;
         return;
     }
     const Frame plain_colour{1, 1, {}, nullptr, reinterpret_cast<const u8*>(&p.colour)};
@@ -662,7 +680,7 @@ void put(Canvas& cv, const Picture& p) {
     u32 k = static_cast<u32>(std::lround(std::min(p.opacity, 1.f) * 256)), solid = f.opaque ? 0xFF000000 : 0;
     float sx = (from.r - from.l) / w, sy = (from.b - from.t) / h;
     bool plain = m.a == 1 && m.d == 1 && m.b == 0 && m.c == 0 && std::fabs(sx - 1) < 1e-4f && std::fabs(sy - 1) < 1e-4f;
-    if (plain) {
+    if (plain && p.rounded.empty()) {
         i32 dx = i32(std::lround(from.l - to.l - m.x)), dy = i32(std::lround(from.t - to.t - m.y));
         x0 = std::max(x0, -dx), x1 = std::min(x1, f.width - dx), y0 = std::max(y0, -dy), y1 = std::min(y1, f.height - dy);
         for (i32 y = y0; y < y1; ++y) {
@@ -675,7 +693,7 @@ void put(Canvas& cv, const Picture& p) {
         }
         return;
     }
-    if (m.b == 0 && m.c == 0) {  // upright: a row is stretched once, for all that show it
+    if (m.b == 0 && m.c == 0 && p.rounded.empty()) {  // upright: a row is stretched once, for all that show it
         for (i32 x = x0; x < x1; ++x) {
             const float u = (float(x) + .5f - m.x) / m.a - to.l;
             const i32 px = i32(from.l + u * sx);
@@ -705,7 +723,8 @@ void put(Canvas& cv, const Picture& p) {
             if (px < 0 || py < 0 || px >= f.width || py >= f.height) continue;
             u32 s = f.row(py)[px] | solid;
             u32& d = cv.px[size_t(y) * cv.w + x];
-            d = over_one(k == 256 ? s : scaled(s, k), d);
+            const u32 alpha = p.clipped_alpha(k, x, y);
+            d = over_one(alpha == 256 ? s : scaled(s, alpha), d);
         }
 }
 
@@ -838,6 +857,8 @@ void visual(Canvas& cv, const Resource& v, const Matrix& parent, float w, float 
     m.x += x + cv.of(v, vis::OffsetX);
     m.y += y + cv.of(v, vis::OffsetY);
     m = m.then(parent);
+    const size_t first = cv.all.size();
+    RoundedClip rounded{};
     if (Box b; v.vector(vis::ClipRect, b)) {
         clip = within(clip, moved(b, m));
     } else if (auto r = v.ref(vis::Clip); r && r->type == kRectangleClip) {
@@ -845,7 +866,16 @@ void visual(Canvas& cv, const Resource& v, const Matrix& parent, float w, float 
         b = inset ? Box{} : kAll;
         r->vector(clip::Insets, b);
         b = {cv.of(*r, clip::Left, b.l), cv.of(*r, clip::Top, b.t), cv.of(*r, clip::Right, b.r), cv.of(*r, clip::Bottom, b.b)};
-        clip = within(clip, moved(inset ? Box{b.l, b.t, w - b.r, h - b.b} : b, m));
+        const Box bounds = moved(inset ? Box{b.l, b.t, w - b.r, h - b.b} : b, m);
+        clip = within(clip, bounds);
+        // RectangleClip carries an X/Y radius for each corner. On an upright, uniformly scaled visual
+        // equal radii remain circular in the destination; keep the existing rectangular clip otherwise.
+        const float radius = cv.of(*r, clip::FirstRadius);
+        if (radius > 0 && std::isfinite(radius) && !m.b && !m.c && std::abs(m.a) == std::abs(m.d)) {
+            bool equal = true;
+            for (u32 i = 1; i < 8; ++i) equal &= cv.of(*r, clip::FirstRadius + i) == radius;
+            if (equal) rounded = {bounds, std::min({radius * std::abs(m.a), (bounds.r - bounds.l) / 2, (bounds.b - bounds.t) / 2})};
+        }
     }
     opacity *= cv.of(v, vis::Opacity, 1);
     if (auto e = v.ref(vis::Effect); e && e->type == kEffectGroup) opacity *= cv.of(*e, 1, 1);
@@ -857,6 +887,8 @@ void visual(Canvas& cv, const Resource& v, const Matrix& parent, float w, float 
     if (auto r = v.ref(vis::Content)) surface(cv, *r, kAll, kAll, m, clip, opacity);
     for (auto& k : v.children)
         if (k) visual(cv, *k, m, w, h, clip, opacity, depth + 1);
+    if (rounded.radius > 0)
+        for (size_t i = first; i < cv.all.size(); ++i) cv.all[i].rounded.push_back(rounded);
 }
 
 bool Channel::draw() {
@@ -914,7 +946,7 @@ bool Channel::draw() {
         size_t first_put = 0;
         if (!cv.all.empty() && !cv.part.empty()) {
             auto& p0 = cv.all[0];
-            if (!p0.inverts && p0.frame && p0.at.left <= cv.part.left && p0.at.top <= cv.part.top &&
+            if (!p0.inverts && p0.rounded.empty() && p0.frame && p0.at.left <= cv.part.left && p0.at.top <= cv.part.top &&
                 p0.at.right >= cv.part.right && p0.at.bottom >= cv.part.bottom) {
                 const float pw = p0.to.r - p0.to.l, ph = p0.to.b - p0.to.t;
                 const u32 k = static_cast<u32>(std::lround(std::min(p0.opacity, 1.f) * 256));

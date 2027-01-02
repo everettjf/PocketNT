@@ -121,6 +121,7 @@ if command -v zig >/dev/null; then
     guest hiddendc -lgdi32 -luser32
     guest printwindow -ld3d11 -ldxgi -lgdi32 -luser32
     guest shownframes -ld3d11 -ldxgi -ldxguid -ldcomp -lgdi32 -luser32
+    guest compositionround -ld3d11 -ldxgi -ldcomp -lgdi32 -luser32
     guest messages -luser32
     guest messagepos -luser32
     guest doublebyte -luser32
