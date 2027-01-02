@@ -147,6 +147,9 @@ struct Window {
     u64 paint_by = 0;
     bool paints_late = false;  // it had not, the last time
     bool painting = false;     // between BeginPaint and EndPaint
+    bool core_window = false;
+    u64 core_partner = 0;
+    u64 bridge_child = 0;
 
     template <typename T>
     T& f(u64 off) const { return *gp<T>(pwnd + off); }
@@ -212,6 +215,9 @@ Window* desktop();
 Window* message_root();  // the parent of message-only windows
 // Whether the window and all its ancestors are visible.
 bool really_visible(Window* w);
+bool hidden_shell_host(const Window* w);
+void host_core_window(Call& c, Window* w);
+void enable_pointer_for_thread();
 void destroy_window(Call& c, Window* w);
 // Moves or sizes a window: SetWindowPos with SWP_* flags. Returns false if it failed. With SWP_ASYNCWINDOWPOS a window of another
 // thread is left to that one. Windows does it itself where the input of the two is attached, which nobody notes here (AttachThreadInput).
@@ -405,6 +411,7 @@ bool fills_screen(Window* w);
 bool fit_screen(Window* w, Rect& r);  // whether r, for a window that can be sized, had to be made to fit
 void redraw_title(Window* w);
 void draw_glass(Painter& p, Window* w);         // the frame as extended into the client area
+void draw_glass_buttons(Painter& p, Window* w); // caption buttons over a hosted CoreWindow overlay
 std::vector<Rect> glass_region(Window* w);      // where that is, in screen coordinates
 // Asks for WM_PAINT now for what is to be painted in w and below.
 void update_now(Call& c, Window* w);
@@ -705,6 +712,9 @@ struct Display {
     std::atomic<u32> notify_seq{0};
     char notify_title[256]{};
     char notify_body[512]{};
+    // Immersive Application Manager key (NtUserAcquireIAMKey / NtUserEnableIAMAccess).
+    u64 iam_key = 0;
+    u32 iam_owner = 0;
     // Zero-readback AHardwareBuffer direct present coordination between guest processes and session host.
     char session_socket[96];
     std::atomic<u32> direct_clients{0};

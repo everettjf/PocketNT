@@ -1742,6 +1742,11 @@ NTSYS(NtFsControlFile) {
             *gp<u16>(c.arg(8)) = 0;
             complete_io(c, c.arg(1), c.arg(4), st::SUCCESS, 2);
             return st::SUCCESS;
+        case 0x9C040:  // FSCTL_SET_COMPRESSION
+            if (c.arg32(7) < 2) return st::INFO_LENGTH_MISMATCH;
+            if (!c.arg(6)) return st::INVALID_PARAMETER;
+            complete_io(c, c.arg(1), c.arg(4), st::SUCCESS, 0);
+            return st::SUCCESS;
         case 0x940CF: {  // FSCTL_QUERY_ALLOCATED_RANGES
             if (c.arg32(7) < 16 || !c.arg(6)) return st::INVALID_PARAMETER;
             const i64 req_off = *gp<i64>(c.arg(6));

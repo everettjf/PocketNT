@@ -23,7 +23,7 @@ namespace pn {
 // CSR gives Win32 the appropriate directory handle. Resolve links relative to
 // that directory, including when a different process passed us the handle.
 // Leave a final link intact for NtOpenSymbolicLinkObject and NtOpenDirectoryObject.
-static NTSTATUS resolve_named_objects(std::u16string& path) {
+NTSTATUS resolve_named_objects(std::u16string& path) {
     constexpr std::u16string_view global = u"\\BASENAMEDOBJECTS", sessions = u"\\SESSIONS\\",
                                   links = u"\\SESSIONS\\BNOLINKS";
     if (path.size() <= global.size() || path.front() != u'\\') return st::SUCCESS;
@@ -34,12 +34,26 @@ static NTSTATUS resolve_named_objects(std::u16string& path) {
     else if (rest.starts_with(sessions)) {
         rest.remove_prefix(sessions.size());
         const auto slash = rest.find(u'\\');
-        if (slash == rest.npos || !rest.substr(slash).starts_with(global)) return st::SUCCESS;
+        if (slash == rest.npos) return st::SUCCESS;
         const auto id = rest.substr(0, slash);
-        rest.remove_prefix(slash + global.size());
-        if (rest.empty() || rest.front() != u'\\') return st::SUCCESS;
-        if (id == u"0") path.erase(0, sessions.size() + 1);
-        else if (id != u"1") return st::OBJECT_PATH_NOT_FOUND;
+        constexpr std::u16string_view ac = u"\\APPCONTAINERNAMEDOBJECTS\\";
+        if (rest.substr(slash).starts_with(global)) {
+            rest.remove_prefix(slash + global.size());
+            if (rest.empty() || rest.front() != u'\\') return st::SUCCESS;
+            if (id == u"0") path.erase(0, sessions.size() + 1);
+            else if (id != u"1") return st::OBJECT_PATH_NOT_FOUND;
+        } else if (rest.substr(slash).starts_with(ac)) {
+            rest.remove_prefix(slash + ac.size());
+            const auto sid_end = rest.find(u'\\');
+            if (sid_end == rest.npos) return st::SUCCESS;
+            rest.remove_prefix(sid_end);
+            constexpr std::u16string_view rpc_sub = u"\\RPC CONTROL\\";
+            if (rest.starts_with(rpc_sub)) {
+                const size_t keep = rest.size() - rpc_sub.size();
+                path = u"\\RPC Control\\" + path.substr(path.size() - keep);
+                return st::SUCCESS;
+            }
+        } else return st::SUCCESS;
     } else return st::SUCCESS;
 
     // Each link consumes a component of the original name. Use the same

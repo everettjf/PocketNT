@@ -565,6 +565,7 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
         case 0x32:   // SystemRangeStartInformation
             return put_fixed<u64>(buf, len, ret, 0xFFFF080000000000ull);
         case 0x6A:   // SystemManufacturingInformation-ish probes
+        case 0x6D:   // SystemStoreInformation (Superfetch/ReadyBoost store, polled by psmsrv)
         case 0x7E:
         case 0x8C:
         case 0x8F:   // SystemSecureBootPolicyInformation (called by wldp.dll)
@@ -832,6 +833,48 @@ static std::shared_ptr<Object> directory(const std::u16string& path) {
     return Namespace::get().lookup(path);
 }
 
+static std::u16string format_sid_u16(const std::vector<u8>& sid) {
+    if (sid.size() < 8) return {};
+    const u8 cnt = sid[1];
+    if (cnt > 15 || sid.size() < 8u + 4u * cnt) return {};
+    std::string out = "S-" + std::to_string(sid[0]) + "-" + std::to_string(sid[7]);
+    for (u8 i = 0; i < cnt; ++i) {
+        u32 sub = 0;
+        std::memcpy(&sub, sid.data() + 8 + 4u * i, 4);
+        out += "-" + std::to_string(sub);
+    }
+    return widen(out);
+}
+
+static void ensure_appcontainer_dir(const std::u16string& base) {
+    directory(base);
+    ke::add_directory(base);
+    std::shared_ptr<Object> ex;
+    // AppContainer RPC Control shadows \RPC Control so packaged servers and system RPC services
+    // (epmapper, lsapolicylookup, OLE*) resolve in the same namespace.
+    Namespace::get().insert(base + u"\\RPC Control", std::make_shared<SymbolicLink>(u"\\RPC Control"), ex);
+    Namespace::get().insert(base + u"\\Global", std::make_shared<SymbolicLink>(u"\\BaseNamedObjects"), ex);
+    Namespace::get().insert(base + u"\\Local", std::make_shared<SymbolicLink>(base), ex);
+    Namespace::get().insert(base + u"\\Session", std::make_shared<SymbolicLink>(u"\\Sessions\\BNOLINKS"), ex);
+}
+
+// Returns the "\Sessions\<0|1>\AppContainerNamedObjects\S-1-15-2-..." prefix if path is it or its "\RPC Control" child.
+static std::u16string appcontainer_dir_base(const std::u16string& path) {
+    const std::u16string up = upcase(path);
+    for (std::u16string_view pfx : {std::u16string_view(u"\\SESSIONS\\0\\APPCONTAINERNAMEDOBJECTS\\"),
+                                    std::u16string_view(u"\\SESSIONS\\1\\APPCONTAINERNAMEDOBJECTS\\")}) {
+        if (!up.starts_with(pfx)) continue;
+        const size_t sid_start = pfx.size();
+        const size_t slash = path.find(u'\\', sid_start);
+        const std::u16string_view sid = std::u16string_view(up).substr(sid_start, slash == std::u16string::npos ? up.size() - sid_start : slash - sid_start);
+        if (!sid.starts_with(u"S-1-15-2-")) return {};
+        if (slash == std::u16string::npos) return path;
+        if (std::u16string_view(up).substr(slash) == u"\\RPC CONTROL") return path.substr(0, slash);
+        return {};
+    }
+    return {};
+}
+
 void ensure_namespace() {
     static bool done = false;
     if (done) return;
@@ -842,6 +885,12 @@ void ensure_namespace() {
                               u"\\Sessions\\BNOLINKS", u"\\Sessions\\0\\AppContainerNamedObjects", u"\\Sessions\\1\\AppContainerNamedObjects", u"\\KnownDlls", u"\\KnownDlls32",
                               u"\\Security", u"\\Driver", u"\\FileSystem", u"\\DriverStore", u"\\DriverStore\\Nodes"})
         directory(d);
+    if (auto tok = process_token(); tok && tok->app_container && !tok->app_container_sid.empty()) {
+        if (const std::u16string sid = format_sid_u16(tok->app_container_sid); !sid.empty()) {
+            const std::u16string sess = tok->session == 0 ? u"0" : u"1";
+            ensure_appcontainer_dir(u"\\Sessions\\" + sess + u"\\AppContainerNamedObjects\\" + sid);
+        }
+    }
     std::shared_ptr<Object> ex;
     // The service manager inspects \Driver and \FileSystem when starting services that depend on
     // kernel drivers whose work PocketNT performs in-kernel.
@@ -898,7 +947,17 @@ NTSYS(NtOpenDirectoryObject) {
     auto o = Namespace::get().lookup(path);
     if (!o && ke::has_directory(path)) o = directory(path);
     if (!o) {
-        PN_INFO("[object] directory %s not found", narrow(path).c_str());
+        if (const std::u16string ac_base = appcontainer_dir_base(path); !ac_base.empty()) {
+            ensure_appcontainer_dir(ac_base);
+            o = Namespace::get().lookup(path);
+        }
+    }
+    if (!o) {
+        const auto* oa = c.arg(2) ? gp<ObjectAttributes>(c.arg(2)) : nullptr;
+        const auto* us = (oa && oa->ObjectName) ? gp<UnicodeString>(oa->ObjectName) : nullptr;
+        PN_INFO("[object] directory '%s' not found (root=%llx len=%u max=%u buf=%llx)", narrow(path).c_str(),
+                oa ? (unsigned long long)oa->RootDirectory : 0ull, us ? us->Length : 0u, us ? us->MaximumLength : 0u,
+                us ? (unsigned long long)us->Buffer : 0ull);
         return st::OBJECT_NAME_NOT_FOUND;
     }
     if (o->type == ObjType::SymbolicLink) o = Namespace::get().lookup(static_cast<SymbolicLink*>(o.get())->target);

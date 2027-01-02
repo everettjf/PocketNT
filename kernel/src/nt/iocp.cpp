@@ -16,7 +16,9 @@
 #include <vector>
 
 #include "../boot.hpp"
+#include "../hostinfo.hpp"
 #include "../log.hpp"
+#include "../vm.hpp"
 #include "../syscall.hpp"
 #include "../ke.hpp"
 #include "../thread.hpp"
@@ -882,7 +884,31 @@ NTSYS(NtOpenPartition) {
 
 // (TargetHandle, SourceHandle, Class, Information, Length)
 NTSYS(NtManagePartition) {
-    PN_INFO("[memory] NtManagePartition class %u, %u bytes, not supported", c.arg32(2), c.arg32(4));
+    const u32 cls = c.arg32(2), len = c.arg32(4);
+    const u64 info = c.arg(3);
+    if (cls == 0) {  // SystemMemoryPartitionInformation: MEMORY_PARTITION_CONFIGURATION_INFORMATION
+        if (len < 0xF0) return st::INFO_LENGTH_MISMATCH;
+        if (!info || !AddressSpace::get().writable(info, len)) return st::ACCESS_VIOLATION;
+        std::memset(gp<void>(info), 0, len);
+        const HostMemory m = host_memory();
+        const u64 total = m.total / 4096, avail = m.available / 4096;
+        const u64 committed = m.committed / 4096, limit = m.limit / 4096;
+        const u64 free_p = m.free / 4096;
+        const u64 standby = avail > free_p ? avail - free_p : 0;
+        *gp<u32>(info + 0x0C) = 1;  // NumberOfNumaNodes
+        *gp<u64>(info + 0x10) = avail;      // ResidentAvailablePages
+        *gp<u64>(info + 0x18) = committed;  // CommittedPages
+        *gp<u64>(info + 0x20) = limit;      // CommitLimit
+        *gp<u64>(info + 0x28) = committed;  // PeakCommitment
+        *gp<u64>(info + 0x30) = total;      // TotalNumberOfPages
+        *gp<u64>(info + 0x38) = avail;      // AvailablePages
+        *gp<u64>(info + 0x40) = free_p;     // ZeroPages
+        *gp<u64>(info + 0x48) = free_p;     // FreePages
+        *gp<u64>(info + 0x50) = standby;    // StandbyPages
+        *gp<u64>(info + 0xD8) = limit;      // MaximumCommitLimit
+        return st::SUCCESS;
+    }
+    PN_INFO("[memory] NtManagePartition class %u, %u bytes, not supported", cls, len);
     return st::INVALID_INFO_CLASS;
 }
 

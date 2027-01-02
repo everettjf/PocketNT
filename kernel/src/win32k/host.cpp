@@ -591,7 +591,23 @@ void opaque_window(Window* w, const Rect& r) {
         for (i32 y = c.top; y < c.bottom; ++y)
             std::fill_n(frame_pixels() + size_t(y) * g_to.w + c.left, c.width(), back);
     }
-    if (w->overlays) lay_over(w, r);
+    if (w->overlays) {
+        lay_over(w, r);
+        if (w->glass) {
+            bool has_core = false;
+            for (Window* ch = w->first_child(); ch && !has_core; ch = ch->next())
+                if (ch->core_window && ch->visible()) has_core = true;
+            if (has_core) {
+                Rect btns;
+                for (u32 hit : {20u, 9u, 8u}) btns = unite(btns, button_rect(w, hit));
+                const Rect clip = intersect(r, btns);
+                if (!clip.empty()) {
+                    Painter p(frame_pixels(), g_to.w, g_to.h, clip);
+                    draw_glass_buttons(p, w);
+                }
+            }
+        }
+    }
 }
 
 // Beside a maximized window: each row goes on in the colour that the window ends with.
@@ -962,7 +978,7 @@ void compose(const Rect& dirty) {
     if (ready()) {
         for (Window* w = desktop()->first_child(); w && !left.empty(); w = w->next()) {
             departing(w->hwnd);
-            if (!w->visible() || !w->surf || w->destroying || view_of(w) != g_to.view) continue;
+            if (!w->visible() || !w->surf || w->destroying || hidden_shell_host(w) || view_of(w) != g_to.view) continue;
             if (!g_to.view && moving) {
                 auto it = pictures.find(w->hwnd);
                 if (it != pictures.end() && it->second.kind != Motion::Still) {

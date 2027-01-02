@@ -165,6 +165,7 @@ std::string encode_spec(const BootSpec& s) {
     w.num<int32_t>(s.debug_host_pid);
     w.num<u64>(s.debug_object_id);
     w.num<u8>(s.no_debug_inherit);
+    w.bytes(s.token_attrs);
     return w.out;
 }
 
@@ -200,6 +201,7 @@ bool decode_spec(const std::string& data, BootSpec& s) {
         s.debug_object_id = r.num<u64>();
         s.no_debug_inherit = r.num<u8>();
     }
+    if (r.at < data.size()) s.token_attrs = r.bytes();
     return r.ok;
 }
 

@@ -9,6 +9,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 
@@ -482,6 +483,147 @@ int background(const wchar_t *file) {
     return SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, path.data(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) ? 0 : 1;
 }
 
+namespace {
+
+struct IPntApplicationActivationManager : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE ActivateApplication(const wchar_t *app_user_model_id, const wchar_t *arguments, DWORD options, DWORD *pid) = 0;
+};
+
+bool process_running(const wchar_t *exe) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof pe;
+    bool found = false;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+        found = !lstrcmpiW(pe.szExeFile, exe);
+    CloseHandle(snap);
+    return found;
+}
+
+void ensure_uwp_services() {
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm) return;
+    static const wchar_t *const kServices[] = {
+        L"BrokerInfrastructure", L"CoreMessagingRegistrar", L"UserManager", L"StateRepository", L"AppXSvc",
+    };
+    for (const wchar_t *name : kServices) {
+        SC_HANDLE svc = OpenServiceW(scm, name, SERVICE_START | SERVICE_QUERY_STATUS);
+        if (!svc) continue;
+        SERVICE_STATUS st{};
+        if (QueryServiceStatus(svc, &st) && st.dwCurrentState == SERVICE_STOPPED) StartServiceW(svc, 0, nullptr);
+        CloseServiceHandle(svc);
+    }
+    for (int i = 0; i < 40; ++i) {
+        bool ready = true;
+        for (const wchar_t *name : {L"UserManager", L"StateRepository", L"AppXSvc"}) {
+            SC_HANDLE svc = OpenServiceW(scm, name, SERVICE_QUERY_STATUS);
+            if (!svc) continue;
+            SERVICE_STATUS st{};
+            if (QueryServiceStatus(svc, &st) && st.dwCurrentState != SERVICE_RUNNING) ready = false;
+            CloseServiceHandle(svc);
+        }
+        if (ready) break;
+        Sleep(100);
+    }
+    CloseServiceHandle(scm);
+}
+
+// ShellAppRuntime is ready to host packaged apps only once it has its window; activating before
+// that leaves SystemSettings without a frame of its own (ApplicationFrameHost never starts).
+bool shell_runtime_ready() {
+    for (int i = 0; i < 40; ++i) {
+        if (FindWindowW(L"ApplicationManager_ImmersiveShellWindow", nullptr)) {
+            Sleep(1500);  // the rest of its start comes a moment after the window
+            return true;
+        }
+        Sleep(100);
+    }
+    return false;
+}
+
+// Starts a packaged app the way Windows does: the services it needs, ShellAppRuntime to host it,
+// and then the activation manager. `page`, when there is one, goes to the app as its arguments.
+bool activate_packaged_app(const wchar_t *aumid, const wchar_t *page) {
+    // One at a time: several clicks must not start several ShellAppRuntime at once. A mutex that
+    // somebody holds means they are opening it now. Not GetLastError: what comes before this may
+    // have left an error of its own behind.
+    HANDLE guard = CreateMutexW(nullptr, FALSE, L"Local\\PocketNT.OpenPackagedApp");
+    if (!guard) return false;
+    if (WaitForSingleObject(guard, 0) != WAIT_OBJECT_0) {
+        CloseHandle(guard);
+        return true;
+    }
+
+    ensure_uwp_services();
+
+    // ShellAppRuntime hosts ImmersiveShell and ApplicationFrameHost for packaged apps.
+    bool fresh = false;
+    if (!process_running(L"ShellAppRuntime.exe")) {
+        wchar_t win[MAX_PATH] = L"";
+        if (GetWindowsDirectoryW(win, MAX_PATH)) {
+            const std::wstring sar = std::wstring(win) + L"\\System32\\ShellAppRuntime.exe";
+            if (GetFileAttributesW(sar.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                STARTUPINFOW si{};
+                si.cb = sizeof si;
+                PROCESS_INFORMATION pi{};
+                std::wstring cmd = L"\"" + sar + L"\"";
+                if (CreateProcessW(sar.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+                    CloseHandle(pi.hThread);
+                    CloseHandle(pi.hProcess);
+                    fresh = true;
+                }
+            }
+        }
+    }
+
+    static const CLSID kClsidImmersiveShell = {0xC2F03A33, 0x21F5, 0x47FA, {0xB4, 0xBB, 0x15, 0x63, 0x62, 0xA2, 0xF2, 0x39}};
+    for (int i = 0; i < 25; ++i) {
+        IUnknown *shell = nullptr;
+        if (SUCCEEDED(CoCreateInstance(kClsidImmersiveShell, nullptr, CLSCTX_LOCAL_SERVER, IID_IUnknown, reinterpret_cast<void **>(&shell)))) {
+            shell->Release();
+            break;
+        }
+        Sleep(200);
+    }
+
+    // A runtime just started needs a moment more before it can host an app.
+    if (fresh) shell_runtime_ready();
+
+    static const CLSID kClsidAam = {0x45BA127D, 0x10A8, 0x46EA, {0x8A, 0xB7, 0x56, 0xEA, 0x90, 0x78, 0x94, 0x3C}};
+    static const IID kIidAam = {0x2e941141, 0x7f97, 0x4756, {0xba, 0x1d, 0x9d, 0xec, 0xde, 0x89, 0x4a, 0x3d}};
+    IPntApplicationActivationManager *aam = nullptr;
+    if (FAILED(CoCreateInstance(kClsidAam, nullptr, CLSCTX_LOCAL_SERVER, kIidAam, reinterpret_cast<void **>(&aam))) || !aam) {
+        ReleaseMutex(guard);
+        CloseHandle(guard);
+        return false;
+    }
+    DWORD pid = 0;
+    std::wstring arg;
+    if (page && *page) arg = page;
+    HRESULT hr = aam->ActivateApplication(aumid, arg.empty() ? nullptr : arg.c_str(), 0, &pid);
+    if (FAILED(hr) && !arg.empty())  // arguments it does not take: open the app itself
+        hr = aam->ActivateApplication(aumid, nullptr, 0, &pid);
+    aam->Release();
+    ReleaseMutex(guard);
+    CloseHandle(guard);
+    return SUCCEEDED(hr);
+}
+
+bool open_settings_app(const wchar_t *page) {
+    wchar_t win[MAX_PATH] = L"";
+    if (!GetWindowsDirectoryW(win, MAX_PATH)) return false;
+    const std::wstring exe = std::wstring(win) + L"\\ImmersiveControlPanel\\SystemSettings.exe";
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    std::wstring arg;
+    if (page && *page) arg = std::wstring(L"ms-settings:") + page;
+    return activate_packaged_app(
+        L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+        arg.empty() ? nullptr : arg.c_str());
+}
+
+}  // namespace
+
 int settings(const wchar_t *uri) {
     // By how the page's name begins. "" is the menu of the app: it has the size of what is on the screen.
     static const struct { const wchar_t *page, *file, *args; } kPages[] = {
@@ -497,6 +639,10 @@ int settings(const wchar_t *uri) {
     const wchar_t *page = StrChrW(uri, L':');
     page = page ? page + 1 : L"";
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (open_settings_app(page)) {
+        CoUninitialize();
+        return 0;
+    }
     const wchar_t *file = L"control.exe", *args = L"";
     for (const auto &p : kPages)
         if (!StrCmpNIW(page, p.page, lstrlenW(p.page))) {
@@ -515,6 +661,13 @@ int settings(const wchar_t *uri) {
         return path.empty() ? 0 : background(path.c_str());
     }
     const bool ok = *file ? start(file, args, L"") : ui::to_android(L"menu", L"") || start(L"control.exe", L"", L"");
+    CoUninitialize();
+    return ok ? 0 : 1;
+}
+
+int open_app(const wchar_t *aumid, const wchar_t *args) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool ok = activate_packaged_app(aumid, args);
     CoUninitialize();
     return ok ? 0 : 1;
 }

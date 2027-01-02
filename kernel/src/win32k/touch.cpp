@@ -418,6 +418,27 @@ NTSYS(NtUserDiscardPointerFrameMessages) {
     return 1;
 }
 
+struct PointerDeviceInfo {
+    u32 orientation, pad;
+    u64 device;
+    u32 type, pad2;
+    u64 monitor;
+    u32 first_cursor;
+    u16 contacts;
+    char16_t name[520];
+};
+static_assert(sizeof(PointerDeviceInfo) == 1080);
+
+static void fill_touch_device(PointerDeviceInfo& d) {
+    d = {};
+    d.device = kTouchDevice;
+    d.type = 3;  // POINTER_DEVICE_TYPE_TOUCH
+    d.monitor = the_monitor();
+    d.first_cursor = 2;
+    d.contacts = kMost;
+    std::u16string(u"Touch screen").copy(d.name, 519);
+}
+
 // GetPointerDevices({count} in and out, devices). Some programs take the count without looking at the answer.
 NTSYS(NtUserGetPointerDevices) {
     u32* n = gp<u32>(c.arg(0));
@@ -426,24 +447,93 @@ NTSYS(NtUserGetPointerDevices) {
     *n = has;
     if (!c.arg(1) || !has) return 1;
     if (room < has) return set_last_error(c, 122), 0;
-    struct Device {
-        u32 orientation, pad;
-        u64 device;
-        u32 type, pad2;
-        u64 monitor;
-        u32 first_cursor;
-        u16 contacts;
-        char16_t name[520];
-    } d{};
-    static_assert(sizeof(Device) == 1080);
+    PointerDeviceInfo d{};
     if (!AddressSpace::get().writable(c.arg(1), sizeof d)) return set_last_error(c, 998), 0;
-    d.device = kTouchDevice;
-    d.type = 3;  // POINTER_DEVICE_TYPE_TOUCH
-    d.monitor = the_monitor();
-    d.first_cursor = 2;
-    d.contacts = kMost;
-    std::u16string(u"Touch screen").copy(d.name, 519);
+    fill_touch_device(d);
     std::memcpy(gp<void>(c.arg(1)), &d, sizeof d);
+    return 1;
+}
+
+// NtUserGetPointerDevice(device, POINTER_DEVICE_INFO* out)
+NTSYS(NtUserGetPointerDevice) {
+    const u64 dev = c.arg(0);
+    if ((dev != kTouchDevice && dev != ~0ull) || !c.arg(1)) return set_last_error(c, 87), 0;
+    if (!AddressSpace::get().writable(c.arg(1), sizeof(PointerDeviceInfo))) return set_last_error(c, 998), 0;
+    PointerDeviceInfo d{};
+    fill_touch_device(d);
+    if (dev == ~0ull) {
+        d.device = ~0ull;
+        d.first_cursor = 1;
+        d.contacts = 1;
+    }
+    std::memcpy(gp<void>(c.arg(1)), &d, sizeof d);
+    return 1;
+}
+
+// NtUserGetPointerDeviceOrientation(device, *orientation)
+NTSYS(NtUserGetPointerDeviceOrientation) {
+    const u64 dev = c.arg(0);
+    if ((dev != ~0ull && dev != kTouchDevice) || !c.arg(1)) return set_last_error(c, 87), 0;
+    if (!AddressSpace::get().writable(c.arg(1), sizeof(u32))) return set_last_error(c, 998), 0;
+    *gp<u32>(c.arg(1)) = 0;  // 0 degrees
+    return 1;
+}
+
+// NtUserGetPointerDeviceProperties(device, *count, POINTER_DEVICE_PROPERTY* out)
+NTSYS(NtUserGetPointerDeviceProperties) {
+    const u64 dev = c.arg(0);
+    if ((dev != ~0ull && dev != kTouchDevice) || !c.arg(1)) return set_last_error(c, 87), 0;
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(c.arg(1), sizeof(u32)) || !vm.writable(c.arg(1), sizeof(u32))) return set_last_error(c, 998), 0;
+    struct Prop {
+        i32 logical_min, logical_max, physical_min, physical_max;
+        u32 unit, unit_exp;
+        u16 usage_page, usage_id;
+    };
+    static_assert(sizeof(Prop) == 28);
+    const u32 room = *gp<u32>(c.arg(1));
+    constexpr u32 kCount = 2;
+    *gp<u32>(c.arg(1)) = kCount;
+    if (!c.arg(2)) return 1;
+    if (room < kCount) return set_last_error(c, 122), 0;  // ERROR_INSUFFICIENT_BUFFER
+    if (!vm.writable(c.arg(2), kCount * sizeof(Prop))) return set_last_error(c, 998), 0;
+    const i32 dpi = std::max<i32>(1, static_cast<i32>(system_dpi()));
+    const Prop props[kCount] = {
+        {0, screen_w(), 0, screen_w() * 2540 / dpi, 0x11, 0xE, 1, 0x30},  // Generic Desktop: X
+        {0, screen_h(), 0, screen_h() * 2540 / dpi, 0x11, 0xE, 1, 0x31},  // Generic Desktop: Y
+    };
+    std::memcpy(gp<void>(c.arg(2)), props, sizeof(props));
+    return 1;
+}
+
+// NtUserGetRawPointerDeviceData(pointerId, historyCount, propertiesCount, POINTER_DEVICE_PROPERTY*, LONG* out)
+NTSYS(NtUserGetRawPointerDeviceData) {
+    const u32 id = c.arg32(0), history = c.arg32(1), count = c.arg32(2);
+    const u64 props_p = c.arg(3), vals_p = c.arg(4);
+    if (!history || !count || !props_p || !vals_p || history > 64 || count > 64) return set_last_error(c, 87), 0;
+    auto& vm = AddressSpace::get();
+    if (!vm.readable(props_p, u64(count) * 28) || !vm.writable(vals_p, u64(history) * count * sizeof(i32)))
+        return set_last_error(c, 998), 0;
+    i32 x = 0, y = 0;
+    if (id == 1) {
+        cursor_pos(x, y);
+    } else if (Finger* f = finger(id)) {
+        const Contact* k = contact(f->taken, f->id);
+        x = k ? k->x : f->x;
+        y = k ? k->y : f->y;
+    } else {
+        return set_last_error(c, 87), 0;
+    }
+    for (u32 h = 0; h < history; ++h) {
+        for (u32 i = 0; i < count; ++i) {
+            const u16 page = *gp<u16>(props_p + u64(i) * 28 + 24);
+            const u16 usage = *gp<u16>(props_p + u64(i) * 28 + 26);
+            i32 v = 0;
+            if (page == 1 && usage == 0x30) v = x;
+            else if (page == 1 && usage == 0x31) v = y;
+            *gp<i32>(vals_p + (u64(h) * count + i) * sizeof(i32)) = v;
+        }
+    }
     return 1;
 }
 

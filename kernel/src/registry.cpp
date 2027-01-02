@@ -2210,6 +2210,267 @@ static std::vector<u8> empty_hive() {
     return f;
 }
 
+namespace {
+
+// Serializes a RegNode subtree into a valid Windows 1.5 regf hive image.
+struct HiveWriter {
+    std::vector<u8> buf;
+    size_t bin_start = 0x1000;
+    size_t bin_end = 0x1000;
+    size_t cur = 0x1000;
+    u64 now = system_time_100ns();
+
+    HiveWriter() : buf(0x1000, 0) {}
+
+    template <typename T>
+    void put(size_t at, T v) {
+        std::memcpy(&buf[at], &v, sizeof v);
+    }
+
+    void close_bin() {
+        if (cur < bin_end) {
+            const size_t rem = bin_end - cur;
+            put(cur, static_cast<int32_t>(rem));
+            cur = bin_end;
+        }
+    }
+
+    void open_bin(size_t min_payload) {
+        close_bin();
+        const size_t size = align_up(0x20 + min_payload, 0x1000);
+        bin_start = buf.size();
+        buf.resize(bin_start + size, 0);
+        bin_end = bin_start + size;
+        std::memcpy(&buf[bin_start], "hbin", 4);
+        put(bin_start + 4, static_cast<u32>(bin_start - 0x1000));
+        put(bin_start + 8, static_cast<u32>(size));
+        put(bin_start + 0x14, now);
+        cur = bin_start + 0x20;
+    }
+
+    u32 alloc(size_t data_bytes, size_t& payload_at) {
+        const size_t cell_size = align_up(4 + data_bytes, 8);
+        if (cur + cell_size > bin_end || (bin_end - (cur + cell_size) > 0 && bin_end - (cur + cell_size) < 8)) {
+            open_bin(cell_size);
+        }
+        const size_t at = cur;
+        cur += cell_size;
+        put(at, -static_cast<int32_t>(cell_size));
+        payload_at = at + 4;
+        return static_cast<u32>(at - 0x1000);
+    }
+
+    static bool is_latin1(const std::u16string& s) {
+        for (char16_t ch : s)
+            if (ch > 0xFF) return false;
+        return true;
+    }
+
+    static u32 lh_hash(const std::u16string& s) {
+        u32 h = 0;
+        for (char16_t ch : s) {
+            u32 c = ch;
+            if (c >= 'a' && c <= 'z') c -= 32;
+            h = h * 37u + c;
+        }
+        return h;
+    }
+
+    u32 write_data(const std::vector<u8>& data) {
+        if (data.size() <= 16344) {
+            size_t at = 0;
+            u32 off = alloc(data.size(), at);
+            if (!data.empty()) std::memcpy(&buf[at], data.data(), data.size());
+            return off;
+        }
+        constexpr size_t kSeg = 16344;
+        std::vector<u32> segs;
+        for (size_t pos = 0; pos < data.size(); pos += kSeg) {
+            const size_t take = std::min(kSeg, data.size() - pos);
+            size_t sat = 0;
+            segs.push_back(alloc(take, sat));
+            std::memcpy(&buf[sat], data.data() + pos, take);
+        }
+        size_t lat = 0;
+        const u32 list_off = alloc(segs.size() * 4, lat);
+        std::memcpy(&buf[lat], segs.data(), segs.size() * 4);
+        size_t dat = 0;
+        const u32 db_off = alloc(8, dat);
+        buf[dat] = 'd', buf[dat + 1] = 'b';
+        put(dat + 2, static_cast<u16>(segs.size()));
+        put(dat + 4, list_off);
+        return db_off;
+    }
+
+    u32 write_vk(const RegValue& v) {
+        const bool comp = is_latin1(v.name);
+        const size_t nbytes = comp ? v.name.size() : v.name.size() * 2;
+        size_t at = 0;
+        const u32 off = alloc(vk::Name + nbytes, at);
+        buf[at] = 'v', buf[at + 1] = 'k';
+        put(at + vk::NameLength, static_cast<u16>(nbytes));
+        put(at + vk::Type, v.type);
+        put(at + vk::Flags, static_cast<u16>(comp ? 1 : 0));
+        if (comp) {
+            for (size_t i = 0; i < v.name.size(); ++i) buf[at + vk::Name + i] = static_cast<u8>(v.name[i]);
+        } else if (!v.name.empty()) {
+            std::memcpy(&buf[at + vk::Name], v.name.data(), nbytes);
+        }
+        if (v.data.size() <= 4) {
+            put(at + vk::DataSize, static_cast<u32>(v.data.size()) | 0x80000000u);
+            if (!v.data.empty()) std::memcpy(&buf[at + vk::DataOffset], v.data.data(), v.data.size());
+        } else {
+            const u32 doff = write_data(v.data);
+            put(at + vk::DataSize, static_cast<u32>(v.data.size()));
+            put(at + vk::DataOffset, doff);
+        }
+        return off;
+    }
+
+    u32 write_subkey_list(const std::vector<std::pair<u32, u32>>& items) {
+        if (items.empty()) return 0xFFFFFFFFu;
+        constexpr size_t kChunk = 512;
+        if (items.size() <= kChunk) {
+            size_t at = 0;
+            const u32 off = alloc(4 + items.size() * 8, at);
+            buf[at] = 'l', buf[at + 1] = 'h';
+            put(at + 2, static_cast<u16>(items.size()));
+            for (size_t i = 0; i < items.size(); ++i) {
+                put(at + 4 + i * 8, items[i].first);
+                put(at + 4 + i * 8 + 4, items[i].second);
+            }
+            return off;
+        }
+        std::vector<u32> leaves;
+        for (size_t pos = 0; pos < items.size(); pos += kChunk) {
+            const size_t take = std::min(kChunk, items.size() - pos);
+            size_t at = 0;
+            leaves.push_back(alloc(4 + take * 8, at));
+            buf[at] = 'l', buf[at + 1] = 'h';
+            put(at + 2, static_cast<u16>(take));
+            for (size_t i = 0; i < take; ++i) {
+                put(at + 4 + i * 8, items[pos + i].first);
+                put(at + 4 + i * 8 + 4, items[pos + i].second);
+            }
+        }
+        size_t rat = 0;
+        const u32 ri_off = alloc(4 + leaves.size() * 4, rat);
+        buf[rat] = 'r', buf[rat + 1] = 'i';
+        put(rat + 2, static_cast<u16>(leaves.size()));
+        std::memcpy(&buf[rat + 4], leaves.data(), leaves.size() * 4);
+        return ri_off;
+    }
+
+    u32 write_node(RegNode& n, u32 parent_off, bool is_root) {
+        reg_load(n);
+        const std::u16string key_name = is_root && n.name.empty() ? std::u16string(u"R") : n.name;
+        const bool comp = is_latin1(key_name);
+        const size_t nbytes = comp ? key_name.size() : key_name.size() * 2;
+        size_t at = 0;
+        const u32 self_off = alloc(nk::Name + nbytes, at);
+
+        auto kids = reg_kids(n);
+        std::vector<std::pair<u32, u32>> child_entries;
+        child_entries.reserve(kids.size());
+        u32 max_name = 0, max_cls = 0;
+        for (auto& k : kids) {
+            if (!k || k->deleted) continue;
+            max_name = std::max<u32>(max_name, static_cast<u32>(k->name.size() * 2));
+            max_cls = std::max<u32>(max_cls, static_cast<u32>(k->cls.size() * 2));
+            const u32 coff = write_node(*k, self_off, false);
+            child_entries.push_back({coff, lh_hash(k->name)});
+        }
+        const u32 sub_list = write_subkey_list(child_entries);
+
+        std::vector<u32> vk_offs;
+        vk_offs.reserve(n.values.size());
+        u32 max_vname = 0, max_vdata = 0;
+        for (const RegValue& v : n.values) {
+            max_vname = std::max<u32>(max_vname, static_cast<u32>(v.name.size() * 2));
+            max_vdata = std::max<u32>(max_vdata, static_cast<u32>(v.data.size()));
+            vk_offs.push_back(write_vk(v));
+        }
+        u32 val_list = 0xFFFFFFFFu;
+        if (!vk_offs.empty()) {
+            size_t vat = 0;
+            val_list = alloc(vk_offs.size() * 4, vat);
+            std::memcpy(&buf[vat], vk_offs.data(), vk_offs.size() * 4);
+        }
+
+        u32 cls_off = 0xFFFFFFFFu;
+        if (!n.cls.empty()) {
+            size_t cat = 0;
+            cls_off = alloc(n.cls.size() * 2, cat);
+            std::memcpy(&buf[cat], n.cls.data(), n.cls.size() * 2);
+        }
+
+        // Write nk fields (re-index into buf because allocations above may have reallocated buf).
+        const size_t nk_at = 0x1000ull + self_off + 4;
+        buf[nk_at] = 'n', buf[nk_at + 1] = 'k';
+        u16 flags = (is_root ? 0x0Cu : 0u) | (comp ? nk::CompName : 0u) | (!n.link.empty() ? nk::SymLink : 0u);
+        put(nk_at + nk::Flags, flags);
+        put(nk_at + nk::LastWrite, n.last_write ? n.last_write : now);
+        put(nk_at + 0x10, parent_off);
+        put(nk_at + nk::SubKeyCount, static_cast<u32>(child_entries.size()));
+        put(nk_at + 0x18, 0u);  // volatile subkey count
+        put(nk_at + nk::SubKeyList, sub_list);
+        put(nk_at + 0x20, 0xFFFFFFFFu);  // volatile subkey list
+        put(nk_at + nk::ValueCount, static_cast<u32>(vk_offs.size()));
+        put(nk_at + nk::ValueList, val_list);
+        put(nk_at + 0x2C, 0xFFFFFFFFu);  // security
+        put(nk_at + nk::ClassName, cls_off);
+        put(nk_at + 0x34, max_name);
+        put(nk_at + 0x38, max_cls);
+        put(nk_at + 0x3C, max_vname);
+        put(nk_at + 0x40, max_vdata);
+        put(nk_at + nk::NameLength, static_cast<u16>(nbytes));
+        put(nk_at + nk::ClassLength, static_cast<u16>(n.cls.size() * 2));
+        if (comp) {
+            for (size_t i = 0; i < key_name.size(); ++i) buf[nk_at + nk::Name + i] = static_cast<u8>(key_name[i]);
+        } else if (!key_name.empty()) {
+            std::memcpy(&buf[nk_at + nk::Name], key_name.data(), nbytes);
+        }
+        return self_off;
+    }
+
+    std::vector<u8> finish(u32 root_off) {
+        close_bin();
+        std::memcpy(&buf[0], "regf", 4);
+        put(4, 1u), put(8, 1u), put(12, now);
+        put(20, 1u), put(24, 5u), put(32, 1u);
+        put(36, root_off);
+        put(40, static_cast<u32>(buf.size() - 0x1000));
+        put(44, 1u);
+        u32 sum = 0;
+        for (u32 i = 0; i < 508; i += 4) sum ^= rd<u32>(buf.data(), i);
+        put(508, sum);
+        return std::move(buf);
+    }
+};
+
+}  // namespace
+
+NTSTATUS reg_save_key(RegNode& n, int fd) {
+    if (fd < 0) return st::INVALID_HANDLE;
+    std::vector<u8> image;
+    {
+        RegistryLock lk;
+        if (n.deleted) return reg::KEY_DELETED;
+        HiveWriter w;
+        const u32 root_off = w.write_node(n, 0xFFFFFFFFu, true);
+        image = w.finish(root_off);
+    }
+    if (ftruncate(fd, 0) != 0) return st::ACCESS_DENIED;
+    for (size_t off = 0; off < image.size();) {
+        const ssize_t wrote = pwrite(fd, image.data() + off, image.size() - off, static_cast<off_t>(off));
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote <= 0) return errno == ENOSPC ? 0xC000007F : st::ACCESS_DENIED;
+        off += static_cast<size_t>(wrote);
+    }
+    ::lseek(fd, static_cast<off_t>(image.size()), SEEK_SET);
+    return st::SUCCESS;
+}
+
 static void copy_keys(RegNode& from, const std::u16string& to) {
     reg_load(from);
     std::shared_ptr<RegNode> n;

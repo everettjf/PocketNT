@@ -4,6 +4,8 @@ EXPORTS
     PntNoMediaKeys @11 NONAME
     ActivateAudioInterfaceAsync = PntActivateAudioInterfaceAsync @17
     PntDevicePart @21 NONAME
+    PntAudioPolicy @25 NONAME
+    PntAudioPolicyEx @26 NONAME
     PntDevicePartInterface @27 NONAME
     DllCanUnloadNow = PntCanUnloadNow
     DllGetClassObject = PntGetClassObject

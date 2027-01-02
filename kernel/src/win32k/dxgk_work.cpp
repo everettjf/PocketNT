@@ -251,6 +251,18 @@ NTSYS(NtGdiDdDDIDestroyPagingQueue) {
 }
 NTSYS(NtGdiDdDDISetQueuedLimit) { return st::SUCCESS; }
 
+// D3DKMT_{SET,GET}CONTEXTSCHEDULINGPRIORITY {hContext, Priority}
+static NTSTATUS context_priority(u64 p, bool set) {
+    auto ctx = p ? find(*gp<u32>(p), Object::Context) : nullptr;
+    if (!ctx) return st::INVALID_PARAMETER;
+    std::lock_guard lk(g_mu);
+    if (set) ctx->priority = *gp<i32>(p + 4);
+    else *gp<i32>(p + 4) = ctx->priority;
+    return st::SUCCESS;
+}
+NTSYS(NtGdiDdDDISetContextSchedulingPriority) { return context_priority(c.arg(0), true); }
+NTSYS(NtGdiDdDDIGetContextSchedulingPriority) { return context_priority(c.arg(0), false); }
+
 // D3DKMT_SUBMITCOMMAND {commands, length@8, flags@0xC, present token@0x10, context count@0x18, contexts@0x1C,
 // data*@0x120, size@0x128, ...}
 NTSYS(NtGdiDdDDISubmitCommand) {

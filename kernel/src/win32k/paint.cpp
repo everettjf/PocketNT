@@ -228,6 +228,19 @@ static i32 caption_buttons(Painter& p, Window* w, i32 x1, i32 y0, i32 height, bo
     return bx;
 }
 
+// Caption buttons on a glass frame whose hosted CoreWindow overlay covers the top strip.
+void draw_glass_buttons(Painter& p, Window* w) {
+    Rect r = w->rect();
+    if (w->client().top > r.top || !(w->style() & WS_THICKFRAME)) return;
+    if (mirrored(w)) p.mirror(r);
+    const Rect close = in_frame(w, button_rect(w, 20));
+    if (!close.empty()) {
+        const bool floating = close.top == r.top + 1;
+        caption_buttons(p, w, close.right, close.top, floating ? close.height() : dp(22), floating);
+    }
+    p.flip = false;
+}
+
 // The frame where it is extended into the client area, for the compositor to put behind the window.
 void draw_glass(Painter& p, Window* w) {
     Rect r = w->rect();

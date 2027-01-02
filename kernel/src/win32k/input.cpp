@@ -412,8 +412,10 @@ void post_input(Window* w, u32 msg, u64 wp, u64 lp) {
     Queue& q = queue_of(w->tid);
     Input& in = input_state();
     if (msg < 0x200) in.typed = now_ms();
-    q.input.push_back(Msg{w->hwnd, msg, wp, lp, static_cast<u32>(now_ms()), in.x, in.y, false});
-    q.notify(0x1 /*QS_KEY*/);
+    Msg m{w->hwnd, msg, wp, lp, static_cast<u32>(now_ms()), in.x, in.y, false};
+    if (msg >= 0x200 && msg <= 0x20E) m.pointer_counter = performance_counter();
+    q.input.push_back(m);
+    q.notify(msg >= 0x200 && msg <= 0x20E ? (0x4u | 0x1000u) /*QS_MOUSEBUTTON | QS_POINTER*/ : 0x1u /*QS_KEY*/);
 }
 
 // Switch only on release so a third key can still make this a shortcut, such as Ctrl+Shift+S.

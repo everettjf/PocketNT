@@ -24,6 +24,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <vector>
 
 #include "image.hpp"
 
@@ -46,6 +47,14 @@ const char* const kParts[] = {
     "Windows/resources", "Windows/en-US", "Windows/{lang}", "Windows/explorer.exe", "Windows/notepad.exe",
     "Windows/regedit.exe", "Windows/WindowsShell.Manifest", "Windows/System32/en-US", "Windows/System32/{lang}",
     "Windows/System32/drivers/etc", "Windows/System32/WinMetadata", "Windows/System32/spool/drivers/color",
+    // Packaged apps: merged resource cache, the Calculator and what it stands on. An image keeps
+    // several versions and processors of each, so these are matched by their beginning (part_of below).
+    "Windows/rescache/_merged",
+    "Program Files/WindowsApps/Microsoft.WindowsCalculator",
+    "Program Files/WindowsApps/Microsoft.VCLibs.140.00",
+    "Program Files/WindowsApps/Microsoft.UI.Xaml.2.",
+    "Program Files/WindowsApps/Microsoft.NET.Native.Framework.2.2",
+    "Program Files/WindowsApps/Microsoft.NET.Native.Runtime.2.2",
     // .NET Framework as ARM64 code, its assemblies, PowerShell, the management classes and the sounds.
     "Windows/Microsoft.NET/FrameworkArm64", "Windows/Microsoft.NET/assembly/GAC_MSIL",
     "Windows/Microsoft.NET/assembly/GAC_Arm64", "Windows/assembly/GAC_MSIL", "Windows/assembly/GAC_Arm64",
@@ -122,6 +131,32 @@ struct Entry {
             if (!(c->attributes & 0x400)) child(c->name).put(*c);
     }
 };
+
+// Every directory below `at` whose name begins with `what`, as Windows compares names, without case.
+void below_prefix(const Node& at, const std::string& what, const std::string& path,
+                  std::vector<std::pair<std::string, const Node*>>& out) {
+    for (auto& c : at.children) {
+        if (!c->directory()) continue;
+        if (lower(c->name).compare(0, what.size(), lower(what)) != 0) continue;
+        out.emplace_back(path + "/" + c->name, c.get());
+    }
+}
+
+// The part of the image by its path, or every directory below its last part that begins with it:
+// an image keeps several versions and processors of the same app, and which ones are there changes
+// with it. "Program Files/WindowsApps/Microsoft.WindowsCalculator" means all of them.
+std::vector<std::pair<std::string, const Node*>> part_of(const Node& image, const std::string& part) {
+    std::vector<std::pair<std::string, const Node*>> out;
+    if (const Node* n = at(image, part)) {
+        out.emplace_back(part, n);
+        return out;
+    }
+    const size_t slash = part.find_last_of('/');
+    if (slash == std::string::npos) return out;
+    const Node* parent = at(image, part.substr(0, slash));
+    if (parent) below_prefix(*parent, part.substr(slash + 1), part.substr(0, slash), out);
+    return out;
+}
 
 // Every program gets version 6 of the common controls, which also does what version 5 did. Their strings belong to the version.
 void common_controls(Entry& root, const Node& image, const std::string& lang, const std::string& cpu, const char* to) {
@@ -201,7 +236,7 @@ Entry choose(const Node& image, const std::string& lang, const std::string& cpu,
     for (std::string part : kParts) {
         if (const size_t i = part.find("{cpu}"); i != std::string::npos) part.replace(i, 5, cpu);
         if (const size_t i = part.find("{lang}"); i != std::string::npos) part.replace(i, 6, lang);
-        if (const Node* n = at(image, part)) root.path(part).put(*n);
+        for (auto& [path, n] : part_of(image, part)) root.path(path).put(*n);
     }
     const char* const kEdge = "Program Files (x86)/Microsoft/Edge";
     if (const Node* n = edge ? at(image, kEdge) : nullptr) root.path(kEdge).put(*n);
@@ -364,10 +399,10 @@ void add(const Wim& wim, const char* index, const std::string& out, const std::s
         std::printf("\n");
         return unpack(root, wim, out, true, base);
     }
-    const Node* n = at(*image, part);
-    if (!n) fail("The image has no %s.", part.c_str());
+    const auto found = part_of(*image, part);
+    if (found.empty()) fail("The image has no %s.", part.c_str());
     Entry root;
-    root.path(part).put(*n);
+    for (auto& [path, n] : found) root.path(path).put(*n);
     unpack(root, wim, out);
 }
 

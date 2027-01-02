@@ -649,7 +649,7 @@ constexpr u32 MaximumLength = 0x0, Length = 0x4, Flags = 0x8, ConsoleHandle = 0x
               StandardInput = 0x20, StandardOutput = 0x28, StandardError = 0x30, CurrentDirectory = 0x38,
               CurrentDirectoryHandle = 0x48, DllPath = 0x50, ImagePathName = 0x60, CommandLine = 0x70,
               Environment = 0x80, StartingX = 0x88, ShowWindowFlags = 0xA8, WindowTitle = 0xB0, DesktopInfo = 0xC0,
-              ShellInfo = 0xD0, RuntimeData = 0xE0, EnvironmentSize = 0x3F0, Size = 0x448;
+              ShellInfo = 0xD0, RuntimeData = 0xE0, EnvironmentSize = 0x3F0, PackageDependencyData = 0x400, Size = 0x448;
 }
 
 // PEB offsets.
@@ -712,6 +712,11 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
     auto& proc = process();
     proc.pid = static_cast<u64>(getpid()) * 8;
     if (spec.child) set_process_token(spec.token);
+    if (spec.child && !spec.token_attrs.empty()) {  // the security attributes the activator set on the token
+        std::vector<SecurityAttribute> attrs;
+        decode_security_attrs(spec.token_attrs, attrs);
+        if (!attrs.empty()) process_token()->security_attrs = std::move(attrs);
+    }
     proc.session = process_token()->session;
     ke::attach(spec.parent_pid);
     PN_INFO("[boot] pid %llu session %u", (unsigned long long)proc.pid, proc.session);
@@ -828,8 +833,10 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
     *gp<u64>(p + peb::Mutant) = ~0ull;
     *gp<u8>(p + 2) = spec.debug ? 1 : 0;  // PEB.BeingDebugged
     if (g_wow) *gp<u8>(p + kWowPeb + 2) = spec.debug ? 1 : 0;
-    // BitField: IsProtectedProcessLight. Not IsProtectedProcess, with which user32.dll does not start; who asks for the
-    // protection gets it.
+    // BitField: IsAppContainer (bit 5) and IsProtectedProcessLight (bit 6); IsPackagedProcess (bit 4) is set
+    // below once the package dependency graph is mapped (or for AppContainer processes).
+    // Not IsProtectedProcess, with which user32.dll does not start; who asks for the protection gets it.
+    if (process_token()->app_container) *gp<u8>(p + 3) |= 0x30;
     if ((spec.protection & 7) == 1) *gp<u8>(p + 3) |= 0x40;
     proc.protection = static_cast<u8>(spec.protection);
     proc.error_mode = spec.error_mode;
@@ -1013,6 +1020,20 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
     *gp<char16_t>(pool) = 0;
     *gp<u64>(pp + upp::Environment) = envp;
     *gp<u64>(pp + upp::EnvironmentSize) = env_chars * 2;
+    if (const auto& pkg = process_token()->package; !pkg.empty()) {
+        const std::u16string dir = u"\\??\\C:\\ProgramData\\Microsoft\\Windows\\AppRepository\\Packages\\" + pkg + u"\\";
+        for (const char16_t* name : {u"S-1-5-21-1385281523-3014575127-2380912836-1000.pckgdep", u"machine.pckgdep"}) {
+            ResolvedPath rp;
+            if (nt_success(resolve_nt_path(dir + name, rp)) && rp.exists) {
+                if (const u64 dep = load_file_readonly(rp.host)) {
+                    *gp<u64>(pp + upp::PackageDependencyData) = dep;
+                    *gp<u8>(p + 3) |= 0x10;  // IsPackagedProcess
+                    PN_INFO("[boot] package dependency data %s at %llx", narrow(pkg).c_str(), (unsigned long long)dep);
+                    break;
+                }
+            }
+        }
+    }
     *gp<u64>(p + peb::ProcessParameters) = pp;
 
     // The initial thread.

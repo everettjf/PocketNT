@@ -141,6 +141,11 @@ std::vector<Program> *find() {
         for (const std::wstring &t : targets) have |= same(t, path);
         if (!have) add(*all, path, description(path), path, L"");
     }
+    if (wchar_t win[MAX_PATH]; GetWindowsDirectoryW(win, MAX_PATH)) {
+        const std::wstring settings = std::wstring(win) + L"\\ImmersiveControlPanel\\SystemSettings.exe";
+        if (GetFileAttributesW(settings.c_str()) != INVALID_FILE_ATTRIBUTES)
+            add(*all, settings, description(settings), settings, L"ms-settings:");
+    }
     // What was pinned from Explorer's menu may be anything.
     for (const std::wstring &path : pins()) {
         bool have = GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES;
@@ -205,6 +210,7 @@ void start(const Program &p) {
     static const wchar_t kRun[] = L"::{2559A1F3-21D7-11D4-BDAF-00C04F60B9F0}", kControlPanel[] = L"::{26EE0668-A00A-44D7-9371-BEB064C98683}";
     if (same(p.place, kRun)) return ui::run_dialog(nullptr);
     if (same(p.place, kControlPanel)) return ui::open(L"explorer.exe", (std::wstring(L"shell:") + kControlPanel).c_str());
+    if (same(p.place, L"ms-settings:")) return ui::open(L"ms-settings:");
     if (same(stem(p.path), L"Administrative Tools")) return ui::open(L"explorer.exe", L"\"shell:Common Administrative Tools\"");
     ui::open(p.path.c_str());
 }
@@ -334,6 +340,10 @@ std::vector<std::wstring> pins() {
     out.push_back(std::wstring(every) + L"\\System Tools\\Task Manager.lnk");
     out.push_back(std::wstring(every) + L"\\Administrative Tools\\Registry Editor.lnk");
     out.push_back(std::wstring(every) + L"\\Accessories\\System Tools\\Character Map.lnk");
+    if (wchar_t win[MAX_PATH]; GetWindowsDirectoryW(win, MAX_PATH)) {
+        const std::wstring settings = std::wstring(win) + L"\\ImmersiveControlPanel\\SystemSettings.exe";
+        if (GetFileAttributesW(settings.c_str()) != INVALID_FILE_ATTRIBUTES) out.push_back(settings);
+    }
     return out;
 }
 

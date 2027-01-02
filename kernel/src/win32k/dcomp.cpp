@@ -196,6 +196,7 @@ struct Resource {
     u64 section_size = 0;
     bool by_mark = false;  // is given up by its mark
     bool left = false;     // a copy of what is deleted
+    bool shared = false;   // shared across channels via op 9 / op 3
 
     Ref ref(u32 k) const {
         auto it = refs.find(k);
@@ -222,11 +223,7 @@ struct Resource {
         return reinterpret_cast<float*>(b.data());
     }
     // A property for a formula, however it is kept.
-    void tell(u32 k, float* to, u32 n) const {
-        if (auto b = buffers.find(k); b != buffers.end()) std::memcpy(to, b->second.data(), std::min(b->second.size(), size_t(n) * 4));
-        else if (auto f = floats.find(k); f != floats.end()) *to = f->second;
-        else *to = whole(k, 0) != 0;
-    }
+    void tell(u32 k, float* to, u32 n) const;
     // The bytes a resource keeps in a section: {section, offset, size} at three properties.
     const u8* bytes(u32 sec, u32 offset, u32 size, u32& n) const {
         auto s = ref(sec);
@@ -341,6 +338,32 @@ std::condition_variable g_wake;
 bool g_ticking = false, g_moving = false;
 std::vector<std::shared_ptr<Event>> g_done;  // hear of the next frame
 
+// Cross-channel shared resources (e.g. DirectManipulation's ManipulationTransform exported via op 9 and opened via op 3).
+std::mutex g_shared_mu;
+std::map<std::pair<u64, u32>, std::weak_ptr<Resource>> g_shared_res;
+
+void Resource::tell(u32 k, float* to, u32 n) const {
+    std::unique_lock lk(g_shared_mu, std::defer_lock);
+    if (shared) lk.lock();
+    if (type == 2104 && k == 5 && n == 16) {
+        // ManipulationTransform (26H2 type 104): prop 1 = translation, 2 = center, 3 = scale, 4 = pan -> prop 5 = Matrix4x4.
+        float tr[3]{}, ctr[3]{}, sc[3]{1, 1, 1}, pan[3]{};
+        if (auto b = buffers.find(1); b != buffers.end() && b->second.size() >= 12) std::memcpy(tr, b->second.data(), 12);
+        if (auto b = buffers.find(2); b != buffers.end() && b->second.size() >= 12) std::memcpy(ctr, b->second.data(), 12);
+        if (auto b = buffers.find(3); b != buffers.end() && b->second.size() >= 12) std::memcpy(sc, b->second.data(), 12);
+        if (auto b = buffers.find(4); b != buffers.end() && b->second.size() >= 12) std::memcpy(pan, b->second.data(), 12);
+        float m[16]{sc[0], 0, 0, 0, 0, sc[1], 0, 0, 0, 0, sc[2], 0,
+                    tr[0] + pan[0] + ctr[0] * (1.f - sc[0]),
+                    tr[1] + pan[1] + ctr[1] * (1.f - sc[1]),
+                    tr[2] + pan[2] + ctr[2] * (1.f - sc[2]), 1};
+        std::memcpy(to, m, sizeof m);
+        return;
+    }
+    if (auto b = buffers.find(k); b != buffers.end()) std::memcpy(to, b->second.data(), std::min(b->second.size(), size_t(n) * 4));
+    else if (auto f = floats.find(k); f != floats.end()) *to = f->second;
+    else *to = whole(k, 0) != 0;
+}
+
 template <typename T>
 std::shared_ptr<T> as(const std::shared_ptr<pn::Object>& o) {
     return o && o->kind == T::kKind ? std::static_pointer_cast<T>(o) : nullptr;
@@ -355,8 +378,9 @@ std::shared_ptr<T> object_as(u64 h) {
 
 // The operations of a formula (ExpressionAnimation), by the numbers dcomp.dll gives them.
 namespace op { enum : u32 {
-    Vector = 4, Input = 9, Abs = 11, Negate, Add, Subtract, Multiply, Divide, Modulo, Min, Max, Clamp, Lerp = 24, Ceil = 41, Floor,
-    Round, Root, Power, Square, If = 51, Equal = 53, Unequal, Less, AtMost, More, AtLeast, And, Or, Not, Vector2, Vector3, Vector4, Parts = 101 }; }
+    Vector = 4, LitM32 = 7, LitM44 = 8, Input = 9, Abs = 11, Negate, Add, Subtract, Multiply, Divide, Modulo, Min, Max, Clamp, Lerp = 24, Ceil = 41, Floor,
+    Round, Root, Power, Square, If = 51, Equal = 53, Unequal, Less, AtMost, More, AtLeast, And, Or, Not, Vector2, Vector3, Vector4,
+    ColorRgb = 66, Matrix3x2 = 68, Matrix4x4 = 69, M32Scale = 71, M32Translate = 73, M44Scale = 74, M44Translate = 75, Parts = 101 }; }
 
 // Scalars, vectors, or a row-major 4x4 transform. A truth is 1 or 0.
 struct Value {
@@ -424,6 +448,12 @@ struct Formula {
                 if (!what) v.v[0] = p[1] & 0xFF ? 1 : 0;
                 at += v.n * 4;
                 s.push_back(v);
+            } else if (what == op::LitM32 || what == op::LitM44) {
+                Value v{{}, what == op::LitM32 ? 6u : 16u};
+                if (at + v.n * 4 > end) return false;
+                std::memcpy(v.v, code + at, v.n * 4);
+                at += v.n * 4;
+                s.push_back(v);
             } else if (what == op::Multiply && s.size() >= 2 && s.back().n == 16 && s[s.size() - 2].n == 16) {
                 const Value b = s.back();
                 s.pop_back();
@@ -433,6 +463,77 @@ struct Formula {
                         for (int k = 0; k < 4; ++k)
                             m.v[4 * i + j] += s.back().v[4 * i + k] * b.v[4 * k + j];
                 s.back() = m;
+            } else if (what == op::Multiply && s.size() >= 2 && s.back().n == 6 && s[s.size() - 2].n == 6) {
+                const Value b = s.back();
+                s.pop_back();
+                const Value a = s.back();
+                s.back() = Value{{
+                    a.v[0] * b.v[0] + a.v[1] * b.v[2], a.v[0] * b.v[1] + a.v[1] * b.v[3],
+                    a.v[2] * b.v[0] + a.v[3] * b.v[2], a.v[2] * b.v[1] + a.v[3] * b.v[3],
+                    a.v[4] * b.v[0] + a.v[5] * b.v[2] + b.v[4], a.v[4] * b.v[1] + a.v[5] * b.v[3] + b.v[5],
+                }, 6};
+            } else if (what == op::M32Scale || what == op::M32Translate) {
+                if (end - at < 4) return false;
+                at += 4;  // overload / argument count (1 = Vector2, 2 = 2 scalars)
+                float x = 0, y = 0;
+                if (p[1] == 1 && s.size() >= 1 && s.back().n == 2) {
+                    x = s.back().v[0], y = s.back().v[1];
+                    s.pop_back();
+                } else if (p[1] == 2 && s.size() >= 2 && s.back().n == 1 && s[s.size() - 2].n == 1) {
+                    y = s.back().v[0]; s.pop_back();
+                    x = s.back().v[0]; s.pop_back();
+                } else {
+                    return false;
+                }
+                s.push_back(what == op::M32Scale ? Value{{x, 0, 0, y, 0, 0}, 6} : Value{{1, 0, 0, 1, x, y}, 6});
+            } else if (what == op::M44Scale || what == op::M44Translate) {
+                if (end - at < 4) return false;
+                at += 4;  // overload / argument count (1 = Vector3, 3 = 3 scalars)
+                float x = 0, y = 0, z = 0;
+                if (p[1] == 1 && s.size() >= 1 && s.back().n == 3) {
+                    x = s.back().v[0], y = s.back().v[1], z = s.back().v[2];
+                    s.pop_back();
+                } else if (p[1] == 3 && s.size() >= 3 && s.back().n == 1 && s[s.size() - 2].n == 1 && s[s.size() - 3].n == 1) {
+                    z = s.back().v[0]; s.pop_back();
+                    y = s.back().v[0]; s.pop_back();
+                    x = s.back().v[0]; s.pop_back();
+                } else {
+                    return false;
+                }
+                s.push_back(what == op::M44Scale
+                    ? Value{{x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1}, 16}
+                    : Value{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1}, 16});
+            } else if (what == op::ColorRgb) {
+                if (s.size() < 4) return false;
+                const Value* v = &s[s.size() - 4];
+                if (v[0].n != 1 || v[1].n != 1 || v[2].n != 1 || v[3].n != 1) return false;
+                Value c{{v[1].v[0] / 255.f, v[2].v[0] / 255.f, v[3].v[0] / 255.f, v[0].v[0] / 255.f}, 4};
+                s.resize(s.size() - 4);
+                s.push_back(c);
+            } else if (what == op::Matrix3x2) {
+                if (s.size() < 6) return false;
+                Value m{{}, 6};
+                for (u32 i = 0; i < 6; ++i) {
+                    if (s[s.size() - 6 + i].n != 1) return false;
+                    m.v[i] = s[s.size() - 6 + i].v[0];
+                }
+                s.resize(s.size() - 6);
+                s.push_back(m);
+            } else if (what == op::Matrix4x4) {
+                if (s.size() >= 1 && s.back().n == 6) {
+                    const Value a = s.back();
+                    s.back() = Value{{a.v[0], a.v[1], 0, 0, a.v[2], a.v[3], 0, 0, 0, 0, 1, 0, a.v[4], a.v[5], 0, 1}, 16};
+                } else if (s.size() >= 16) {
+                    Value m{{}, 16};
+                    for (u32 i = 0; i < 16; ++i) {
+                        if (s[s.size() - 16 + i].n != 1) return false;
+                        m.v[i] = s[s.size() - 16 + i].v[0];
+                    }
+                    s.resize(s.size() - 16);
+                    s.push_back(m);
+                } else {
+                    return false;
+                }
             } else if (what == op::Input) {
                 if (end - at < 4) return false;
                 auto in = r.buffers.find(formula::Inputs);
@@ -440,7 +541,7 @@ struct Formula {
                 if (in == r.buffers.end() || from == r.lists.end() || p[1] >= in->second.size() / 20) return false;
                 u32 q[5];  // {property, type: how many numbers:28 and what they are, 2, 0, whose}
                 std::memcpy(q, in->second.data() + p[1] * 20, 20);
-                if (q[4] >= from->second.size() || !from->second[q[4]] || (q[1] >> 4 > 4 && q[1] != 0x109)) return false;
+                if (q[4] >= from->second.size() || !from->second[q[4]] || (q[1] >> 4 > 4 && q[1] != 0x68 && q[1] != 0x109)) return false;
                 at += 4;
                 s.push_back({{}, q[1] >> 4});
                 from->second[q[4]]->tell(q[0], s.back().v, s.back().n);
@@ -489,7 +590,8 @@ bool count(const Resource& r) {
     const bool some = r.vector(formula::Part, parts);
     if (type == 0x11 && v.n != 1) return false;
     if (type == 0x11) return std::exchange(to->ints[k], v.v[0] != 0) != (v.v[0] != 0);
-    if ((type == 0x109 && (v.n != 16 || some)) || (type != 0x109 && v.n > 4)) return false;
+    if ((type == 0x109 && (v.n != 16 || some)) || (type == 0x68 && (v.n != 6 || some)) ||
+        (type != 0x109 && type != 0x68 && v.n > 4)) return false;
     if (type == 0x12 && !some && v.n != 1) return false;
     float* at = type == 0x12 && !some && to->type != kProperties ? &to->floats[k] : to->numbers(k, v.n);
     bool changed = false;
@@ -588,12 +690,28 @@ u32 Channel::run(u64 at, u64 end) {
         if (!op) {  // one that is too large for the batch: {0, -, where it is:8, size}
             n += run(*gp<u64>(at + 8), *gp<u64>(at + 8) + p[4]);
         } else if (op == 2 || op == 3) {
-            auto r = std::make_shared<Resource>();
-            r->type = known_type(p[op == 2 ? 2 : 4]);
-            r->by_mark = given_up_by_mark(p[op == 2 ? 2 : 4]);
+            const u32 type = known_type(p[op == 2 ? 2 : 4]);
+            Resource::Ref r;
             if (op == 3) {
-                HandleEntry e;
-                if (nt_success(handles().entry(*gp<u64>(at + 8), e))) r->object = e.obj;
+                const u64 key = *gp<u64>(at + 8);
+                {
+                    std::lock_guard lk(g_shared_mu);
+                    if (auto it = g_shared_res.find({key, type}); it != g_shared_res.end()) r = it->second.lock();
+                }
+                if (!r && !(key >> 32)) {
+                    HandleEntry e;
+                    if (nt_success(handles().entry(key, e))) {
+                        r = std::make_shared<Resource>();
+                        r->type = type;
+                        r->by_mark = given_up_by_mark(p[4]);
+                        r->object = e.obj;
+                    }
+                }
+            }
+            if (!r) {
+                r = std::make_shared<Resource>();
+                r->type = type;
+                r->by_mark = given_up_by_mark(p[op == 2 ? 2 : 4]);
             }
             resources[id] = r;
             if (r->type == kTracker) {
@@ -607,28 +725,45 @@ u32 Channel::run(u64 at, u64 end) {
         } else if (auto r = get(id)) {
             const bool visual = r->type == kVisual || r->type == kSprite;
             switch (op) {
-            case 11:
+            case 9: {
+                const u64 key = *gp<u64>(at + 8);
+                std::lock_guard lk(g_shared_mu);
+                r->shared = true;
+                g_shared_res[{key, r->type}] = r;
+                break;
+            }
+            case 11: {
+                std::unique_lock lk(g_shared_mu, std::defer_lock);
+                if (r->shared) lk.lock();
                 r->ints[p[2]] = *gp<i64>(at + 16);
+                if (r->shared) lk.unlock();
                 if (r->type == kFormula && p[2] == formula::Runs) counted.push_back(r);
                 if (r->type == kFormula && p[2] == formula::Stops) std::erase(counted, r);
                 if (r->type == kTracker && ask(*r, p[2])) lead(*r);
                 break;
-            case 12:
+            }
+            case 12: {
+                std::unique_lock lk(g_shared_mu, std::defer_lock);
+                if (r->shared) lk.lock();
                 r->floats[p[2]] = *gp<float>(at + 12);
                 if (const u32 i = p[2] - tracker::Least; r->type == kTracker && i < 6 && i % 3) r->numbers(p[2] - i % 3)[i % 3 - 1] = r->floats[p[2]];
                 r->moving.erase(p[2]);
                 break;
+            }
             case 13: {
                 HandleEntry e;
                 if (nt_success(handles().entry(*gp<u64>(at + 16), e))) r->object = e.obj;
                 break;
             }
-            case 15:
+            case 15: {
+                std::unique_lock lk(g_shared_mu, std::defer_lock);
+                if (r->shared) lk.lock();
                 if (r->type == kProperties && p[3] > 12) {  // {number, place, type, value}
                     r->buffers[p[4]].assign(gp<u8>(at + 28), gp<u8>(at + 16) + p[3]);
                     break;
                 }
                 r->buffers[p[2]].assign(gp<u8>(at + 16), gp<u8>(at + 16) + p[3]);
+                if (r->shared) lk.unlock();
                 if (u32 b[3]; r->type == kBinding && r->vector(0, b)) {  // {tracker, tracker, axes}: one resource for all of them
                     auto one = get(b[0]), other = get(b[1]);
                     std::erase_if(bindings, [&](auto& q) { return (q.one == one && q.other == other) || (q.one == other && q.other == one); });
@@ -637,6 +772,7 @@ u32 Channel::run(u64 at, u64 end) {
                 if (visual && p[2] == vis::Matrix) r->refs.erase(vis::Transform);
                 if (visual && p[2] == vis::ClipRect) r->refs.erase(vis::Clip);
                 break;
+            }
             case 16:
                 r->refs[p[2]] = get(p[3]);
                 if (visual && p[2] == vis::Transform) r->buffers.erase(vis::Matrix);
@@ -654,7 +790,9 @@ u32 Channel::run(u64 at, u64 end) {
                 r->gone = gone;
                 if (r->by_mark) given_up.push_back(r);
                 break;
-            case 18: r->moving[p[2]] = {get(p[3]), display_clock()}; break;
+            case 18:
+                r->moving[p[2]] = {get(p[3]), display_clock()};
+                break;
             case 20: {  // a child, in front of or behind another; without one, at the back or the front
                 auto k = get(p[2]), by = get(p[4]);
                 if (!k || k == r) break;
@@ -704,6 +842,12 @@ struct Canvas {
     float of(const Resource& r, u32 k, float otherwise = 0) { return r.number(k, otherwise, now, moves); }
     // n pixels of a frame's row from x on, as B8G8R8A8. They are good until the next call.
     const u32* read(const Frame& f, i32 y, i32 x, i32 n) {
+        if (f.a8) {
+            if (swapped.size() < size_t(n)) swapped.resize(size_t(n));
+            const u8* a = f.live + size_t(y) * f.pitch + x;
+            for (i32 i = 0; i < n; ++i) swapped[size_t(i)] = u32(a[i]) << 24;
+            return swapped.data();
+        }
         const u32* s = f.row(y) + x;
         if (!f.rgba) return s;
         if (swapped.size() < size_t(n)) swapped.resize(size_t(n));
@@ -912,15 +1056,19 @@ void paint(Canvas& cv, const Resource& b, float w, float h, const Matrix& m, con
     if (b.type == kMaskBrush) {
         // The mask's alpha multiplies the premultiplied source; its RGB does not affect the output.
         const auto source = b.ref(0), mask = b.ref(1);
+        if (!source || !mask) return;
         float rgba[4];
-        if (!source || source->type != kColourBrush || !source->vector(colour::Rgba, rgba) || !mask || mask->type != kSurfaceBrush) return;
-        const u32 tint = premultiply(rgba);
-        if (!(tint >> 24)) return;
-        const size_t first = cv.all.size();
-        paint(cv, *mask, w, h, m, clip, opacity, false);
-        for (size_t i = first; i < cv.all.size(); ++i) {
-            cv.all[i].colour = tint;
-            cv.all[i].opaque = false;
+        if (source->type == kColourBrush && source->vector(colour::Rgba, rgba)) {
+            const u32 tint = premultiply(rgba);
+            if (!(tint >> 24)) return;
+            const size_t first = cv.all.size();
+            paint(cv, *mask, w, h, m, clip, opacity, false);
+            for (size_t i = first; i < cv.all.size(); ++i) {
+                cv.all[i].colour = tint;
+                cv.all[i].opaque = false;
+            }
+        } else {
+            paint(cv, *source, w, h, m, clip, opacity, inverts);
         }
         return;
     }
@@ -1065,7 +1213,7 @@ bool Channel::draw() {
         size_t first_put = 0;
         if (!cv.all.empty() && !cv.part.empty()) {
             auto& p0 = cv.all[0];
-            if (!p0.inverts && !p0.colour && p0.frame && p0.at.left <= cv.part.left && p0.at.top <= cv.part.top &&
+            if (!p0.inverts && !p0.colour && p0.frame && !p0.frame->a8 && p0.at.left <= cv.part.left && p0.at.top <= cv.part.top &&
                 p0.at.right >= cv.part.right && p0.at.bottom >= cv.part.bottom) {
                 const float pw = p0.to.r - p0.to.l, ph = p0.to.b - p0.to.t;
                 const u32 k = static_cast<u32>(std::lround(std::min(p0.opacity, 1.f) * 256));
@@ -1215,9 +1363,12 @@ static std::shared_ptr<Frame> shared_texture(u64 handle, std::shared_ptr<dxgk::O
             if (t->memory) {
                 const auto& a = t->what;
                 if (a.format == 65) {
-                    if (a.width && a.height && a.pitch >= a.width && u64(a.height - 1) * a.pitch + a.width <= t->size)
-                        alpha = t;
-                    return nullptr;  // do not sample one-byte coverage as a color frame
+                    if (!a.width || !a.height || a.pitch < a.width || u64(a.height - 1) * a.pitch + a.width > t->size)
+                        return nullptr;
+                    alpha = t;
+                    auto f = std::make_shared<Frame>(Frame{i32(a.width), i32(a.height), {}, t, gp<u8>(t->memory), a.pitch});
+                    f->a8 = true;
+                    return f;
                 }
                 auto f = std::make_shared<Frame>(Frame{i32(a.width), i32(a.height), {}, t, gp<u8>(t->memory), a.pitch});
                 f->rgba = a.format >= 27 && a.format <= 29;  // R8G8B8A8 and its kin
@@ -1479,5 +1630,6 @@ NTSYS(NtDCompositionSetChannelConnectionId) {
 
 // NtCompositionSetDropTarget(sink, ...): registers a drop target on a composition input sink.
 NTSYS(NtCompositionSetDropTarget) { return st::SUCCESS; }
+NTSYS(NtDCompositionTelemetrySetApplicationId) { return st::SUCCESS; }
 
 }  // namespace pn::win32k
