@@ -124,6 +124,7 @@ if command -v zig >/dev/null; then
     guest scrollcursors -lgdi32 -luser32
     guest guards
     guest layered -lgdi32 -luser32
+    guest movingpos -luser32
     guest memorydc -lgdiplus -lgdi32 -luser32
     guest hiddendc -lgdi32 -luser32
     guest printwindow -ld3d11 -ldxgi -lgdi32 -luser32

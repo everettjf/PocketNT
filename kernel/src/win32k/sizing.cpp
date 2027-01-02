@@ -128,6 +128,8 @@ void move_size_loop(Call& c, Window* w, u32 hit, bool keyboard) {
                 m.message = 0x200;
             }
         }
+        // GetMessagePos says where that was: some programs put their window there in WM_MOVING. What the program took itself is there already.
+        if (!taken) q.last = m;
         if (m.message == 0x200 || m.message == 0x202) {
             i32 dx = m.x - sx, dy = m.y - sy;
             if (m.message == 0x202) done = true;
