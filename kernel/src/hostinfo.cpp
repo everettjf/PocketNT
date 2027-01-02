@@ -108,19 +108,32 @@ static CpuTimes used_here() {
     static CpuTimes sum;
     std::lock_guard lk(mu);
     std::map<int, std::pair<u64, u64>> now;
+    auto count = [&](int pid, const HostProcess& h) {
+        auto was = before.find(pid);
+        const bool same = was != before.end() && h.user >= was->second.first && h.kernel >= was->second.second;
+        sum.user += h.user - (same ? was->second.first : 0);
+        sum.kernel += h.kernel - (same ? was->second.second : 0);
+        now[pid] = {h.user, h.kernel};
+    };
+#ifdef __OHOS__
     {
         ke::Guard guard;
         for (const auto* process : ke::processes()) {
             HostProcess h;
             const int pid = process->host_pid;
-            if (!ke::process_snapshot(pid, h, false)) continue;
-            auto was = before.find(pid);
-            const bool same = was != before.end() && h.user >= was->second.first && h.kernel >= was->second.second;
-            sum.user += h.user - (same ? was->second.first : 0);
-            sum.kernel += h.kernel - (same ? was->second.second : 0);
-            now[pid] = {h.user, h.kernel};
+            if (ke::process_snapshot(pid, h, false)) count(pid, h);
         }
     }
+#else
+    if (DIR* d = opendir("/proc")) {
+        while (dirent* e = readdir(d)) {
+            const int pid = atoi(e->d_name);
+            HostProcess h;
+            if (pid && host_process(pid, h, false, HP_STAT)) count(pid, h);
+        }
+        closedir(d);
+    }
+#endif
     before = std::move(now);
     return sum;
 }
@@ -350,7 +363,9 @@ std::vector<CpuTimes> cpu_times() {
 }
 
 bool host_process(int pid, HostProcess& out, bool with_threads, u32 fields) {
+#ifdef __OHOS__
     if (pid != getpid()) return ke::process_snapshot(pid, out, with_threads && (fields & HP_THREADS));
+#endif
     char state;
     char path[64], buf[4096];
     bool any = false;
@@ -403,7 +418,12 @@ bool host_process(int pid, HostProcess& out, bool with_threads, u32 fields) {
             std::snprintf(path, sizeof path, "/proc/%d/task/%d/stat", pid, tid);
             ssize_t n = slurp_buf(path, buf, sizeof buf);
             if (n <= 0 || !stat_fields(buf, static_cast<size_t>(n), state, g)) continue;
-            out.threads.push_back({static_cast<u64>(tid) * 8 + 4, ticks(g[14]), ticks(g[15]), created_at(g[22]), state == 'R'});
+            HostThread t{static_cast<u64>(tid) * 8 + 4, ticks(g[14]), ticks(g[15]), created_at(g[22]), state == 'R'};
+#ifdef __OHOS__
+            // Peer processes use this sample because their thread clocks cannot be read directly.
+            t.cpu = cpu_time(tid, true, t.user + t.kernel);
+#endif
+            out.threads.push_back(t);
         }
         closedir(d);
         any = true;
@@ -418,6 +438,7 @@ HostUsage host_usage(int host_pid, u32 fields) {
 }
 
 bool host_thread(int host_pid, u64 win_tid, HostThread& out) {
+#ifdef __OHOS__
     if (host_pid != getpid()) {
         HostProcess p;
         if (ke::process_snapshot(host_pid, p, true)) {
@@ -429,6 +450,7 @@ bool host_thread(int host_pid, u64 win_tid, HostThread& out) {
         }
         return false;
     }
+#endif
     char path[64], buf[1024], state;
     const int tid = static_cast<int>(win_tid / 8);
     if (!tid) return false;

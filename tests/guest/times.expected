@@ -1,5 +1,6 @@
 a process that ended: time 1, cycles 1, created 1, ended 1
   its job: time 1; has read 1, the job 1
+a thread in another process: cycles 1
 one that was terminated: time 1, cycles 1, created 1, ended 1
   its job: time 1; has read 1, the job 1
 a thread that ended: time 1, cycles 1, created 1, ended 1

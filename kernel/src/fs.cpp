@@ -485,8 +485,11 @@ static NTSTATUS resolve_once(const std::u16string& nt_in, ResolvedPath& out, str
     const Volume* volume = nullptr;
     for (auto& v : g_volumes)
         if (v.letter == drive) volume = &v;
-    // Do not expose the host root through a hidden Z: in app sessions.
-    if (!volume || (drive == u'Z' && !volume->listed)) return st::OBJECT_PATH_NOT_FOUND;
+    if (!volume) return st::OBJECT_PATH_NOT_FOUND;
+#ifdef __OHOS__
+    // Do not expose the host root through a hidden Z: in HarmonyOS app sessions.
+    if (drive == u'Z' && !volume->listed) return st::OBJECT_PATH_NOT_FOUND;
+#endif
 
     // Split into components.
     std::vector<std::u16string> comps;

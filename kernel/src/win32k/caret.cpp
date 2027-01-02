@@ -71,6 +71,19 @@ bool has_text_caret(u64 hwnd) {
     return k.hwnd == hwnd && k.hidden <= 0 && !place(k).empty();
 }
 
+// NtUserConsoleControl(what, info, size): what a console host tells of its window: the caret, the foreground, which
+// program the window belongs to. Only the caret matters here: a phone's keyboard is to come when the console is touched.
+NTSYS(NtUserConsoleControl) {
+    constexpr u32 SET_CARET_INFO = 3;
+    struct Info { u64 hwnd; Rect at; };
+    if (c.arg32(0) != SET_CARET_INFO || !c.arg(1) || c.arg32(2) < sizeof(Info)) return st::SUCCESS;
+    const Info info = *gp<Info>(c.arg(1));
+    if (!window(info.hwnd)) return st::SUCCESS;
+    caret().console = info.hwnd;
+    caret().console_at = info.at;
+    return st::SUCCESS;
+}
+
 void draw_caret(u32* pixels, i32 width, i32 height, const Rect& part) {
     Caret& k = caret();
     if (!k.hwnd || k.hidden > 0) return;

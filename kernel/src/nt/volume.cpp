@@ -102,12 +102,13 @@ void collect(const std::string& dir, u64 id, std::vector<Entry>& out) {
     while (dirent* e = readdir(d)) {
         const std::string name = e->d_name;
         if (name == "." || name == "..") continue;
+        u64 ino = e->d_ino;
 #ifdef __OHOS__
         if (dir == fs_root() && name == pnt::ohos::HardLinks::directory) continue;
-#endif
         struct stat sb{};
-        const auto ino = e->d_type == DT_REG && stat_file_entry(dir + "/" + name, sb) == 0 ? sb.st_ino : e->d_ino;
-        out.push_back({static_cast<u64>(ino), id, path, name});
+        if (e->d_type == DT_REG && stat_file_entry(dir + "/" + name, sb) == 0) ino = sb.st_ino;
+#endif
+        out.push_back({ino, id, path, name});
         if (e->d_type == DT_DIR) below.emplace_back(dir + "/" + name, static_cast<u64>(e->d_ino));
     }
     closedir(d);

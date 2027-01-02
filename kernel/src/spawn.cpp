@@ -614,7 +614,7 @@ bool gpu_available() {
 #ifdef __OHOS__
     return g_gpu_launcher && fcntl(win32k::kGpuLauncherFd, F_GETFD) >= 0;
 #else
-    static const bool yes = !gpu_program().empty();
+    static const bool yes = !gpu_program().empty() || std::getenv("POCKETNT_GPU_HOST");  // on the Mac around this Linux
     return yes;
 #endif
 }

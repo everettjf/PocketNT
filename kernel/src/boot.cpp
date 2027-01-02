@@ -770,7 +770,7 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
                               "AppData/Roaming/Microsoft/Windows/SendTo", "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup",
                               "AppData/Local/Microsoft/Windows/INetCache"})
             prepare(u"\\??\\C:\\Users\\user\\" + widen(d));
-        for (const char* d : {"Program Files/Common Files", "Users/Public/Desktop", "Users/Public/Documents",
+        for (const char* d : {"Windows/System32/DriverStore", "Program Files/Common Files", "Users/Public/Desktop", "Users/Public/Documents",
                               "Users/Public/Downloads", "Users/Public/Music", "Users/Public/Pictures", "Users/Public/Videos",
                               "ProgramData/Microsoft/Windows/Start Menu/Programs/Startup", "ProgramData/Microsoft/Windows/Templates"})
             prepare(u"\\??\\C:\\" + widen(d));

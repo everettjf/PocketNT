@@ -1527,6 +1527,16 @@ static NTSTATUS query_directory(Call& c, u64 h, u64 iosb, u64 buf, u32 len, u32 
         const std::u16string mask = mask_ptr ? read_ustr(mask_ptr) : u"";
         const auto pattern = fold(mask);
         auto matches = [&](const std::u16string& candidate) { return mask_match(pattern, candidate); };
+        auto dot_entry = [](std::string_view name) { return name == "." || name == ".."; };
+        f->entries.clear();
+        if (!f->pipe_dir) {
+            // A volume root has no dot entries. A subdirectory has both even when the host omits them.
+            std::u16string_view path = f->nt_path;
+            while (path.ends_with(u'\\')) path.remove_suffix(1);
+            const bool root = path.ends_with(u':') || (path.starts_with(u"\\Device\\") && path.find(u'\\', 8) == path.npos);
+            if (!root && matches(u".")) f->entries.emplace_back(".");
+            if (!root && matches(u"..")) f->entries.emplace_back("..");
+        }
         if (f->pipe_dir) {
             struct PipeName { std::u16string name, folded; };
             std::vector<PipeName> pipes;
@@ -1537,36 +1547,32 @@ static NTSTATUS query_directory(Call& c, u64 h, u64 iosb, u64 buf, u32 len, u32 
             std::sort(pipes.begin(), pipes.end(), [](const PipeName& a, const PipeName& b) {
                 return a.folded < b.folded;
             });
-            f->entries.clear();
             f->entries.reserve(pipes.size());
             for (const auto& pipe : pipes) f->entries.push_back(narrow(pipe.name));
         } else if (const auto names = cached_directory_names(f->host_path)) {
-            f->entries.clear();
             for (const auto& entry : *names)
-                if (matches(entry.folded)) f->entries.push_back(entry.name);
+                if (!dot_entry(entry.name) && matches(entry.folded)) f->entries.push_back(entry.name);
         } else {
             struct Entry {
                 std::string name;
                 std::u16string folded;
-                int rank;
             };
             std::vector<Entry> matched;
             if (!read_directory_names(f->host_path.c_str(), [&](const char* entry) {
+                if (dot_entry(entry)) return;
                 std::string name(entry);
                 std::u16string folded = fold(widen(name));
                 if (!pattern.empty() && !matches(folded)) return;
-                const int rank = name == "." ? 0 : name == ".." ? 1 : 2;
-                matched.push_back({std::move(name), std::move(folded), rank});
+                matched.push_back({std::move(name), std::move(folded)});
             })) {
                 const auto status = errno_status(errno);
                 snapshot.finish(5000000);
                 return status;
             }
             std::sort(matched.begin(), matched.end(), [](const Entry& a, const Entry& b) {
-                return a.rank != b.rank ? a.rank < b.rank : a.folded < b.folded;
+                return a.folded < b.folded;
             });
-            f->entries.clear();
-            f->entries.reserve(matched.size());
+            f->entries.reserve(f->entries.size() + matched.size());
             for (auto& entry : matched) f->entries.push_back(std::move(entry.name));
         }
         f->listed = true;

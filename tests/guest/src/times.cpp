@@ -45,7 +45,17 @@ static void process(const char* who, const char* how, HANDLE done) {
     AssignProcessToJobObject(job, pi.hProcess);
     const Times before = of(pi.hProcess, GetProcessTimes);
     ResumeThread(pi.hThread);
-    if (done) WaitForSingleObject(done, INFINITE), TerminateProcess(pi.hProcess, 1);
+    if (done) {
+        WaitForSingleObject(done, INFINITE);
+        ULONG64 cycles = 0;
+        // Some hosts can only refresh a peer's accounting asynchronously.
+        for (int i = 0; i < 50 && !cycles; ++i) {
+            QueryThreadCycleTime(pi.hThread, &cycles);
+            if (!cycles) Sleep(20);
+        }
+        printf("a thread in another process: cycles %d\n", cycles > 0);
+        TerminateProcess(pi.hProcess, 1);
+    }
     WaitForSingleObject(pi.hProcess, INFINITE);
     tell(who, pi.hProcess, before, GetProcessTimes);
     JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION all{};
