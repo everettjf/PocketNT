@@ -31,6 +31,7 @@ if [ ${#names[@]} -eq 0 ]; then
         n=$(basename "$f" .cmd)
         [[ $n == _* ]] && continue  # helpers that tests call
         [[ ( $n == imagecow || $n == imagezero ) && -z "${X86:-}" ]] && continue  # PE32 image data
+        [[ $n == devenum && -z "${X86:-}" ]] && continue  # the 32-bit devenum forwarder
         [[ -n "${X86:-}" && ( $n == atomics || $n == answers || $n == manufacturing || $n == appxgraph || $n == ctxwhere || $n == dxgpriority || $n == dispmgr || $n == alpcpeersid || $n == pointerqpc || $n == compositionsink || $n == mpeg ) ]] && continue  # the 32-bit MPEG decoder refuses to work, and these know 64-bit processors, structures and DLLs only
         [ -f "tests/guest/$n.expected" ] || [ $update = 1 ] || continue
         names+=("$n")
@@ -383,6 +384,7 @@ if command -v zig >/dev/null; then
     guest wavenames -lole32 -lwinmm
     guest soundpanel -lole32 -ladvapi32 -luser32
     guest camera -lole32 -loleaut32 -lmf -lmfplat -lmfreadwrite -lmfuuid -lstrmiids -luuid
+    [ -z "${X86:-}" ] || guest devenum -lole32 -loleaut32 -lstrmiids -luuid
     guest voicecall -lole32 -luuid
     guest capture -ld3d11 -ldxgi -ldwmapi -lole32 -luser32 -lgdi32 -lapi-ms-win-core-winrt-l1-1-0 -lapi-ms-win-core-winrt-string-l1-1-0
     guest outputdup -ld3d11 -ldxgi -ldxguid -luser32 -lgdi32
@@ -419,7 +421,7 @@ for n in "${names[@]}"; do
         env=${OLD_LINUX:+POCKETNT_OLD_LINUX=1}
         [ -n "${OLD_CPU:-}" ] && env+=" POCKETNT_OLD_CPU=1"
         [ -n "${UNTRAPPED:-}" ] && env+=" POCKETNT_UNTRAPPED=1"
-        [ "$n" = camera ] && env+=" POCKETNT_CAMERA=test"
+        [[ $n == camera || $n == devenum ]] && env+=" POCKETNT_CAMERA=test"
         [ "$n" = dpi ] && env+=" POCKETNT_DPI=192 POCKETNT_SCREEN_SIZE=2560x1600"
         # A control group as a container with a processor and a half and 1 GB has it (kernel/src/hostinfo.cpp).
         [ "$n" = limits ] && env+=" POCKETNT_CGROUP=$PNT_DIR/rootfs/t/limits" &&

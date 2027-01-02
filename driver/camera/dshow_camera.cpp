@@ -1009,14 +1009,20 @@ private:
     size_t idx_ = 0;
 };
 
-ICreateDevEnum* create_real_devenum() {
+IClassFactory* real_devenum_factory() {
     HMODULE m = real_devenum();
     if (!m) return nullptr;
     using Fn = HRESULT(WINAPI*)(REFCLSID, REFIID, void**);
     auto fn = reinterpret_cast<Fn>(GetProcAddress(m, "DllGetClassObject"));
     if (!fn) return nullptr;
     IClassFactory* cf = nullptr;
-    if (FAILED(fn(kClsidSystemDeviceEnum, IID_PPV_ARGS(&cf))) || !cf) return nullptr;
+    if (FAILED(fn(kClsidSystemDeviceEnum, IID_PPV_ARGS(&cf)))) return nullptr;
+    return cf;
+}
+
+ICreateDevEnum* create_real_devenum() {
+    IClassFactory* cf = real_devenum_factory();
+    if (!cf) return nullptr;
     ICreateDevEnum* out = nullptr;
     cf->CreateInstance(nullptr, kIidICreateDevEnum, reinterpret_cast<void**>(&out));
     cf->Release();
@@ -1028,6 +1034,16 @@ public:
     DShowDevEnum() : inner_(create_real_devenum()) {}
     ~DShowDevEnum() override { if (inner_) inner_->Release(); }
     void* find(REFIID id) override { return IsEqualIID(id, kIidICreateDevEnum) ? static_cast<ICreateDevEnum*>(this) : nullptr; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (IsEqualIID(id, IID_IUnknown) || IsEqualIID(id, kIidICreateDevEnum)) {
+            *out = static_cast<ICreateDevEnum*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return inner_ ? inner_->QueryInterface(id, out) : E_NOINTERFACE;
+    }
     HRESULT STDMETHODCALLTYPE CreateClassEnumerator(REFCLSID cls, IEnumMoniker** out, DWORD flags) override {
         if (!out) return E_POINTER;
         *out = nullptr;
@@ -1051,7 +1067,14 @@ public:
     HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID riid, void** out) override {
         if (!out) return E_POINTER;
         *out = nullptr;
-        if (outer) return CLASS_E_NOAGGREGATION;
+        if (outer) {
+            if (IClassFactory* cf = real_devenum_factory()) {
+                HRESULT hr = cf->CreateInstance(outer, riid, out);
+                cf->Release();
+                return hr;
+            }
+            return CLASS_E_NOAGGREGATION;
+        }
         auto* e = new DShowDevEnum();
         HRESULT hr = e->QueryInterface(riid, out);
         e->Release();
@@ -1069,7 +1092,8 @@ public:
 extern "C" HRESULT WINAPI PntDShowGetClassObject(REFCLSID rclsid, REFIID riid, void** out) {
     if (!out) return E_POINTER;
     *out = nullptr;
-    if (IsEqualCLSID(rclsid, kClsidSystemDeviceEnum)) {
+    if (IsEqualCLSID(rclsid, kClsidSystemDeviceEnum) &&
+        (IsEqualIID(riid, IID_IClassFactory) || IsEqualIID(riid, IID_IUnknown))) {
         auto* f = new DShowFactory();
         HRESULT hr = f->QueryInterface(riid, out);
         f->Release();
@@ -1084,4 +1108,12 @@ extern "C" HRESULT WINAPI PntDShowGetClassObject(REFCLSID rclsid, REFIID riid, v
     return CLASS_E_CLASSNOTAVAILABLE;
 }
 
-extern "C" HRESULT WINAPI PntDShowCanUnloadNow() { return g_objects ? S_FALSE : S_OK; }
+extern "C" HRESULT WINAPI PntDShowCanUnloadNow() {
+    if (g_objects) return S_FALSE;
+    if (HMODULE m = real_devenum()) {
+        using Fn = HRESULT(WINAPI*)();
+        if (auto fn = reinterpret_cast<Fn>(GetProcAddress(m, "DllCanUnloadNow")))
+            return fn();
+    }
+    return S_OK;
+}

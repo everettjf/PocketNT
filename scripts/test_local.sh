@@ -18,7 +18,7 @@ if [ ${#names[@]} -eq 0 ]; then
     for f in tests/guest/*.expected; do
         n=$(basename "$f" .expected)
         case $n in
-            video | network | camera) ;;
+            video | network | camera | devenum) ;;  # devenum lists the camera, like camera
             vk_chosen) ;;  # only Android has another driver to choose
             pace_gpu | ahead) ;;  # how fast a phone's is
             gpu | graphics | direct3d | crossshare | sound | loopback | vk_smoke | vk_objects | vk_draw) [ -z "${GPU:-}" ] || names+=("$n") ;;
