@@ -2497,6 +2497,12 @@ void registry_init(const std::string& root, const std::u16string& user_sid) {
     set_dword(*chrome, u"DefaultBrowserSettingEnabled", 0);
     set_dword(*chrome, u"RendererAppContainerEnabled", 0);
     set_dword(*chrome, u"BackgroundModeEnabled", 0);
+
+    // Compose for Desktop reads this even before the user has chosen an accent for window borders (#1489).
+    RegNode* dwm = &their;
+    for (const char16_t* k : {u"Microsoft", u"Windows", u"DWM"}) dwm = &ensure(*dwm, k, false);
+    if (!reg_value(*dwm, u"ColorPrevalence")) set_dword(*dwm, u"ColorPrevalence", 0);
+
     // Office signs in through Windows' account broker on every Windows 10 and 11, and only asks for the version. The broker is a
     // packaged app that does not run here, and all that Office says is "something went wrong" [4wp0s]. With this setting of
     // its own it shows Microsoft's page itself, as it does on older versions. It reads it from the person's registry only.
