@@ -208,12 +208,19 @@ static void with(int kind, HWND own) {
     fflush(stdout);
 }
 
+// The taskbar is there before it listens: in the desktop's first seconds its thread has other work.
+static void until_it_answers(HWND bar) {
+    DWORD_PTR r;
+    for (int i = 0, soon = 0; i < 150 && soon < 5; ++i, pump(200)) soon = SendMessageTimeoutW(bar, WM_NULL, 0, 0, SMTO_NORMAL, 100, &r) ? soon + 1 : 0;
+}
+
 int main(int argc, char **argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     g_stuck = CreateEventW(0, TRUE, FALSE, L"hung-stuck");
     g_wake = CreateEventW(0, TRUE, FALSE, L"hung-wake");
     if (argc > 1) return hang(atoi(argv[1]));
     for (int i = 0; i < 300 && !IsWindowVisible(g_bar); ++i, pump(100)) g_bar = FindWindowW(L"Shell_TrayWnd", 0);
+    until_it_answers(g_bar);
     pump(3000);  // the desktop comes to the front as it starts
     HWND own = make(L"works");
     ShowWindow(own, SW_SHOW);
