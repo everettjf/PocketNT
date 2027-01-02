@@ -1110,6 +1110,16 @@ public final class MainActivity extends PanelActivity {
         fingerDrawsBox.setChecked(savedFingerDraws());
         root.addView(fingerDrawsBox, tlp);
 
+        CheckBox laptopTouchpadBox = new CheckBox(dlgCtx);
+        laptopTouchpadBox.setText(R.string.display_laptop_touchpad);
+        laptopTouchpadBox.setChecked(savedLaptopTouchpad());
+        root.addView(laptopTouchpadBox, tlp);
+
+        CheckBox touchMarksBox = new CheckBox(dlgCtx);
+        touchMarksBox.setText(R.string.display_touch_marks);
+        touchMarksBox.setChecked(savedTouchMarks());
+        root.addView(touchMarksBox, tlp);
+
         CheckBox clearBox = new CheckBox(dlgCtx);
         clearBox.setText(R.string.display_clear);
         clearBox.setChecked(staysClear());
@@ -1195,6 +1205,8 @@ public final class MainActivity extends PanelActivity {
                             .putBoolean(PREF_ZOOM, zoomBox.isChecked())
                             .putBoolean(PREF_THREE_FINGER_MENU, threeFingerMenuBox.isChecked())
                             .putBoolean(PREF_FINGER_DRAWS, fingerDrawsBox.isChecked())
+                            .putBoolean(PREF_LAPTOP_TOUCHPAD, laptopTouchpadBox.isChecked())
+                            .putBoolean(PREF_TOUCH_MARKS, touchMarksBox.isChecked())
                             .putInt("lies", ways.getCheckedRadioButtonId() - 1)
                             .putInt(profile + TYPING_HEIGHT, heightChoice[0])
                             .putBoolean("stay clear", clearBox.isChecked())
@@ -1208,6 +1220,8 @@ public final class MainActivity extends PanelActivity {
                     if (panel != null) panel.setZoomable(savedZoom());
                     if (panel != null) panel.setThreeFingerMenu(savedThreeFingerMenu());
                     if (panel != null) panel.setFingerDraws(savedFingerDraws());
+                    if (panel != null) panel.setLaptopTouchpad(savedLaptopTouchpad());
+                    if (panel != null) panel.setTouchMarks(savedTouchMarks());
                     if (panel != null) panel.setStretched(savedStretch());
                     session.external().syncSettings();
                     turn();

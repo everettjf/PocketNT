@@ -402,6 +402,8 @@
     <string name="display_zoom">Zoom with two fingers</string>
     <string name="display_three_finger_menu">Three-finger tap opens menu</string>
     <string name="display_finger_draws">One finger draws and drags, two fingers scroll</string>
+    <string name="display_laptop_touchpad">Touchpad gestures as on a laptop</string>
+    <string name="display_touch_marks">Show where a finger touches</string>
     <string name="kept_developer">Disable child process restrictions</string>
 
     <!-- About, and the wish for a star on GitHub -->

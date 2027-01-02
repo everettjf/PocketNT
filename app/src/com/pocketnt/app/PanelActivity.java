@@ -221,6 +221,8 @@ abstract class PanelActivity extends Activity implements Link.Listener {
             panel.setZoomable(savedZoom());
             panel.setThreeFingerMenu(savedThreeFingerMenu());
             panel.setFingerDraws(savedFingerDraws());
+            panel.setLaptopTouchpad(savedLaptopTouchpad());
+            panel.setTouchMarks(savedTouchMarks());
             screenKeys.read();
             panel.post(this::onSize);
         }
@@ -415,7 +417,8 @@ abstract class PanelActivity extends Activity implements Link.Listener {
 
     protected static final String PREF_DISPLAY_SCALE = "display_scale_percent";
     protected static final String PREF_SMOOTH_ZOOM = "display_smooth_zoom", PREF_ZOOM = "display_zoom",
-            PREF_THREE_FINGER_MENU = "three_finger_menu", PREF_FINGER_DRAWS = "finger_draws";
+            PREF_THREE_FINGER_MENU = "three_finger_menu", PREF_FINGER_DRAWS = "finger_draws",
+            PREF_LAPTOP_TOUCHPAD = "laptop_touchpad", PREF_TOUCH_MARKS = "touch_marks";
     protected static final String PREF_RES_SCALE = "display_res_percent";
     protected static final String PREF_RES_W = "display_res_w";
     protected static final String PREF_RES_H = "display_res_h";
@@ -446,6 +449,16 @@ abstract class PanelActivity extends Activity implements Link.Listener {
     /** Whether a three-finger tap toggles the menu bar. Disabled by default. */
     protected boolean savedFingerDraws() {
         return getSharedPreferences("app", MODE_PRIVATE).getBoolean(PREF_FINGER_DRAWS, false);
+    }
+
+    /** Whether mouse mode uses laptop touchpad gestures (double-tap-and-hold to drag). Off by default. */
+    protected boolean savedLaptopTouchpad() {
+        return getSharedPreferences("app", MODE_PRIVATE).getBoolean(PREF_LAPTOP_TOUCHPAD, false);
+    }
+
+    /** Whether subtle marks show where a finger touches, slides, or holds. Off by default. */
+    protected boolean savedTouchMarks() {
+        return getSharedPreferences("app", MODE_PRIVATE).getBoolean(PREF_TOUCH_MARKS, false);
     }
 
     protected boolean savedThreeFingerMenu() {
@@ -679,6 +692,8 @@ abstract class PanelActivity extends Activity implements Link.Listener {
         panel.setZoomable(savedZoom());
         panel.setThreeFingerMenu(savedThreeFingerMenu());
         panel.setFingerDraws(savedFingerDraws());
+        panel.setLaptopTouchpad(savedLaptopTouchpad());
+        panel.setTouchMarks(savedTouchMarks());
         frame.addView(panel, new FrameLayout.LayoutParams(-1, -1));
         addExternalBar(frame);
         shortcuts = new LinearLayout(this);
