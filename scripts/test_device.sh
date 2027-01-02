@@ -97,13 +97,16 @@ if command -v zig >/dev/null; then
     guest errormode -lntdll
     guest debug -lntdll
     guest suspend -luser32
+    guest portcount -luser32
     guest keys -luser32
     guest layouts -luser32
     guest substitute -luser32
     guest loadlayout -luser32
     guest langswitch -luser32
     guest pictures -luser32 -lgdi32
+    guest onebit -luser32 -lgdi32 -lmsimg32
     guest copyformats -luser32 -lgdi32 -lole32
+    guest renderlate -luser32
     guest pressed -luser32
     guest dragged -luser32
     guest dropfiles -luser32 -lshell32
@@ -122,6 +125,7 @@ if command -v zig >/dev/null; then
     guest printwindow -ld3d11 -ldxgi -lgdi32 -luser32
     guest shownframes -ld3d11 -ldxgi -ldxguid -ldcomp -lgdi32 -luser32
     guest messages -luser32
+    guest otherchars -luser32
     guest messagepos -luser32
     guest doublebyte -luser32
     guest automation -lole32 -loleaut32 -luser32
@@ -150,12 +154,15 @@ if command -v zig >/dev/null; then
     guest wallpaper -luser32 -lgdi32
     guest sharing
     guest shorter
+    guest appendwriters
     guest assemblies tests/guest/src/assemblies.rc
     guest regfree -lole32 -loleaut32 -luuid tests/guest/src/regfree.rc
+    guest winrtclasses
     guest hotkeys -luser32
     guest idle -luser32
     guest clip -luser32
     guest icons -luser32 -lgdi32
+    guest turnedicons -luser32 -lgdi32
     guest maximize -luser32
     guest mdi -luser32
     guest ansidialogs -luser32
@@ -173,6 +180,7 @@ if command -v zig >/dev/null; then
     guest openmsi -lshell32
     guest closing -luser32
     guest menuids -luser32
+    guest grayedkeys -luser32
     guest minimized -luser32 -municode
     guest windowstates -luser32
     guest classmodule -luser32
@@ -204,6 +212,7 @@ if command -v zig >/dev/null; then
     guest codedata
     [ -z "${X86:-}" ] || guest imagecow
     guest dibs -luser32 -lgdi32 -lcomctl32
+    guest shapes -lgdi32
     guest gpu -ld3d11 -ld3dcompiler_47 -ldxguid
     guest profile -luserenv -ladvapi32
     guest answers -lws2_32 -luser32 -lgdi32 -lpdh -lntdll
@@ -281,6 +290,7 @@ if command -v zig >/dev/null; then
     guest resources
     guest labels -ladvapi32
     guest fontcode -luser32 -lgdi32
+    guest slantedletters -luser32 -lgdi32
     guest firsthand
     guest fontremoval -luser32 -lgdi32
     guest disk
@@ -293,11 +303,13 @@ if command -v zig >/dev/null; then
     guest poweroff -lntdll  # ends the tests that start the desktop
     guest owners -ladvapi32
     guest useracl -ladvapi32
+    guest surfacecolours -ld3d11 -ldxgi -ldxguid -ldcomp -lgdi32 -luser32
     guest family -luser32
     guest todesktop -luser32
     guest reframe -luser32 -lgdi32
     guest layers -luser32 -lgdi32
     guest movingwall -luser32 -lgdi32
+    guest deletedresources -ld3d11 -ldxgi -ldxguid -ldcomp -lgdi32 -luser32
     guest menuvisuals -ld3d11 -ldxgi -ldcomp -lgdi32 -luser32
     guest blurbehind -ld3d11 -ldxgi -ldcomp -ldwmapi -lgdi32 -luser32
     guest folders -lshell32 -lole32 -luuid
@@ -311,6 +323,7 @@ if command -v zig >/dev/null; then
     guest repaint -luser32
     guest scrollover -lgdi32 -luser32
     guest siblings -luser32 -lgdi32
+    guest ownedontop -luser32
     guest counters -lpdh -luser32
     guest countergone -lpdh
     guest mediacontrols -luser32
@@ -331,6 +344,8 @@ if command -v zig >/dev/null; then
     guest nomotion -ldwmapi -luser32 -lgdi32
     guest crossshare -ld3d11 -ldxgi -ldxguid
     guest rows -ld3d11
+    guest gpumemory -ld3d11 -ldxguid -ladvapi32
+    guest released -ld3d11 -ld3dcompiler_47 -ladvapi32
     guest sound -lole32 -lwinmm -luser32 -lmf -lmfplat -lmfuuid -ldsound -ldxguid -luuid
     guest wavenames -lole32 -lwinmm
     guest camera -lole32 -loleaut32 -lmf -lmfplat -lmfreadwrite -lmfuuid -lstrmiids -luuid
@@ -342,6 +357,7 @@ if command -v zig >/dev/null; then
     guest nesting -luser32
     guest stackend -fms-extensions -Wno-infinite-recursion
     guest shortdib -lgdi32 -luser32
+    guest rop2 -lgdi32 -luser32
     guest resample
     cpu=x86_64 dir=build/guest/x64 guest x64 -lole32 -lopengl32 -lgdi32 -luser32 -fexceptions  # always for x64
     cpu=x86_64 dir=build/guest/x64 guest splitlock  # always for x64
