@@ -3,9 +3,35 @@ serviceorder.exe
   with others: needs RpcSs Power, 26 bytes, later 0
   says so itself: needs RpcSs lsm, 22 bytes, later 0
   on demand: needs RpcSs lsm, 22 bytes, later 0
+  edgeupdatePntTest: start 2
+  edgeupdatePntOther: start 2
+  PntUpdate: start 2
+  /c: ran, 7
+  /ua /installsource scheduler: ran, 7
+  /ua /installsource core: ran, 7
+  /svc: ran, 7
 services.exe
   by itself: needs LSM, 10 bytes, later 1
   with others: needs LSM RpcSs Power, 34 bytes, later 1
   says so itself: needs RpcSs lsm, 22 bytes, later 1
   on demand: needs RpcSs lsm, 22 bytes, later 0
+  edgeupdatePntTest: start 3
+  edgeupdatePntOther: start 2
+  PntUpdate: start 2
+  /c: ran, 7
+  /ua /installsource scheduler: ran, 7
+  /ua /installsource core: ran, 7
+  /svc: ran, 7
+svchost.exe
+  by itself: needs nothing, later 0
+  with others: needs RpcSs Power, 26 bytes, later 0
+  says so itself: needs RpcSs lsm, 22 bytes, later 0
+  on demand: needs RpcSs lsm, 22 bytes, later 0
+  edgeupdatePntTest: start 2
+  edgeupdatePntOther: start 2
+  PntUpdate: start 2
+  /c: error 5
+  /ua /installsource scheduler: error 5
+  /ua /installsource core: ran, 7
+  /svc: ran, 7
 [exit 0]

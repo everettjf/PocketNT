@@ -246,7 +246,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `answers` | what programs are told about sockets, jobs, processes, memory and window classes, and the counters Task Manager reads; services that share processes |
 | `hardware` | processor identity, topology, caches, frequencies, SMBIOS, system identity and DXGI through the standard Windows interfaces |
 | `limits` | In a container with a limit, Windows has the processors and the memory of the container, every way a program can ask, and no thread runs on a processor with a higher number |
-| `serviceorder` | A program's service that starts by itself starts after Windows' own, and needs the session manager, so that neither waits for the other |
+| `serviceorder` | A program's service that starts by itself starts after Windows' own, and needs the session manager, so that neither waits for the other; Edge's updater starts only on demand, and not by its scheduled tasks |
 | `clients` | Services go on when many of their clients end, some of them in the middle of a call, and so do programs that copy handles to one that ends |
 | `canceled` | What becomes of a message that is canceled, of one that was reserved, and of a thread that comes for a message and finds none |
 | `canceledcalls` | Asynchronous remote procedure calls that are canceled all end, and so do those after them; no thread is left waiting |
