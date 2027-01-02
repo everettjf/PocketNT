@@ -615,12 +615,11 @@ void cpu_exception(ucontext_t* uc, Fault& f) {
         if (g_verbose >= 2) dump_state(uc, f.sig == SIGSEGV ? f.at : 0);
     }
     crash_seen(uc, rec);
-    if (debug_notify_exception(uc, rec, true)) {
-        if (rec.ExceptionCode == st::BREAKPOINT && AddressSpace::get().readable(uc_pc(uc), 1) && *gp<u8>(uc_pc(uc)) == 0xCC) {
-            uc_pc(uc) += 1;
-        }
-        return;
-    }
+    // A debugger finds the thread behind the int 3, the program's own handlers at it (#1702).
+    const bool stepped = (rec.ExceptionCode == st::BREAKPOINT || rec.ExceptionCode == 0x4000001F) && static_cast<u64>(uc_pc(uc)) == rec.ExceptionAddress;
+    if (stepped) uc_pc(uc) += 1;
+    if (debug_notify_exception(uc, rec, true)) return;
+    if (stepped && static_cast<u64>(uc_pc(uc)) == rec.ExceptionAddress + 1) uc_pc(uc) -= 1;
     raise_exception(uc, rec);
 }
 

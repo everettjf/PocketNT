@@ -66,13 +66,13 @@ int main(int argc, char** argv) {
             GetThreadContext(t, &c);
             const long long off = static_cast<long long>(c.PC_ - reinterpret_cast<ULONG_PTR>(r.ExceptionAddress));
             if (r.ExceptionAddress == at) {
-                printf("there: %lx, the thread is %lld after it, %lu parameter\n", r.ExceptionCode, off, r.NumberParameters);
+                printf("there: %lx, the thread is %s it, %lu parameter\n", r.ExceptionCode, off == sizeof kBreak ? "behind" : "not behind", r.NumberParameters);
                 WriteProcessMemory(p.hProcess, at, was, sizeof was, &n);
                 FlushInstructionCache(p.hProcess, at, sizeof was);
                 c.PC_ = reinterpret_cast<ULONG_PTR>(at);
                 printf("set back: %d\n", SetThreadContext(t, &c));
             } else if (r.ExceptionCode == EXCEPTION_BREAKPOINT) {
-                printf("the first, of Windows: the thread is %lld after it\n", off);
+                printf("the first, of Windows: the thread is %s it\n", off > 0 ? "after" : "at");
             } else {
                 printf("another: %lx\n", r.ExceptionCode);
                 answer = DBG_EXCEPTION_NOT_HANDLED;
