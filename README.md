@@ -62,7 +62,7 @@ in English, Chinese, Japanese, German and Arabic. We have no others to try it on
 | Programs | Microsoft Edge, Firefox, Visual Studio Code, LibreOffice, Paint.NET, VLC, 7-Zip, Notepad++, Git, Node.js, Python and [more](docs/programs.md); Windows' own Notepad, Registry Editor and Task Manager |
 | x64 programs | Through Prism, with Direct3D 11 on the GPU and sound: LibreOffice, Audacity, Obsidian, qBittorrent, RetroArch, ScummVM, Chocolate Doom, MPC-HC, Notepad++, Node.js, Python and [more](docs/programs.md#for-x64) |
 | 32-bit programs (x86) | Through Prism too, with the 32-bit part of Windows: Firefox, 7-Zip, Notepad++, WinMerge, VLC, SumatraPDF and [more](docs/programs.md#for-x86-32-bit), and the many installers that are 32-bit programs |
-| MS-DOS and 16-bit Windows programs | Since 0.6.5, through an emulator that you install in Windows yourself, as PocketNT brings none: [`POCKETNT_DOS` and `POCKETNT_WIN16`](docs/development.md#logs) name it, and such programs then open with a double click. Tried on Linux |
+| MS-DOS and 16-bit Windows programs | Through an emulator, as PocketNT brings none: DOSBox-X or otvdm from [*Get programs*](docs/programs.md#with-one-tap), or [one of your own](docs/development.md#logs). Such programs then open with a double click. Tried on Linux |
 | Frameworks | .NET 10 and .NET Framework 4.8, with WinForms and WPF; PowerShell 5 and 7; Electron; web pages in programs (WebView2); management consoles such as Services and Event Viewer |
 | Installers | Windows Installer packages (MSI), with their entries in Start and in the list of programs |
 | Command line | `cmd.exe` and many of the System32 console tools, in a console window or over adb |
