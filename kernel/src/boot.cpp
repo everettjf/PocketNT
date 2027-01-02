@@ -690,8 +690,11 @@ static std::u16string fewer_processes(const std::u16string& image, const std::u1
         if (other && other->img.machine == IMAGE_FILE_MACHINE_AMD64) exe = other;
         else g_ec = false;
     }
-    // .NET code for any processor is ours, unless whoever starts it wants it as an x64 program: start /machine amd64.
-    if (exe && spec.machine == IMAGE_FILE_MACHINE_AMD64 && exe->img.il_only && !exe->img.prefers_x86 && x64_allowed()) g_ec = true;
+    // .NET code for any processor is ours, unless whoever starts it names another: start /machine amd64, or x86.
+    if (exe && exe->img.il_only && !exe->img.prefers_x86) {
+        if (spec.machine == IMAGE_FILE_MACHINE_AMD64 && x64_allowed()) g_ec = true;
+        if (spec.machine == IMAGE_FILE_MACHINE_I386 && x86_allowed()) exe->img.prefers_x86 = true;
+    }
 #endif
     if (exe && x86_allowed()) g_wow = exe->img.x86();
     if (g_wow) cpu_runs_x86();
