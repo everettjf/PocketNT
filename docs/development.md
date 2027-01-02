@@ -209,6 +209,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `gpu` | 53 scenes, drawn with WARP and with the GPU and compared. `gpu.exe SCENE -v` runs one, `gpu.exe -b` measures frame times |
 | `direct3d` | Direct3D 12 (30 frames) by WARP, and Direct3D 9 in a window |
 | `vk_chosen` | A Vulkan driver chosen in place of the phone's: programs that end in order are not counted as crashes, and one that draws proves it |
+| `copy9` | A picture that Direct3D 9 copies into the program's own memory is there at once, without a lock, as WPF takes it |
 | `draw9` | 26 scenes with Direct3D 9: fixed stages, shaders of all models, states, formats. Each has to look as WARP draws it. `draw9.exe DIRECTORY` keeps the pictures and measures the speed |
 | `display` | The display through `QueryDisplayConfig` and DXGI and the pace of `WaitForVBlank` |
 | `pace`, `pace_gpu` | Programs that present with a sync interval, in a window and to DirectComposition, draw as many frames as the display shows, and slower ones no fewer than they can: with WARP, and with the GPU |
