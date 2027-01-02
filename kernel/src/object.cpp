@@ -216,13 +216,6 @@ void wake_port(Object& port) {
     wake_object(port);
 }
 
-void wake_alerted(Thread& t) {
-    for (Waiter* w = g_waiters; w; w = w->next)
-        if (w->alert == &t) wake(*w);
-    for (ObjectWakeup* w : g_wakeups)
-        if (w->alert == &t) bump_one(*w);
-}
-
 void wake_thread(Thread& t) {
     for (Waiter* w = g_waiters; w; w = w->next)
         if (w->thread == &t || w->alert == &t) wake(*w);

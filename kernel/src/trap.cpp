@@ -533,7 +533,8 @@ void terminate_thread(const std::shared_ptr<Thread>& th, u32 status) {
     th->ending_status = status;
     update_control(*th);
     wake_waiters();
-    ::syscall(SYS_futex, reinterpret_cast<u32*>(&th->id_alert), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
+    // Waking alone is not enough: between its last look at `ending` and the futex it would miss that, and sleep for good.
+    if (th->id_alert.exchange(1) == 2) ::syscall(SYS_futex, reinterpret_cast<u32*>(&th->id_alert), FUTEX_WAKE_PRIVATE, 1, nullptr, nullptr, 0);
     const auto began = std::chrono::steady_clock::now();
     while (!th->exited) {
         const auto waited = std::chrono::steady_clock::now() - began;
