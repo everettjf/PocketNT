@@ -974,12 +974,36 @@ NTSTATUS sessions_send(Call& c) {
 
 std::atomic<bool> g_reads_events{false};
 
+// The service manager hands each trigger that a program gives a service to the broker of system events, which starts on Windows when
+// somebody looks for it. Without it the program hears that the trigger cannot be set (1722), and setups give up. The service manager
+// also asks as it starts, for those that have triggers already, and no service can start before it goes on: that is its first thread,
+// and what programs want is done by others.
+bool wait_for_event_broker(const std::u16string& name) {
+    static std::atomic<bool> missed{false};
+    for (int i = 0; i < 1300; ++i) {  // twenty seconds, as the first services may still be starting
+        {
+            std::lock_guard lk(wait_mutex());
+            Guard g;
+            if (ke::find_name(name)) return true;
+        }
+        if (!i) {
+            if (missed || ::gettid() == ::getpid()) return false;
+            win32k::want_service(u"SystemEventsBroker");
+        }
+        ::usleep(15000);
+    }
+    missed = true;
+    PN_INFO("[port] the broker of system events did not come up");
+    return false;
+}
+
 // Whether a port is one of Windows' services', which then start and get the time they need.
 bool wait_for_service(const std::u16string& name) {
     static const std::u16string rpc = u"\\RPC CONTROL\\";
     std::u16string upper = upcase(name);
     if (upper.compare(0, rpc.size(), rpc) != 0) return false;
     std::u16string port = upper.substr(rpc.size());
+    if (port == u"DABRPC") return wait_for_event_broker(name);
     bool com = port == u"EPMAPPER" || port == u"ACTKERNEL";
     if (!com && port != u"NTSVCS" && port != u"LSAPOLICYLOOKUP" && port != u"LSARPC_ENDPOINT" && port != u"LSASSPIRPC" &&
         port != u"SAMSS LPC" && port != u"PROTECTED_STORAGE" && port != u"UMPO" && port != u"LSMAPI" && port != u"EVENTLOG" && port != u"DNSRESOLVER")

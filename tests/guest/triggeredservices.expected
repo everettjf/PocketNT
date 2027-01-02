@@ -1,0 +1,8 @@
+an interface that is looked for: 0, then it has 1, the same
+an event of a provider: 0, then it has 1, the same
+a network: 0, then it has 1, the same
+a device: 0, then it has 1, the same
+a domain: 0, then it has 1, the same
+a policy: 0, then it has 1, the same
+a port that is opened: 0, then it has 1, the same
+[exit 0]
