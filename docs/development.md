@@ -431,7 +431,7 @@ GitHub does nothing of this: its Macs offer no virtual machines. Build and test 
 
 ### HarmonyOS
 
-On a HarmonyOS tablet or 2-in-1, PocketNT is the app PocketNT ([ohos.md](ohos.md)); `ohos/` is what runs only there, built with the HarmonyOS
+On HarmonyOS phones, tablets and 2-in-1 devices, `ohos/` holds the PocketNT host ([ohos.md](ohos.md)), built with the HarmonyOS
 Native SDK and DevEco's command line tools, and with Zig for the Windows components as on every host:
 
 ```bash

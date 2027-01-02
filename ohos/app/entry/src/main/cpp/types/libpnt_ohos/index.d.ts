@@ -2,6 +2,7 @@ export const install: (fd: number, home: string, edition: string, addX86?: boole
 export const inspectImage: (fd: number, home: string) => string;
 // Available in the guest test HAP.
 export const runTest: ((home: string, id: string, action: string, name: string, settings: string) => string) | undefined;
+export const enablePhoneWorkers: () => void;
 export const root: (home: string) => string;
 // The first call starts a native child. Results are pending (-1), software (0),
 // or hardware graphics (1).

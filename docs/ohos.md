@@ -1,7 +1,6 @@
-# On a HarmonyOS tablet or 2-in-1
+# On HarmonyOS
 
-PocketNT can run Windows 11 on an ARM64 HarmonyOS tablet or 2-in-1. The HarmonyOS build uses the same Windows image
-catalogue as Android.
+PocketNT can run Windows 11 on an ARM64 HarmonyOS phone, tablet or 2-in-1. It uses the same Windows image catalogue as Android.
 
 ## What you need
 
@@ -20,6 +19,7 @@ Upgrading PocketNT keeps the existing Windows installation.
 
 ## The desktop
 
+- On a phone the Windows desktop runs in landscape. Shutting down Windows restores the app's previous orientation.
 - Touch the screen directly or select touchpad mode from the desktop menu. Physical keyboards and mice also work.
 - Open the PocketNT menu from the Windows taskbar. The left-edge handle opens the same menu if the taskbar button is out of reach.
 - Use **Display** to lower the Windows rendering resolution or return to the screen's native resolution. The desktop still fills the window.
@@ -38,6 +38,9 @@ mounting of removable media are currently unavailable.
 `ohos/` holds what runs only on HarmonyOS, as `app/` does for Android and `linux/` and `macos/` for computers: the hvigor project (`app/`),
 the application process's native library and the native child processes' entry points (`host/`), and the build scripts, with their own
 [README](../ohos/README.md). The kernel and the drivers are the ones every host shares.
+
+On phones, a single-threaded process starts and reaps the installer, kernel and graphics workers with `fork()`.
+It hands them the same arguments and file descriptors as the native child process API used on tablets and 2-in-1 devices.
 
 The GPU renderer can import a HarmonyOS native BLOB through `VK_OHOS_external_memory` and share its DMA descriptor
 with the Windows process. The renderer probe checks that both mappings see the same data, in both directions.

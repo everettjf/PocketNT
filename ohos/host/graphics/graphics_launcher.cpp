@@ -1,4 +1,5 @@
 #include "graphics_launcher.hpp"
+#include "phone_process.hpp"
 #include "renderer_command.hpp"
 
 #include <AbilityKit/native_child_process.h>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <semaphore>
+#include <string>
 #include <thread>
 
 namespace {
@@ -25,6 +27,13 @@ struct Launch {
     GraphicsRequest request;
 };
 Launch pending{};
+
+void report_renderer(const Descriptors& fds, int result, int32_t pid)
+{
+    if (result != 0 || pid <= 0) dprintf(fds[3], "[gpu] HarmonyOS renderer launch failed: %d\n", result);
+    send(fds[0], &pid, sizeof(pid), MSG_NOSIGNAL);
+    for (int fd : fds) close(fd);
+}
 
 void finish_renderer(int result, OHIPCRemoteProxy* remote, const Launch& launch)
 {
@@ -44,9 +53,7 @@ void finish_renderer(int result, OHIPCRemoteProxy* remote, const Launch& launch)
         if (reply) OH_IPCParcel_Destroy(reply);
     }
     if (remote) OH_IPCRemoteProxy_Destroy(remote);
-    if (result != 0 || pid <= 0) dprintf(fds[3], "[gpu] HarmonyOS renderer launch failed: %d\n", result);
-    send(fds[0], &pid, sizeof(pid), MSG_NOSIGNAL);
-    for (int fd : fds) close(fd);
+    report_renderer(fds, result, pid);
 }
 
 void renderer_started(int result, OHIPCRemoteProxy* remote)
@@ -60,6 +67,13 @@ void renderer_started(int result, OHIPCRemoteProxy* remote)
 
 void launch_renderer(const Launch& launch)
 {
+    if (phone_process::enabled()) {
+        const auto& fds = launch.fds;
+        const int pid = phone_process::start(kPhoneGraphicsEntry, std::to_string(launch.request),
+                                             std::span(fds).subspan<1>());
+        report_renderer(fds, pid > 0 ? 0 : -pid, pid > 0 ? pid : -1);
+        return;
+    }
     std::lock_guard lock(create_mutex);
     {
         std::lock_guard work(pending_mutex);

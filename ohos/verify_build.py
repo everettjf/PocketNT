@@ -87,7 +87,7 @@ for tool in ("pocketnt", "pntsetup"):
 
 for library, symbols in (
     ("libpnt_ohos_child.so", ("PntOhosSession", "PntOhosInstall", "PntOhosInspectImage",
-                            "NativeChildProcess_OnConnect", "NativeChildProcess_MainProc")),
+                            "NativeChildProcess_OnConnect", "NativeChildProcess_MainProc", "PntOhosPhoneGraphics")),
     ("libpnt_ohos_renderer.so", ("PntOhosRendererProbe", "PntOhosRendererRun", "PntOhosRendererInfo")),
     ("libpnt_ohos_vulkan.so", ("PntOhosVulkanRun",)),
 ):

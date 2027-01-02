@@ -2,7 +2,7 @@ import { bundleManager, common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { pasteboard, systemDateTime } from '@kit.BasicServicesKit';
+import { deviceInfo, pasteboard, systemDateTime } from '@kit.BasicServicesKit';
 import { KeyboardAvoidMode, LengthMetrics, promptAction, window } from '@kit.ArkUI';
 import { displaySync } from '@kit.ArkGraphics2D';
 import nt from 'libpnt_ohos.so';
@@ -133,6 +133,7 @@ struct Index {
   @State private drawHeight: number = 1;
   private resizeTimer: number = -1;
   private restoreWindow: boolean = false;
+  private previousOrientation?: window.Orientation;
   private home: string = '';
   private downloadFolder: Promise<string> = Promise.resolve('');
   private importRoot: string = '';
@@ -720,7 +721,9 @@ struct Index {
     const context = this.context();
     this.windowChange = this.windowChange.then(async () => {
       const current = await window.getLastWindow(context);
-      if (fullscreen) {
+      if (deviceInfo.deviceType === 'phone') {
+        await this.orientPhone(current, fullscreen).catch(() => {});
+      } else if (fullscreen) {
         try {
           if (current.getWindowStatus() !== window.WindowStatusType.FULL_SCREEN) {
             await current.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER);
@@ -744,6 +747,16 @@ struct Index {
     this.applyKeepScreenOn();
     if (fullscreen) {
       this.focusDesktop();
+    }
+  }
+
+  private async orientPhone(current: window.Window, fullscreen: boolean): Promise<void> {
+    if (fullscreen) {
+      this.previousOrientation = current.getPreferredOrientation();
+      await current.setPreferredOrientation(window.Orientation.AUTO_ROTATION_LANDSCAPE);
+    } else if (this.previousOrientation !== undefined) {
+      await current.setPreferredOrientation(this.previousOrientation);
+      this.previousOrientation = undefined;
     }
   }
 

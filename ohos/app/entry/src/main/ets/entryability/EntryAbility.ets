@@ -1,5 +1,6 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import nt from 'libpnt_ohos.so';
@@ -29,6 +30,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want): void {
+    if (deviceInfo.deviceType === 'phone') nt.enablePhoneWorkers();
     if (nt.runTest !== undefined && (want.parameters?.[TEST_START] === '1' || typeof want.parameters?.[TEST_REQUEST] === 'string')) {
       AppStorage.setOrCreate('pocketntGuestTests', true);
     }

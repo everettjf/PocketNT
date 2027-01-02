@@ -1,12 +1,14 @@
 #include "graphics_launcher.hpp"
 #include "../../../driver/gpu/probe.hpp"
 
+#include <AbilityKit/native_child_process.h>
 #include <IPCKit/ipc_cparcel.h>
 #include <IPCKit/ipc_cremote_object.h>
 #include <IPCKit/ipc_cskeleton.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 
@@ -29,7 +31,7 @@ GraphicsRequest renderer_request = RunRenderer;
 
 bool probe_vulkan(FILE* log)
 {
-    std::fputs("Native Child Process (Create with IPC)\n", log);
+    std::fputs("Vulkan graphics probe\n", log);
     void* loader = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
     auto get = loader ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader, "vkGetInstanceProcAddr")) : nullptr;
     if (!get) {
@@ -129,6 +131,17 @@ int probe_renderer(FILE* log)
     return 1;
 }
 
+GraphicsSupport probe_graphics(FILE* log, GraphicsRequest mode)
+{
+    // Keep the driver's allocations and shader compilation away from the UI process.
+    if (!probe_vulkan(log)) return SoftwareOnly;
+    const bool older = mode == RunOlderProbe;
+    if (older) setenv("POCKETNT_GPU_OLD", "1", 1);
+    const int result = probe_renderer(log);
+    if (result == 0) return older ? Direct3DOlder : Direct3D;
+    return result == gpu::kProbeTryOlder && !older ? TryOlderRenderer : SoftwareOnly;
+}
+
 int handle_renderer(const OHIPCParcel* input, OHIPCParcel* output, GraphicsRequest request)
 {
     std::lock_guard lock(probe_mutex);
@@ -210,15 +223,7 @@ int handle_probe(uint32_t code, const OHIPCParcel* input, OHIPCParcel* output, v
         close(fd);
         return 1909003;
     }
-    // Keep the driver's allocations and shader compilation away from the UI process.
-    GraphicsSupport support = SoftwareOnly;
-    if (probe_vulkan(log)) {
-        const bool older = code == RunOlderProbe;
-        if (older) setenv("POCKETNT_GPU_OLD", "1", 1);
-        const int result = probe_renderer(log);
-        if (result == 0) support = older ? Direct3DOlder : Direct3D;
-        if (result == gpu::kProbeTryOlder && !older) support = TryOlderRenderer;
-    }
+    const auto support = probe_graphics(log, static_cast<GraphicsRequest>(code));
     std::fclose(log);
     return OH_IPCParcel_WriteInt32(output, support);
 }
@@ -237,4 +242,22 @@ extern "C" __attribute__((visibility("default"))) void NativeChildProcess_MainPr
     const auto request = renderer_request;
     lock.unlock();
     if (fds[0] >= 0) run_renderer(fds, request);
+}
+
+extern "C" __attribute__((visibility("default"))) void PntOhosPhoneGraphics(NativeChildProcess_Args args)
+{
+    if (!args.entryParams) return;
+    const auto request = static_cast<GraphicsRequest>(std::atoi(args.entryParams));
+    std::array<int, 3> fds{-1, -1, -1};
+    size_t count = 0;
+    for (auto* fd = args.fdList.head; fd && count < fds.size(); fd = fd->next) fds[count++] = fd->fd;
+    if (request == RunProbe || request == RunOlderProbe) {
+        if (count != 2) return;
+        FILE* log = fdopen(fds[0], "a");
+        const int32_t support = log ? probe_graphics(log, request) : SoftwareOnly;
+        if (log) std::fclose(log);
+        send(fds[1], &support, sizeof(support), MSG_NOSIGNAL);
+    } else if (count == fds.size()) {
+        run_renderer(fds, request);
+    }
 }

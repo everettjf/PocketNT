@@ -55,9 +55,10 @@ add_library(pnt_ohos SHARED
     host/app/display.cpp
     host/app/desktop_gl.cpp
     host/session/windows_root.cpp
+    host/process/phone_process.cpp
     host/graphics/graphics_launcher.cpp)
 target_include_directories(pnt_ohos PRIVATE
-    host/audio host/session host/graphics "${POCKETNT_SOURCE}/driver/common")
+    host/audio host/session host/process host/graphics "${POCKETNT_SOURCE}/driver/common")
 target_link_libraries(pnt_ohos PRIVATE child_process ipc_capi libace_napi.z.so native_window native_buffer EGL GLESv3 qos uv ohaudio hilog_ndk.z net_connection)
 if(WITH_GUEST_TESTS)
     target_compile_definitions(pnt_ohos PRIVATE WITH_GUEST_TESTS)

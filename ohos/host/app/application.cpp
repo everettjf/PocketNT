@@ -1,5 +1,6 @@
 #include "display.hpp"
 #include "graphics_launcher.hpp"
+#include "phone_process.hpp"
 #include "windows_root.hpp"
 
 #include <AbilityKit/native_child_process.h>
@@ -9,11 +10,13 @@
 #include <napi/native_api.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -47,7 +50,8 @@ bool running(std::atomic<int32_t>& slot)
 {
     int32_t pid = slot.load();
     if (pid <= 0) return false;
-    if (kill(pid, 0) == 0 || errno != ESRCH) return true;
+    const bool alive = phone_process::enabled() ? phone_process::running(pid) : kill(pid, 0) == 0 || errno != ESRCH;
+    if (alive) return true;
     slot.compare_exchange_strong(pid, 0);
     return false;
 }
@@ -72,6 +76,12 @@ std::string text_value(napi_env env, napi_value value, bool multiline = false, s
 
 std::string start_child(const char* entry, std::string params, int fd, std::atomic<int32_t>& slot)
 {
+    if (phone_process::enabled()) {
+        const int pid = phone_process::start(entry, params, {&fd, fd >= 0 ? 1u : 0u});
+        if (pid <= 0) return "Could not start the phone worker: " + std::string(strerror(-pid));
+        slot.store(pid);
+        return {};
+    }
     static std::atomic_bool callback_registered{false};
     if (!callback_registered) {
         const auto result = OH_Ability_RegisterNativeChildProcessExitCallback(child_exited);
@@ -89,6 +99,17 @@ std::string start_child(const char* entry, std::string params, int fd, std::atom
         return "Could not start the native child: " + std::to_string(rc);
     slot.store(pid);
     return {};
+}
+
+bool stop_child(int32_t pid)
+{
+    return phone_process::enabled() ? phone_process::stop(pid) : OH_Ability_KillChildProcess(pid) == NCP_NO_ERROR;
+}
+
+napi_value enable_phone_workers(napi_env, napi_callback_info)
+{
+    phone_process::enable();
+    return nullptr;
 }
 
 std::string start_child_with_graphics(const char* entry, std::string params, bool graphics, GraphicsRequest direct3d,
@@ -165,7 +186,7 @@ napi_value run_test(napi_env env, napi_callback_info info)
     if (action == "cancel") {
         const int32_t pid = test_pid.load();
         if (name != active_test_id) error = "The request does not identify the last guest test";
-        else if (pid > 0 && OH_Ability_KillChildProcess(pid) != NCP_NO_ERROR && running(test_pid))
+        else if (pid > 0 && !stop_child(pid) && running(test_pid))
             error = "Could not stop the guest test child";
         else cancelled = true;
     } else if (running(session_pid)) error = "Shut down the Windows desktop before running guest tests";
@@ -236,7 +257,7 @@ void finish_clipboard(napi_env env, int state)
 napi_value stop(napi_env env, napi_callback_info)
 {
     const int32_t pid = session_pid.load();
-    if (pid > 0) OH_Ability_KillChildProcess(pid);
+    if (pid > 0) stop_child(pid);
     display::end();
     finish_clipboard(env, 0);
     return nullptr;
@@ -402,6 +423,45 @@ void graphics_older_started(int result, OHIPCRemoteProxy* remote)
     std::thread(finish_probe, result, remote, RunOlderProbe).detach();
 }
 
+int32_t run_phone_probe(int log, GraphicsRequest mode)
+{
+    int channel[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channel) != 0) return SoftwareOnly;
+    const timeval timeout{4, 0};
+    if (setsockopt(channel[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0) {
+        close(channel[0]);
+        close(channel[1]);
+        return SoftwareOnly;
+    }
+    const int fds[]{log, channel[1]};
+    const int pid = phone_process::start(kPhoneGraphicsEntry, std::to_string(mode), fds);
+    close(channel[1]);
+    int32_t support = SoftwareOnly;
+    if (pid > 0) {
+        ssize_t received;
+        do received = recv(channel[0], &support, sizeof(support), 0); while (received < 0 && errno == EINTR);
+        if (received != sizeof(support)) {
+            dprintf(log, "Vulkan probe worker did not return a result\n");
+            phone_process::stop(pid);
+            support = SoftwareOnly;
+        }
+    } else {
+        dprintf(log, "Vulkan probe worker: %s\n", strerror(-pid));
+    }
+    close(channel[0]);
+    return support;
+}
+
+void finish_phone_probe(int fd)
+{
+    int32_t support = run_phone_probe(fd, RunProbe);
+    if (support == TryOlderRenderer && graphics_support == kProbing) support = run_phone_probe(fd, RunOlderProbe);
+    if (support != Direct3D && support != Direct3DOlder) support = SoftwareOnly;
+    close(fd);
+    int32_t pending = kProbing;
+    graphics_support.compare_exchange_strong(pending, support);
+}
+
 napi_value probe_graphics(napi_env env, napi_callback_info info)
 {
     static const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
@@ -412,6 +472,8 @@ napi_value probe_graphics(napi_env env, napi_callback_info info)
                                                O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd < 0) {
             graphics_support = SoftwareOnly;
+        } else if (phone_process::enabled()) {
+            std::thread(finish_phone_probe, fd).detach();
         } else {
             probe_output = fd;
             const int result = OH_Ability_CreateNativeChildProcess("libpnt_ohos_child.so", graphics_started);
@@ -626,6 +688,7 @@ napi_value setup_exports(napi_env env, napi_value exports)
         display::set_event_loop(loop, frame_available);
     }
     const napi_property_descriptor methods[] = {
+        {"enablePhoneWorkers", nullptr, enable_phone_workers, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"install", nullptr, install, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"inspectImage", nullptr, inspect_image, nullptr, nullptr, nullptr, napi_default, nullptr},
 #ifdef WITH_GUEST_TESTS
