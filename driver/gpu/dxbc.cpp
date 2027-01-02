@@ -1194,7 +1194,9 @@ private:
         case DCL_CONSTANT_BUFFER: {
             Operand o = operand();
             u32 i = o.idx[0].imm, n = o.idx[1].imm;
-            if (!n) n = 4096;
+            // D3D11 permits dynamically indexed constant buffers to read past their declared size up to 4096 vec4s
+            // (e.g. bone palettes declared as cb5[6], dynamicIndexed while binding a larger buffer).
+            if (!n || (token >> 11 & 1)) n = 4096;
             u32 a = m_.own_type(OpTypeArray, {m_.f32(4), m_.cu(n)});
             m_.decorate(a, ArrayStride, {16});
             u32 s = m_.own_type(OpTypeStruct, {a});
