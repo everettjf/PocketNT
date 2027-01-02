@@ -1469,13 +1469,15 @@ NTSYS(NtGdiExtGetObjectW) {
     case GDI_FONT: {
         auto f = std::static_pointer_cast<Font>(o);
         if (!buf) return 0x5c;
-        u8 tmp[0x5c] = {};
+        // All that the program gave, its angle and quality, too: a metafile has its fonts from here, and so has who changes a copy of one.
+        u8 tmp[Font::kSize];
+        std::memcpy(tmp, f->given, sizeof tmp);
         *reinterpret_cast<i32*>(tmp) = f->height;
         *reinterpret_cast<i32*>(tmp + 4) = f->width;
         *reinterpret_cast<i32*>(tmp + 0x10) = f->weight;
         tmp[0x14] = f->italic; tmp[0x15] = f->underline; tmp[0x16] = f->strikeout; tmp[0x17] = f->charset;
         std::memcpy(tmp + 0x1c, f->face.data(), std::min<size_t>(f->face.size(), 31) * 2);
-        i32 n = std::min(size, 0x5c);
+        const i32 n = std::clamp(size, 0, static_cast<i32>(sizeof tmp));
         std::memcpy(gp<void>(buf), tmp, n);
         return n;
     }

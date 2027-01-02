@@ -364,6 +364,7 @@ NTSYS(NtGdiHfontCreate) {
     size_t n = 0;
     while (n < 32 && face[n]) ++n;
     f->face.assign(face, n);
+    std::memcpy(f->given, gp<u8>(lf), std::min(c.arg32(1), Font::kSize));
     PN_TRACE("    font \"%s\" height %d width %d weight %d charset %u", narrow(f->face).c_str(), f->height, f->width, f->weight, f->charset);
     return gdi_insert(f);
 }
