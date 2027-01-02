@@ -623,15 +623,12 @@ void cpu_exception(ucontext_t* uc, Fault& f) {
         }
     }
     crash_seen(uc, rec);
-    if (debug_notify_exception(uc, rec, true)) {
-        if (rec.ExceptionCode == st::BREAKPOINT && uc->uc_mcontext.pc == pc) {
-            u32 insn = AddressSpace::get().readable(pc, 4) ? *gp<u32>(pc) : 0;
-            if ((insn & 0xFFE0001F) == 0xD4200000) {  // brk #imm
-                uc->uc_mcontext.pc += 4;
-            }
-        }
-        return tell_translator(uc);  // the debugger may have written to code
-    }
+    // A debugger finds the thread behind the breakpoint, as on Windows, and counts back itself (#1702). The program's own handlers find it there.
+    const bool stepped = rec.ExceptionCode == st::BREAKPOINT && uc->uc_mcontext.pc == pc && AddressSpace::get().readable(pc, 4) &&
+                         (*gp<u32>(pc) & 0xFFE0001F) == 0xD4200000;  // brk #imm
+    if (stepped) uc->uc_mcontext.pc += 4;
+    if (debug_notify_exception(uc, rec, true)) return tell_translator(uc);  // the debugger may have written to code
+    if (stepped && uc->uc_mcontext.pc == pc + 4) uc->uc_mcontext.pc = pc;
     raise_exception(uc, rec);
 }
 

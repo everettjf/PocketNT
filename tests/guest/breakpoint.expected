@@ -1,8 +1,8 @@
 its own: the thread is 0 after the exception
 went on
 written: 1
-the first, of Windows: the thread is 0 after it
-there: 80000003, the thread is 0 after it, 1 parameter
+the first, of Windows: the thread is after it
+there: 80000003, the thread is behind it, 1 parameter
 set back: 1
 ended with 42
 [exit 0]
