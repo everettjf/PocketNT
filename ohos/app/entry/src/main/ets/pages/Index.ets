@@ -11,6 +11,8 @@ import { DesktopIme } from '../desktop/DesktopIme';
 import { DesktopInput } from '../desktop/DesktopInput';
 import { DesktopKeys } from '../desktop/DesktopKeys';
 import { DesktopPower } from '../desktop/DesktopPower';
+import { DesktopBrightness } from '../desktop/DesktopBrightness';
+import { DesktopDisplay, DesktopDisplays } from '../desktop/DesktopDisplays';
 import { DEFAULT_SCROLL_SPEED, DesktopSetting, DISPLAY_SCALES, POINTER_SIZES, POINTER_SPEEDS, SCROLL_SPEEDS,
   selectedDesktopOption } from '../desktop/DesktopSettings';
 import { DesktopTools } from '../desktop/DesktopTools';
@@ -18,7 +20,7 @@ import { GraphicsMode, graphicsPreference, hasWow64, installGraphicsDrivers, ins
   resolveGraphics, saveGraphicsSetting } from '../windows/GuestComponents';
 import { ImageDownloadState, WindowsDownload } from '../windows/WindowsDownload';
 import { defaultWindowsImage, WINDOWS_IMAGES, WINDOWS_VERSION, WindowsImage } from '../windows/WindowsCatalog';
-import { appDownload, changeSharedFolder, sharedFolder, sharedFolderName, sharedFolderPath,
+import { appDownload, changeSharedFolder, sharedFolder, sharedFolderName, SharedDrive,
   supportsSharedFolder } from '../windows/WindowsFiles';
 import { professionalEdition } from '../windows/WindowsImages';
 
@@ -105,6 +107,9 @@ struct Index {
   @State private status: ResourceStr = '';
   @State private installPercent: number = -1;
   @State private touchpadMode: boolean = false;
+  @State private nativeTouch: boolean = false;
+  @State private displays: DesktopDisplay[] = [];
+  @State private activeDisplay: number = -1;
   @State private cursorVisible: boolean = false;
   @State private cursorX: number = 0;
   @State private cursorY: number = 0;
@@ -156,6 +161,12 @@ struct Index {
   private controller: DesktopSurface = new DesktopSurface(() => this.scheduleDesktopResize());
   private ime: DesktopIme = new DesktopIme();
   private desktopPower: DesktopPower = new DesktopPower();
+  private desktopBrightness: DesktopBrightness = new DesktopBrightness();
+  private sharedDrive: SharedDrive = new SharedDrive();
+  private desktopDisplays: DesktopDisplays = new DesktopDisplays((screens: DesktopDisplay[], currentId: number) => {
+    this.displays = screens;
+    this.activeDisplay = currentId;
+  });
   private desktopFocused: boolean = false;
   private desktopFocusRequested: boolean = false;
   private pageVisible: boolean = true;
@@ -215,6 +226,9 @@ struct Index {
     this.desktopInput.release();
     this.desktopInput.gamepads.session(false);
     this.desktopPower.session(false);
+    this.desktopBrightness.detach();
+    this.sharedDrive.close();
+    this.desktopDisplays.detach();
     nt.stop();
   }
 
@@ -237,6 +251,7 @@ struct Index {
     this.scheduleDesktopResize();
     void this.desktopInput.gamepads.refresh();
     this.desktopPower.refresh();
+    void this.sharedDrive.refresh();
     if (this.opening && this.startupDeadline) this.startupDeadline = Date.now() + STARTUP_TIMEOUT_MS;
     nt.setDesktopVisible(this.fullscreen || this.opening);
     if (this.fullscreen) this.focusDesktop();
@@ -301,8 +316,10 @@ struct Index {
       if (nt.takeMenuRequest() && !this.shutdownPrompt) this.setDesktopToolsOpen(true);
     }
     this.desktopPower.session(state === 1 || state === 2);
+    this.desktopBrightness.update(state === 2 && this.fullscreen && this.pageVisible);
     // Keep the same controller slots while reconnecting to a running session.
     if (state !== 1) this.desktopInput.gamepads.session(state === 2);
+    this.desktopInput.syncTouchScreen(state === 2);
     if (state === 2 && this.desktopFocusRequested && this.fullscreen && this.pageVisible && !this.shutdownPrompt) {
       try {
         this.getUIContext().getFocusController().requestFocus(DESKTOP_FOCUS);
@@ -326,6 +343,7 @@ struct Index {
     if (this.mode !== state) {
       const previous = this.mode;
       this.mode = state;
+      if (state === 0) this.sharedDrive.close();
       if (state === 0 && previous === 3) {
         if (this.inspecting) {
           void this.finishImageInspection();
@@ -673,7 +691,8 @@ struct Index {
         }
       }
       const downloaded = await this.downloadFolder;
-      const share = await sharedFolder(context).then((uri: string) => sharedFolderPath(uri)).catch(() => '');
+      const share = await sharedFolder(context).then((uri: string) => this.sharedDrive.open(this.home, uri))
+        .catch(() => '');
       if (this.shareName && !share) {
         this.getUIContext().getPromptAction().showToast({ message: $r('app.string.share_unavailable') });
       }
@@ -707,6 +726,8 @@ struct Index {
     this.fullscreen = fullscreen;
     nt.setDesktopVisible(fullscreen && this.pageVisible);
     if (!fullscreen) {
+      this.desktopBrightness.detach();
+      this.desktopDisplays.detach();
       this.screenKeysOpen = false;
       this.taskbarMenuButton = 0;
       this.stopDesktopFrames();
@@ -721,6 +742,8 @@ struct Index {
     const context = this.context();
     this.windowChange = this.windowChange.then(async () => {
       const current = await window.getLastWindow(context);
+      if (fullscreen && this.fullscreen) this.desktopBrightness.attach(current);
+      if (fullscreen && this.fullscreen && deviceInfo.deviceType !== 'phone') this.desktopDisplays.attach(current);
       if (deviceInfo.deviceType === 'phone') {
         await this.orientPhone(current, fullscreen).catch(() => {});
       } else if (fullscreen) {
@@ -838,6 +861,8 @@ struct Index {
       const store = await preferences.getPreferences(this.context(), 'desktop');
       this.desktopPreferences = store;
       this.keepScreenOn = store.getSync(DesktopSetting.KeepScreenOn, false) === true;
+      this.nativeTouch = store.getSync(DesktopSetting.NativeTouch, false) === true;
+      this.desktopInput.setNativeTouch(this.nativeTouch);
       this.pointerSpeed = selectedDesktopOption(store, DesktopSetting.PointerSpeed, POINTER_SPEEDS, 100);
       this.scrollSpeed = selectedDesktopOption(store, DesktopSetting.ScrollSpeed, SCROLL_SPEEDS, DEFAULT_SCROLL_SPEED);
       this.pointerSize = selectedDesktopOption(store, DesktopSetting.PointerSize, POINTER_SIZES, 15);
@@ -930,6 +955,26 @@ struct Index {
     this.touchpadMode = !this.touchpadMode;
     this.desktopInput.setTouchpad(this.touchpadMode);
     this.focusDesktop();
+  }
+
+  private toggleNativeTouch(): void {
+    this.nativeTouch = !this.nativeTouch;
+    if (this.nativeTouch && this.touchpadMode) this.toggleTouchpad();
+    this.desktopInput.setNativeTouch(this.nativeTouch);
+    this.saveDesktopSetting(DesktopSetting.NativeTouch, this.nativeTouch);
+    this.focusDesktop();
+  }
+
+  private moveDesktop(id: number): void {
+    this.desktopInput.release();
+    this.windowChange = this.windowChange.then(async () => {
+      if (!this.fullscreen) return;
+      if (!await this.desktopDisplays.move(id)) {
+        this.getUIContext().getPromptAction().showToast({ message: $r('app.string.desktop_output_failed') });
+      }
+      this.scheduleDesktopResize();
+      this.focusDesktop();
+    }).catch(() => {});
   }
 
   private async closeWindows(reinstall: boolean = false): Promise<void> {
@@ -1227,10 +1272,14 @@ struct Index {
         if (this.mode === 2 && this.drawWidth > 1) {
           DesktopTools({
             open: this.desktopToolsOpen, taskbarAvailable: this.taskbarMenuButton > 0, touchpad: this.touchpadMode,
+            nativeTouch: this.nativeTouch,
+            displays: this.displays, activeDisplay: this.activeDisplay,
             keepScreenOn: this.keepScreenOn, pointerSpeed: this.pointerSpeed, scrollSpeed: this.scrollSpeed,
             pointerSize: this.pointerSize, displayScale: this.displayScale, version: this.version,
             onOpen: (open: boolean) => this.setDesktopToolsOpen(open),
             onTouchpad: () => this.toggleTouchpad(),
+            onNativeTouch: () => this.toggleNativeTouch(),
+            onDisplay: (id: number) => this.moveDesktop(id),
             onScreenKeys: () => this.screenKeysOpen = true,
             onKeepScreenOn: () => this.toggleKeepScreenOn(),
             onSetting: (setting: DesktopSetting, value: number) => this.changeDesktopSetting(setting, value),

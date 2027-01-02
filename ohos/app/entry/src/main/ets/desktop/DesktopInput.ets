@@ -3,6 +3,7 @@ import nt from 'libpnt_ohos.so';
 import { DesktopGamepads } from './DesktopGamepads';
 import { DEFAULT_SCROLL_SPEED } from './DesktopSettings';
 import { DesktopTouchpad, TOUCHPAD_SCROLL_STEP_VP } from './DesktopTouchpad';
+import { DesktopTouchScreen } from './DesktopTouchScreen';
 
 const virtualKeys = new Map<number, number>([
   [KeyCode.KEYCODE_DEL, 0x08], [KeyCode.KEYCODE_TAB, 0x09], [KeyCode.KEYCODE_ENTER, 0x0D],
@@ -79,6 +80,9 @@ export class DesktopInput {
   private cursorX: number = 5000;
   private cursorY: number = 5000;
   private touchpadEnabled: boolean = false;
+  private nativeTouchEnabled: boolean = false;
+  private reportedTouchScreen: boolean = false;
+  private readonly touchScreen: DesktopTouchScreen = new DesktopTouchScreen(nt.touchFrame);
   private readonly touchpad: DesktopTouchpad;
   private readonly cursorChanged: (x: number, y: number, visible: boolean) => void;
   private finger: number = -1;
@@ -125,6 +129,22 @@ export class DesktopInput {
     this.cursorChanged(this.cursorX, this.cursorY, enabled);
   }
 
+  setNativeTouch(enabled: boolean): void {
+    this.release();
+    this.nativeTouchEnabled = enabled;
+  }
+
+  syncTouchScreen(connected: boolean): void {
+    if (!connected) {
+      this.reportedTouchScreen = false;
+      this.touchScreen.disconnect();
+      return;
+    }
+    if (!this.touchScreen.retry()) return;
+    const enabled = this.nativeTouchEnabled && !this.touchpadEnabled;
+    if (enabled !== this.reportedTouchScreen && nt.setTouchScreen(enabled)) this.reportedTouchScreen = enabled;
+  }
+
   setTouchpadSpeeds(pointer: number, scroll: number): void {
     this.touchpadPointerSpeed = pointer;
     this.touchpadScrollSpeed = scroll;
@@ -133,6 +153,7 @@ export class DesktopInput {
 
   release(): void {
     this.gamepads.release();
+    this.touchScreen.cancel();
     this.finishTap();
     this.touchpad.cancel();
     for (const key of this.heldKeys) {
@@ -247,6 +268,13 @@ export class DesktopInput {
     }
     if (event.type === TouchType.Cancel) {
       this.release();
+      return;
+    }
+    if (this.nativeTouchEnabled && !this.touchpadEnabled && event.sourceTool !== SourceTool.Pen) {
+      if (this.reportedTouchScreen) {
+        if (event.type === TouchType.Down) this.activate();
+        this.touchScreen.touch(event, this.width, this.height);
+      }
       return;
     }
     if (event.type === TouchType.Down) this.finishTap();

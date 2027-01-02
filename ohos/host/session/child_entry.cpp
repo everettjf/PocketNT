@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -171,7 +172,13 @@ extern "C" __attribute__((visibility("default"))) void PntOhosSession(NativeChil
     std::vector<std::string> command = {"pocketnt", "--root", windows_root(home), "--log", log,
                                         trace ? "-vv" : "-v", "--session", socket};
     command.insert(command.end(), {"--drive", "D=" + (directory(download) ? download : home + "/exchange") + "=Download"});
-    if (directory(shared)) command.insert(command.end(), {"--drive", "E=" + shared + "=Shared"});
+    if (shared == home + "/shared-drive" && directory(shared)) {
+        if (FILE* label = std::fopen((shared + "/label").c_str(), "w")) {
+            std::fputs("Shared\n", label);
+            std::fclose(label);
+        }
+        command.insert(command.end(), {"--card", "E=" + shared});
+    } else if (directory(shared)) command.insert(command.end(), {"--drive", "E=" + shared + "=Shared"});
     else if (!shared.empty()) dprintf(STDERR_FILENO, "Could not access the folder for E:.\n");
     auto argv = arguments(command);
     _exit(pocketnt_main(static_cast<int>(command.size()), argv.data(), false));

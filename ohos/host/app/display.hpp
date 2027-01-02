@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 
 struct uv_loop_s;
@@ -25,4 +26,8 @@ uint32_t clipboard_revision();
 std::string request_clipboard(const std::string* text, std::optional<uint32_t> revision = std::nullopt);
 std::string take_clipboard_reply();
 void pointer(int x, int y, int buttons);
+bool touch_frame(std::span<const int32_t> contacts);
+void power_status(uint32_t state);
+void brightness_status(int percent, bool overridden, bool available);
+int take_brightness_request();
 }

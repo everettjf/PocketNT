@@ -23,15 +23,15 @@ Upgrading PocketNT keeps the existing Windows installation.
 - Touch the screen directly or select touchpad mode from the desktop menu. Physical keyboards and mice also work.
 - Open the PocketNT menu from the Windows taskbar. The left-edge handle opens the same menu if the taskbar button is out of reach.
 - Use **Display** to lower the Windows rendering resolution or return to the screen's native resolution. The desktop still fills the window.
-- The menu can keep the screen awake. Under **More**, adjust two-finger scrolling and the on-screen touchpad pointer, or show Windows function and modifier keys.
+- The menu can keep the screen awake. Under **More**, enable Windows touch input to send separate contacts to programs that support a touchscreen. Reopen the Windows program if it detected its input devices at startup. The touchpad option uses the host's touchpad gestures.
+- On a device with movable windows and an extended display, the **Display** menu can move the Windows desktop to another connected screen.
 - The HarmonyOS input method follows the active Windows text field. The clipboard shares text with Windows.
 - Windows uses the app's Download folder as D: when HarmonyOS grants access to it.
-- With Windows shut down, choose a folder to make it available as E: on the next start. Use **Remove** to disconnect it.
+- With Windows shut down, choose a folder to make it available as E: on the next start. The same authorized folder becomes available again if its storage is reconnected. Use **Remove** to clear the folder selection.
 - PocketNT probes the GPU before opening Windows and can fall back to software graphics.
 - Choose **Shut down Windows** in the desktop menu to end the session.
 
-Windows uses the host's network connection. Switch networks in HarmonyOS. Host microphones, cameras and automatic
-mounting of removable media are currently unavailable.
+Windows Quick Settings shows the host's network type and power state. Its brightness slider applies to the PocketNT window. It shows a percentage when the device reports its brightness position or you choose a level for the window. Switch networks and manage new removable media in HarmonyOS. Host microphones and cameras are currently unavailable.
 
 ## For developers
 

@@ -1,5 +1,6 @@
 import { DEFAULT_SCROLL_SPEED, DesktopSetting, DISPLAY_SCALES, POINTER_SIZES, POINTER_SPEEDS, SCROLL_SPEEDS }
   from './DesktopSettings';
+import { DesktopDisplay } from './DesktopDisplays';
 
 enum ToolsPage {
   Main, More, Display, Touchpad, Help, About
@@ -10,19 +11,24 @@ export struct DesktopTools {
   @Prop @Watch('onOpenChanged') open: boolean = false;
   @Prop taskbarAvailable: boolean = false;
   @Prop touchpad: boolean = false;
+  @Prop nativeTouch: boolean = false;
   @Prop keepScreenOn: boolean = false;
   @Prop pointerSpeed: number = 100;
   @Prop scrollSpeed: number = DEFAULT_SCROLL_SPEED;
   @Prop pointerSize: number = 15;
   @Prop displayScale: number = 100;
+  @Prop displays: DesktopDisplay[] = [];
+  @Prop activeDisplay: number = -1;
   @Prop version: string = '';
   @State private page: ToolsPage = ToolsPage.Main;
   onOpen: (open: boolean) => void = () => {};
   onTouchpad: () => void = () => {};
+  onNativeTouch: () => void = () => {};
   onKeyboard: () => void = () => {};
   onScreenKeys: () => void = () => {};
   onKeepScreenOn: () => void = () => {};
   onSetting: (setting: DesktopSetting, value: number) => void = () => {};
+  onDisplay: (id: number) => void = () => {};
   onWindowsKey: () => void = () => {};
   onReinstall: () => void = () => {};
   onStop: () => void = () => {};
@@ -91,6 +97,8 @@ export struct DesktopTools {
                 .accessibilityText($r('app.string.close_menu')).onClick(() => this.close());
             }.padding({ left: 6 }).width('100%');
             if (this.page === ToolsPage.More) {
+              this.Tile(this.nativeTouch ? $r('app.string.native_touch_off') : $r('app.string.native_touch_on'),
+                '☝', '#0067C0', this.onNativeTouch);
               this.Tile($r('app.string.touchpad_settings'), '▱', '#7A4FD0', () => this.page = ToolsPage.Touchpad, false);
               this.Tile($r('app.string.screen_keys'), '⌨', '#0067C0', this.onScreenKeys);
               this.Tile($r('app.string.desktop_help'), '?', '#0E7490', () => this.page = ToolsPage.Help, false);
@@ -108,6 +116,12 @@ export struct DesktopTools {
                 POINTER_SIZES.indexOf(this.pointerSize),
                 (index: number) => this.onSetting(DesktopSetting.PointerSize, POINTER_SIZES[index]));
             } else if (this.page === ToolsPage.Display) {
+              if (this.displays.length > 1) {
+                this.Choose($r('app.string.desktop_output'), this.displays.map((screen: DesktopDisplay): SelectOption =>
+                  ({ value: screen.label })),
+                  Math.max(0, this.displays.findIndex((screen: DesktopDisplay) => screen.id === this.activeDisplay)),
+                  (index: number) => { this.close(); this.onDisplay(this.displays[index].id); });
+              }
               this.Choose($r('app.string.render_resolution'), DISPLAY_SCALES.map((value: number): SelectOption =>
                 ({ value: value === 100 ? $r('app.string.render_native') : value + '%' })),
                 DISPLAY_SCALES.indexOf(this.displayScale),

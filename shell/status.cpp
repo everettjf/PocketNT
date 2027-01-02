@@ -54,7 +54,7 @@ struct Snapshot {
     bool mouse_mode = false;
     bool awake = false;
     bool own_brightness = false;  // not Android's
-    int brightness = 50;  // 1..100
+    int brightness = 50;  // 1..100, or -1 if the host does not report its position
 
     bool has_sound = false;
     int volume = 100;   // 0..100
@@ -191,7 +191,9 @@ static bool query_android(Snapshot &s) {
     s.awake = !desktop && (info.flags & phone_status::kAwake) != 0;
     s.own_brightness = (info.flags & phone_status::kOwnBrightness) != 0;
     s.vpn = (info.flags & phone_status::kVpn) != 0;
-    if (g_drag != 1 && s.has_brightness) s.brightness = std::clamp<int>(static_cast<int>(info.brightness), 1, 100);
+    if (g_drag != 1 && s.has_brightness)
+        s.brightness = (info.flags & phone_status::kBrightnessPositionUnknown)
+            ? -1 : std::clamp<int>(static_cast<int>(info.brightness), 1, 100);
     s.net_bars = std::clamp<int>(static_cast<int>(info.net_bars), 0, 4);
     s.net_detail = from_utf8(info.net_detail, sizeof info.net_detail);
     switch (info.net_type) {
@@ -871,6 +873,7 @@ static void draw_slider(Canvas &c, const RECT &r, int value, bool dimmed, bool h
     RECT track{r.left, cy - track_h / 2, r.right, cy + (track_h + 1) / 2};
     c.round(track, track_h / 2, ui::kBorder);
 
+    if (value < 0) return;
     const int fill_w = MulDiv(track.right - track.left, std::clamp(value, 0, 100), 100);
     if (fill_w > 0) {
         RECT filled{track.left, track.top, track.left + fill_w, track.bottom};
@@ -996,9 +999,11 @@ static void draw_popup() {
         if (g_hover == kHitBrightIcon) c.round(l.bright_icon, px(6), ui::kHover);
         c.symbol(0xE706, l.bright_icon, g_now.own_brightness ? ui::kText : ui::kAccent, 16);
         draw_slider(c, l.bright_slider, g_now.brightness, false, g_drag == 1 || g_hover == kHitBrightSlider);
-        wchar_t bbuf[16];
-        wsprintfW(bbuf, L"%d%%", g_now.brightness);
-        c.text(bbuf, l.bright_text, ui::kText, ui::font(12), DT_RIGHT);
+        if (g_now.brightness >= 0) {
+            wchar_t bbuf[16];
+            wsprintfW(bbuf, L"%d%%", g_now.brightness);
+            c.text(bbuf, l.bright_text, ui::kText, ui::font(12), DT_RIGHT);
+        }
     }
 
     // Volume slider
@@ -1269,7 +1274,7 @@ static LRESULT CALLBACK popup_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                 }
             }
-            if (!l.mixer && g_now.has_brightness && PtInRect(&l.bright_hit, wp_pt)) {
+            if (!l.mixer && g_now.has_brightness && g_now.brightness >= 0 && PtInRect(&l.bright_hit, wp_pt)) {
                 write_brightness(std::max(1, g_now.brightness + steps * 5), true);
                 draw_popup();
             } else {

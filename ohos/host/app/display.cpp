@@ -2,6 +2,7 @@
 #include "desktop_gl.hpp"
 #include "playback.hpp"
 #include "frame_damage.hpp"
+#include "status.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -111,9 +112,26 @@ bool watching_network = false;
 uint32_t network_callback = 0;
 uv_work_t network_query{};
 bool querying_network = false;
-std::string network_result;  // Worker-owned until libuv runs the completion callback.
-std::string network_snapshot;
+struct NetworkStatus {
+    std::string route;
+    uint32_t type = phone_status::kNetOffline;
+    bool vpn = false;
+};
+NetworkStatus network_result;  // Worker-owned until libuv runs the completion callback.
+NetworkStatus network_snapshot;
 std::string network_sent;
+struct Status {
+    uint32_t flags;
+    uint32_t network;
+    int brightness;
+    bool operator==(const Status&) const = default;
+};
+std::optional<Status> status_sent;
+uint32_t power_snapshot = 0;
+int brightness = -1;
+bool own_brightness = false;
+bool brightness_available = false;
+int brightness_request = -1;
 void (*frame_available)() = nullptr;
 std::string lines;
 std::string ime_focus;
@@ -200,6 +218,8 @@ void close_socket()
     if (socket_fd >= 0) close(socket_fd);
     socket_fd = -1;
     network_sent.clear();
+    status_sent.reset();
+    brightness_request = -1;
     sent = {};
     lines.clear();
     ime_focus.clear();
@@ -231,6 +251,7 @@ void poll_network()
         // Binder callbacks only mark the cache dirty. The desktop socket belongs to the ArkTS event loop.
         NetConn_NetConnCallback callback{};
         callback.onNetworkAvailable = [](NetConn_NetHandle*) { network_changed = true; };
+        callback.onNetCapabilitiesChange = [](NetConn_NetHandle*, NetConn_NetCapabilities*) { network_changed = true; };
         callback.onConnetionProperties = [](NetConn_NetHandle*, NetConn_ConnectionProperties*) { network_changed = true; };
         callback.onNetLost = [](NetConn_NetHandle*) { network_changed = true; };
         watching_network = OH_NetConn_RegisterDefaultNetConnCallback(&callback, &network_callback) == 0;
@@ -241,9 +262,11 @@ void poll_network()
         querying_network = uv_queue_work(event_loop, &network_query, [](uv_work_t*) {
             NetConn_NetHandle net{};
             NetConn_ConnectionProperties properties{};
+            NetConn_NetCapabilities capabilities{};
+            NetworkStatus next;
             std::string gateway;
-            if (OH_NetConn_GetDefaultNet(&net) == 0 && net.netId &&
-                OH_NetConn_GetConnectionProperties(&net, &properties) == 0) {
+            const bool connected = OH_NetConn_GetDefaultNet(&net) == 0 && net.netId;
+            if (connected && OH_NetConn_GetConnectionProperties(&net, &properties) == 0) {
                 const int count = std::clamp<int>(properties.routeListSize, 0, std::size(properties.routeList));
                 for (int i = 0; i < count; ++i) {
                     const auto& route = properties.routeList[i];
@@ -254,7 +277,21 @@ void poll_network()
                     break;
                 }
             }
-            network_result = "N " + std::to_string(net.netId) + ' ' + gateway;
+            if (connected && OH_NetConn_GetNetCapabilities(&net, &capabilities) == 0) {
+                const int count = std::clamp<int>(capabilities.bearerTypesSize, 0, std::size(capabilities.bearerTypes));
+                const auto* begin = capabilities.bearerTypes;
+                const auto* end = begin + count;
+                const auto has = [&](NetConn_NetBearerType type) {
+                    return std::find(begin, end, type) != end;
+                };
+                next.vpn = has(NETCONN_BEARER_VPN);
+                if (has(NETCONN_BEARER_WIFI)) next.type = phone_status::kNetWifi;
+                else if (has(NETCONN_BEARER_ETHERNET)) next.type = phone_status::kNetEthernet;
+                else if (has(NETCONN_BEARER_CELLULAR)) next.type = phone_status::kNetCellular;
+                else if (next.vpn) next.type = phone_status::kNetVpnOnly;
+            }
+            next.route = "N " + std::to_string(net.netId) + ' ' + gateway;
+            network_result = std::move(next);
         }, [](uv_work_t*, int status) {
             if (status == 0 && watching_network && !network_changed)
                 network_snapshot = std::move(network_result);
@@ -262,8 +299,26 @@ void poll_network()
         }) == 0;
         if (!querying_network) network_changed = true;
     }
-    if (!network_snapshot.empty() && network_snapshot != network_sent && send_command(network_snapshot))
-        network_sent = network_snapshot;
+    if (!network_snapshot.route.empty() && network_snapshot.route != network_sent && send_command(network_snapshot.route))
+        network_sent = network_snapshot.route;
+}
+
+void send_status()
+{
+    if (network_snapshot.route.empty()) return;
+    uint32_t flags = phone_status::kValid | phone_status::kHostDesktop;
+    if (network_snapshot.vpn) flags |= phone_status::kVpn;
+    if (power_snapshot & 0x100) flags |= phone_status::kBatterySaverPresent;
+    if (power_snapshot & 0x1000) flags |= phone_status::kBatterySaver;
+    if (brightness_available) flags |= phone_status::kBrightnessPresent;
+    if (brightness_available && brightness < 0) flags |= phone_status::kBrightnessPositionUnknown;
+    if (own_brightness) flags |= phone_status::kOwnBrightness;
+    const Status next{flags, network_snapshot.type, std::max(0, brightness)};
+    if (status_sent == next) return;
+    const auto line = "S " + std::to_string(next.flags) + ' ' + std::to_string(next.network) +
+                      (next.network == phone_status::kNetOffline ? " 0 " : " 4 ") +
+                      std::to_string(next.brightness);
+    if (send_command(line)) status_sent = next;
 }
 
 bool send_size()
@@ -384,6 +439,13 @@ bool receive()
             }
             if (line == "h 1") shell_ready = true;
             if (line == "s menu ") menu_requested = true;
+            if (line.starts_with("s brightness ")) {
+                int percent = -1;
+                const auto end = line.data() + line.size();
+                const auto parsed = std::from_chars(line.data() + sizeof("s brightness ") - 1, end, percent);
+                if (parsed.ec == std::errc{} && parsed.ptr == end && percent >= 0 && percent <= 100)
+                    brightness_request = percent;
+            }
             if (line.starts_with("s taskbar ")) {
                 int position = 0;
                 const auto end = line.data() + line.size();
@@ -820,7 +882,11 @@ void end()
     tried_network = false;
     watching_network = false;
     network_changed = true;
-    network_snapshot.clear();
+    network_snapshot = {};
+    power_snapshot = 0;
+    brightness = -1;
+    own_brightness = false;
+    brightness_available = false;
     close_socket();
     close_window();
     use_gles = false;
@@ -886,6 +952,7 @@ int poll_session()
     if (socket_name.empty()) return 0;
     if (socket_fd < 0 && !connect_session()) return 1;
     poll_network();
+    send_status();
     acknowledge_frames();
     if (!send_size()) return header ? 2 : 1;
     if (!socket_watch && !read_session()) return 1;
@@ -925,6 +992,28 @@ void pointer(int x, int y, int buttons)
     send_line("m " + std::to_string(x * (displayed.width - 1) / 10000) + " " +
               std::to_string(y * (displayed.height - 1) / 10000) + " " + std::to_string(buttons));
 }
+
+bool touch_frame(std::span<const int32_t> contacts)
+{
+    if (!displayed.width || !displayed.height) return false;
+    std::string line = "u";
+    for (size_t i = 0; i < contacts.size(); i += 4) {
+        line += ' ' + std::to_string(contacts[i]) +
+                ' ' + std::to_string(contacts[i + 1] * (displayed.width - 1) / 10000) +
+                ' ' + std::to_string(contacts[i + 2] * (displayed.height - 1) / 10000) +
+                ' ' + std::to_string(contacts[i + 3]);
+    }
+    return send_line(line);
+}
+
+void power_status(uint32_t state) { power_snapshot = state; }
+void brightness_status(int percent, bool overridden, bool available)
+{
+    brightness = percent;
+    own_brightness = overridden;
+    brightness_available = available;
+}
+int take_brightness_request() { return std::exchange(brightness_request, -1); }
 
 const std::string& text_focus() { return ime_focus; }
 int taskbar_menu_button() { return taskbar_button; }

@@ -8,6 +8,7 @@ export const DISPLAY_SCALES: number[] = [100, 75, 50];
 
 export enum DesktopSetting {
   KeepScreenOn = 'keepScreenOn',
+  NativeTouch = 'nativeTouch',
   PointerSpeed = 'touchpadPointerSpeed',
   ScrollSpeed = 'touchpadScrollSpeed',
   PointerSize = 'touchpadPointerSize',

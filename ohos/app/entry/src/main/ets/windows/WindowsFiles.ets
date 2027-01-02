@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { fileIo as fs, fileShare, fileUri, picker } from '@kit.CoreFileKit';
+import nt from 'libpnt_ohos.so';
 
 const SHARE_KEY: string = 'sharedFolder';
 
@@ -74,4 +75,53 @@ export async function changeSharedFolder(context: common.UIAbilityContext, remov
     });
   }
   return next;
+}
+
+export class SharedDrive {
+  private home: string = '';
+  private uri: string = '';
+  private mountedPath: string = '';
+  private generation: number = 0;
+  private timer: number = -1;
+  private checking: boolean = false;
+
+  async open(home: string, uri: string): Promise<string> {
+    this.close();
+    if (!uri) return '';
+    const generation = this.generation;
+    const path = await sharedFolderPath(uri).catch(() => '');
+    if (generation !== this.generation) return '';
+    if (!nt.refreshSharedDrive(home, path)) return path;
+    this.home = home;
+    this.uri = uri;
+    this.mountedPath = path;
+    // Storage mount broadcasts require a system permission. Watch only the granted folder.
+    this.timer = setInterval(() => { void this.refresh(); }, 2000);
+    return home + '/shared-drive';
+  }
+
+  async refresh(): Promise<void> {
+    if (!this.uri || this.checking) return;
+    this.checking = true;
+    const generation = this.generation;
+    try {
+      if (this.mountedPath && await fs.access(this.mountedPath).catch(() => false)) return;
+      if (generation !== this.generation) return;
+      const path = await sharedFolderPath(this.uri).catch(() => '');
+      if (generation === this.generation && path !== this.mountedPath && nt.refreshSharedDrive(this.home, path)) {
+        this.mountedPath = path;
+      }
+    } finally {
+      if (generation === this.generation) this.checking = false;
+    }
+  }
+
+  close(): void {
+    ++this.generation;
+    this.uri = '';
+    this.mountedPath = '';
+    this.checking = false;
+    clearInterval(this.timer);
+    this.timer = -1;
+  }
 }

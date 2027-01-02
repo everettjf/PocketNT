@@ -161,6 +161,14 @@
       "value": "显示"
     },
     {
+      "name": "desktop_output",
+      "value": "输出到显示器"
+    },
+    {
+      "name": "desktop_output_failed",
+      "value": "无法将 Windows 移到所选显示器。"
+    },
+    {
       "name": "render_resolution",
       "value": "渲染分辨率"
     },
@@ -171,6 +179,14 @@
     {
       "name": "keep_screen_on",
       "value": "保持屏幕常亮"
+    },
+    {
+      "name": "native_touch_on",
+      "value": "开启 Windows 原生触控"
+    },
+    {
+      "name": "native_touch_off",
+      "value": "关闭 Windows 原生触控"
     },
     {
       "name": "touchpad_settings",

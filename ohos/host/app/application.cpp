@@ -10,6 +10,7 @@
 #include <napi/native_api.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -521,8 +522,64 @@ napi_value set_power_state(napi_env env, napi_callback_info info)
     uint32_t state = 0;
     const bool sent = argc == 1 && napi_get_value_uint32(env, arg, &state) == napi_ok &&
                       state < 0x8000 && (state & 255) <= 100 && display::send_line("B " + std::to_string(state));
+    if (sent) display::power_status(state);
     napi_value result = nullptr;
     napi_get_boolean(env, sent, &result);
+    return result;
+}
+
+napi_value set_brightness_status(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value args[3]{};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    int32_t percent = -1;
+    bool overridden = false;
+    bool available = false;
+    if (argc == 3 && napi_get_value_int32(env, args[0], &percent) == napi_ok &&
+        napi_get_value_bool(env, args[1], &overridden) == napi_ok &&
+        napi_get_value_bool(env, args[2], &available) == napi_ok && percent >= -1 && percent <= 100)
+        display::brightness_status(percent, overridden, available);
+    return nullptr;
+}
+
+napi_value take_brightness_request(napi_env env, napi_callback_info)
+{
+    napi_value result = nullptr;
+    napi_create_int32(env, display::take_brightness_request(), &result);
+    return result;
+}
+
+napi_value refresh_shared_drive(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value args[2]{}, result = nullptr;
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    const std::string home = argc == 2 ? text_value(env, args[0]) : "";
+    const std::string path = argc == 2 ? text_value(env, args[1]) : "";
+    napi_get_boolean(env, false, &result);
+    if (home.empty() || home.front() != '/' || (!path.empty() && path.front() != '/')) return result;
+
+    const std::string drive = home + "/shared-drive";
+    if (mkdir(drive.c_str(), 0700) != 0 && errno != EEXIST) return result;
+    const std::string link = drive + "/at";
+    if (path.empty()) {
+        if (unlink(link.c_str()) == 0 || errno == ENOENT) napi_get_boolean(env, true, &result);
+        return result;
+    }
+    char previous[4096];
+    const ssize_t len = readlink(link.c_str(), previous, sizeof previous);
+    if (len >= 0 && std::string_view(previous, len) == path) {
+        napi_get_boolean(env, true, &result);
+        return result;
+    }
+    const std::string next = drive + "/next";
+    unlink(next.c_str());
+    if (symlink(path.c_str(), next.c_str()) == 0 && rename(next.c_str(), link.c_str()) == 0) {
+        napi_get_boolean(env, true, &result);
+    } else {
+        unlink(next.c_str());
+    }
     return result;
 }
 
@@ -537,6 +594,39 @@ napi_value pointer(napi_env env, napi_callback_info info)
         napi_get_value_int32(env, args[1], &y) == napi_ok && napi_get_value_int32(env, args[2], &buttons) == napi_ok)
         display::pointer(std::clamp(x, 0, 10000), std::clamp(y, 0, 10000), buttons & 31);
     return nullptr;
+}
+
+napi_value set_touch_screen(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value arg = nullptr, result = nullptr;
+    bool enabled = false;
+    napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr);
+    const bool sent = argc == 1 && napi_get_value_bool(env, arg, &enabled) == napi_ok &&
+                      display::send_line(enabled ? "U 1" : "U 0");
+    napi_get_boolean(env, sent, &result);
+    return result;
+}
+
+napi_value touch_frame(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value arg = nullptr, result = nullptr;
+    napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr);
+    napi_get_boolean(env, false, &result);
+    uint32_t size = 0;
+    int32_t frame[40];
+    if (argc != 1 || napi_get_array_length(env, arg, &size) != napi_ok || !size || size % 4 || size > 40)
+        return result;
+    for (uint32_t i = 0; i < size; ++i) {
+        napi_value value = nullptr;
+        if (napi_get_element(env, arg, i, &value) != napi_ok || napi_get_value_int32(env, value, &frame[i]) != napi_ok)
+            return result;
+        const int32_t limit = i % 4 == 0 ? 65535 : i % 4 == 3 ? 2 : 10000;
+        if (frame[i] < 0 || frame[i] > limit) return result;
+    }
+    napi_get_boolean(env, display::touch_frame(std::span(frame, size)), &result);
+    return result;
 }
 
 napi_value type_text(napi_env env, napi_callback_info info)
@@ -703,6 +793,9 @@ napi_value setup_exports(napi_env env, napi_value exports)
         {"taskbarMenuButton", nullptr, taskbar_menu_button, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"takeMenuRequest", nullptr, take_menu_request, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setPowerState", nullptr, set_power_state, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setBrightnessStatus", nullptr, set_brightness_status, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"takeBrightnessRequest", nullptr, take_brightness_request, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"refreshSharedDrive", nullptr, refresh_shared_drive, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"presentFrame", nullptr, present_frame, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"onFrameAvailable", nullptr, on_frame_available, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setSurface", nullptr, surface, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -710,6 +803,8 @@ napi_value setup_exports(napi_env env, napi_value exports)
         {"resizeDesktop", nullptr, resize_desktop, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"launch", nullptr, launch, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"pointer", nullptr, pointer, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setTouchScreen", nullptr, set_touch_screen, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"touchFrame", nullptr, touch_frame, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"text", nullptr, type_text, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"textFocus", nullptr, text_focus, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"imeEdit", nullptr, ime_edit, nullptr, nullptr, nullptr, napi_default, nullptr},

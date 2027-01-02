@@ -161,6 +161,14 @@
       "value": "Display"
     },
     {
+      "name": "desktop_output",
+      "value": "Display output"
+    },
+    {
+      "name": "desktop_output_failed",
+      "value": "Could not move Windows to the selected display."
+    },
+    {
       "name": "render_resolution",
       "value": "Rendering resolution"
     },
@@ -171,6 +179,14 @@
     {
       "name": "keep_screen_on",
       "value": "Keep the screen on"
+    },
+    {
+      "name": "native_touch_on",
+      "value": "Enable Windows touch input"
+    },
+    {
+      "name": "native_touch_off",
+      "value": "Disable Windows touch input"
     },
     {
       "name": "touchpad_settings",
