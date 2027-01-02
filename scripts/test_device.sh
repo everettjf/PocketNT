@@ -146,6 +146,7 @@ if command -v zig >/dev/null; then
     guest newapc
     guest apcwaits -lws2_32 -luser32
     guest packetowner -lws2_32
+    guest afdepoll -lws2_32
     guest closedport
     guest auditrights -ladvapi32
     guest routines

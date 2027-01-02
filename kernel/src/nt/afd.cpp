@@ -17,6 +17,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -30,6 +31,7 @@
 #include <functional>
 #include <list>
 #include <map>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -159,8 +161,11 @@ struct Net {
     std::recursive_mutex mu;  // recursive: what is done under it may let go of a file for good, see afd_closed()
     std::list<std::shared_ptr<Request>> requests;
     std::vector<std::weak_ptr<Endpoint>> selects;
-    std::vector<pollfd> fds;             // what the thread is polling
-    std::condition_variable_any polled;  // it no longer is
+    std::unordered_map<int, uint32_t> watched;  // fd -> epoll mask currently registered in epfd
+    bool in_wait = false;                       // true while net_main is inside epoll_wait()
+    uint64_t poll_gen = 0;                      // incremented every time epoll_wait() returns
+    std::condition_variable_any polled;         // woken when epoll_wait() returns
+    int epfd = -1;
     int wake = -1;
     bool started = false;
 };
@@ -368,42 +373,98 @@ void wake_net() {
     if (net().wake >= 0) eventfd_write(net().wake, 1);
 }
 
+static uint32_t to_epoll(short p) {
+    uint32_t ev = 0;
+    if (p & POLLIN) ev |= EPOLLIN;
+    if (p & POLLPRI) ev |= EPOLLPRI;
+    if (p & POLLOUT) ev |= EPOLLOUT;
+#ifdef POLLRDHUP
+    if (p & POLLRDHUP) ev |= EPOLLRDHUP;
+#endif
+    return ev;
+}
+
+static void sync_epoll(Net& n, const std::unordered_map<int, uint32_t>& desired) {
+    for (auto it = n.watched.begin(); it != n.watched.end();) {
+        if (desired.find(it->first) == desired.end()) {
+            ::epoll_ctl(n.epfd, EPOLL_CTL_DEL, it->first, nullptr);
+            it = n.watched.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const auto& [fd, ev] : desired) {
+        epoll_event ee{};
+        ee.events = ev;
+        ee.data.fd = fd;
+        auto it = n.watched.find(fd);
+        if (it == n.watched.end()) {
+            if (::epoll_ctl(n.epfd, EPOLL_CTL_ADD, fd, &ee) == 0 ||
+                (errno == EEXIST && ::epoll_ctl(n.epfd, EPOLL_CTL_MOD, fd, &ee) == 0)) {
+                n.watched[fd] = ev;
+            }
+        } else if (it->second != ev) {
+            if (::epoll_ctl(n.epfd, EPOLL_CTL_MOD, fd, &ee) == 0 ||
+                (errno == ENOENT && ::epoll_ctl(n.epfd, EPOLL_CTL_ADD, fd, &ee) == 0)) {
+                it->second = ev;
+            }
+        }
+    }
+}
+
 void* net_main(void*) {
     Net& n = net();
-    std::vector<pollfd>& fds = n.fds;
+    std::unordered_map<int, uint32_t> desired;
+    epoll_event events[64];
+    std::vector<int> ready_fds;
+    ready_fds.reserve(64);
     for (;;) {
         bool timed = false;
         Clock::time_point next;
         {
             std::lock_guard lk(n.mu);
-            fds.assign(1, pollfd{n.wake, POLLIN, 0});
+            desired.clear();
             for (auto& r : n.requests) {
-                if (r->ep && r->events && r->ep->fd >= 0) fds.push_back({r->ep->fd, r->events, 0});
+                if (r->ep && r->events && r->ep->fd >= 0 && !r->ep->closed)
+                    desired[r->ep->fd] |= to_epoll(r->events);
                 for (auto& [ep, ev] : r->others)
-                    if (short b = poll_bits(*ep, static_cast<u16>(ev))) fds.push_back({ep->fd, b, 0});
+                    if (ep->fd >= 0 && !ep->closed)
+                        if (short b = poll_bits(*ep, static_cast<u16>(ev))) desired[ep->fd] |= to_epoll(b);
                 if (r->timed && (!timed || r->deadline < next)) next = r->deadline, timed = true;
             }
             std::erase_if(n.selects, [](auto& w) { auto e = w.lock(); return !e || !e->mask || e->closed; });
             for (auto& w : n.selects)
                 if (auto e = w.lock())
-                    if (short b = poll_bits(*e, e->mask & ~e->silenced)) fds.push_back({e->fd, b, 0});
+                    if (e->fd >= 0 && !e->closed)
+                        if (short b = poll_bits(*e, e->mask & ~e->silenced)) desired[e->fd] |= to_epoll(b);
+            sync_epoll(n, desired);
+            n.in_wait = true;
         }
         int ms = -1;
         if (timed) {
             auto left = std::chrono::duration_cast<std::chrono::milliseconds>(next - Clock::now()).count();
             ms = static_cast<int>(std::clamp<int64_t>(left + 1, 0, 3600000));
         }
-        int ready = ::poll(fds.data(), fds.size(), ms);
-        bool woken = fds[0].revents != 0;
+        int ready = ::epoll_wait(n.epfd, events, static_cast<int>(std::size(events)), ms);
+        bool woken = false;
+        ready_fds.clear();
+        for (int i = 0; i < ready; ++i) {
+            if (events[i].data.fd == n.wake) woken = true;
+            else ready_fds.push_back(events[i].data.fd);
+        }
         if (woken) {
             eventfd_t v;
             eventfd_read(n.wake, &v);
         }
+        auto is_ready = [&](int fd) {
+            return fd >= 0 && std::find(ready_fds.begin(), ready_fds.end(), fd) != ready_fds.end();
+        };
         bool progress = false;
         std::vector<std::shared_ptr<Request>> gone;  // released outside the lock
         {
             std::lock_guard lk(n.mu);
-            fds.clear();
+            n.in_wait = false;
+            ++n.poll_gen;
             n.polled.notify_all();
             auto now = Clock::now();
             std::vector<std::pair<Endpoint*, short>> blocked;  // requests of one direction keep their order
@@ -414,7 +475,20 @@ void* net_main(void*) {
                 NTSTATUS end = r->ep && r->ep->closed ? S_CANCELLED : r->timed && now >= r->deadline ? st::TIMEOUT : 0;
                 std::pair<Endpoint*, short> key{r->ep.get(), r->events};
                 bool wait = !end && r->ep && r->events && std::find(blocked.begin(), blocked.end(), key) != blocked.end();
-                if (!wait && r->attempt(s, info, end)) {
+                const bool has_fds = (r->ep && r->events && r->ep->fd >= 0) || !r->others.empty();
+                bool relevant = woken || end != 0 || !has_fds;
+                if (!relevant && !wait) {
+                    if (r->ep && is_ready(r->ep->fd)) relevant = true;
+                    else {
+                        for (auto& [ep, ev] : r->others) {
+                            if (is_ready(ep->fd)) {
+                                relevant = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!wait && relevant && r->attempt(s, info, end)) {
                     finish(*r, s, info);
                     gone.push_back(r);
                     it = n.requests.erase(it);
@@ -425,7 +499,8 @@ void* net_main(void*) {
                 ++it;
             }
             for (auto& w : n.selects)
-                if (auto e = w.lock()) progress |= update_select(*e);
+                if (auto e = w.lock())
+                    if (woken || is_ready(e->fd)) progress |= update_select(*e);
         }
         // Something the host calls ready and nobody could use: do not spin on it.
         if (ready > 0 && !woken && !progress) ::usleep(5000);
@@ -436,8 +511,14 @@ void* net_main(void*) {
 void start_net() {  // net().mu held
     Net& n = net();
     if (!n.started) {
-        n.started = true;
+        n.epfd = ::epoll_create1(EPOLL_CLOEXEC);
         n.wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+        if (n.epfd < 0 || n.wake < 0) fatal("cannot start the network thread");
+        epoll_event ee{};
+        ee.events = EPOLLIN;
+        ee.data.fd = n.wake;
+        if (::epoll_ctl(n.epfd, EPOLL_CTL_ADD, n.wake, &ee) != 0) fatal("cannot register network wake fd");
+        n.started = true;
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -1119,9 +1200,14 @@ void afd_close(const std::shared_ptr<File>& f, bool moved) {
         ep.closed = true;
         if (ep.listed >= 0) ep.unlist();
         ep.accepted.swap(accepted);
-        if (n.started) wake_net();
+        if (n.epfd >= 0 && ep.fd >= 0 && n.watched.erase(ep.fd)) {
+            ::epoll_ctl(n.epfd, EPOLL_CTL_DEL, ep.fd, nullptr);
+        }
+        const uint64_t gen = n.poll_gen;
+        const bool was_in_wait = n.in_wait;
+        if (n.started && was_in_wait) wake_net();
         // Linux keeps a socket open while somebody polls it.
-        n.polled.wait(lk, [&] { return std::none_of(n.fds.begin(), n.fds.end(), [&](auto& p) { return p.fd == ep.fd; }); });
+        if (was_in_wait) n.polled.wait(lk, [&] { return !n.in_wait || n.poll_gen != gen; });
     }
     for (auto& [seq, fd] : accepted) ::close(fd);
     // Who still has the endpoint finds a socket that can do nothing under the same number.
