@@ -20,8 +20,8 @@ constexpr u32 kDisabled = 0x80263001, kInvalid = 0x80070057;  // DWM_E_COMPOSITI
 
 u32 dwm_request(u64 data, u32 len) {
     if (len < 4) return kInvalid;
-    // DwmFlush {function, 0}: it returns when the next picture of the desktop is there. Programs take their pace from it. Without the lock,
-    // as the others go on meanwhile.
+    // DwmFlush {function, 0}: it returns when the next picture of the desktop is due, and programs take their pace from it. It waits
+    // without the lock, so that the others go on meanwhile.
     if (*gp<u32>(data) == 0x8000000A) {
         std::this_thread::sleep_for(std::chrono::nanoseconds(picture_time() - display_clock() % picture_time()));
         return 0;

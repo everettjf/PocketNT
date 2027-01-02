@@ -1,2 +1,6 @@
-DwmFlush: 00000000, waited 1
+composition: 00000000, on
+one thread: 00000000, waits
+with work in between: 00000000, waits
+two threads at once: 00000000, waits
+  the other: 00000000, waits
 [exit 0]
