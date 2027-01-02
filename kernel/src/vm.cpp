@@ -67,6 +67,12 @@ void AddressSpace::init() {
 
 void AddressSpace::reload_host_ranges() {
     host_.clear();
+    // Windows dbgcore.dll!MiniDumpWriteDump scans virtual memory in 4 GB windows [start, start + 4 GB]
+    // with an off-by-one loop condition (addr <= end instead of addr < end). When start + 4 GB (e.g.
+    // 0x100020000) falls inside a MEM_COMMIT region, it clamps the chunk size to 0 and loops forever
+    // querying that address. Keeping the first 1 MB above 4 GB out of automatic allocations leaves
+    // start + 4 GB as MEM_FREE so the scan advances past it and completes normally.
+    host_.emplace_back(1ull << 32, (1ull << 32) + (1ull << 20));
     FILE* f = std::fopen("/proc/self/maps", "re");
     if (!f) return;
     char line[512];
