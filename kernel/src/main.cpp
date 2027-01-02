@@ -1,5 +1,6 @@
 // pocketnt: runs a 64-bit Windows program natively on Linux/Android, with this process
 // standing in for the NT kernel.
+#include <sched.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -64,6 +65,25 @@ static bool host_file(const std::string& p) {
     struct stat sb;
     return stat(p.c_str(), &sb) == 0 && S_ISREG(sb.st_mode);
 }
+
+#ifdef __x86_64__
+// Windows is told of as many processors as the container leaves it, and on an x64 computer a program that asks where it is reads the
+// processor itself, which is the computer's: only here does it answer nothing of what the kernel said (nt/process.cpp). So this process
+// goes on as many of them as Windows was told of, and the numbers stay below their count. Elsewhere the phone's scheduler is left be.
+static void keep_to_processors(u32 n) {
+    cpu_set_t allowed, some;
+    if (!n || sched_getaffinity(0, sizeof allowed, &allowed) != 0) return;
+    CPU_ZERO(&some);
+    int beyond = 0;  // processors the computer has that Windows was not told of
+    for (int i = 0; i < CPU_SETSIZE; ++i) {
+        if (!CPU_ISSET(i, &allowed)) continue;
+        if (n) { CPU_SET(i, &some); --n; }  // bionic's CPU_SET is a statement, not an expression
+        else ++beyond;
+    }
+    if (!beyond) return;
+    [[maybe_unused]] const int kept = sched_setaffinity(0, sizeof some, &some);
+}
+#endif
 
 int main(int argc, char** argv) {
     signal(SIGPIPE, SIG_IGN);  // a write to a closed pipe fails with EPIPE (STATUS_PIPE_BROKEN)
@@ -199,6 +219,9 @@ int main(int argc, char** argv) {
     }
 
     g_config.cpus = win32k::session_processors(host_cpu_count());
+#ifdef __x86_64__
+    keep_to_processors(g_config.cpus);
+#endif
 
     if (!child) {
         // The program: a Windows path, a System32 name, or a host file.
