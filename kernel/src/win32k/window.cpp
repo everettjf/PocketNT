@@ -673,8 +673,15 @@ NTSYS(NtUserCreateWindowEx) {
     else w->menu = hmenu;
     if (!w->child() && hmenu) w->f<u64>(wnd::spmenu) = handle_object(hmenu, TYPE_MENU);
     if (exstyle & 0x80000 /*WS_EX_LAYERED*/) w->layered = 0x80;  // shows nothing until it is told how
-    link(w, parent, w->child() ? kBottom : nullptr);
-    if (!w->child()) raise_window(w);
+    const bool defer_link = w->child();
+    u64 parent_hwnd = parent ? parent->hwnd : 0;
+    u64 parent_pwnd = parent ? parent->pwnd : 0;
+    if (defer_link) {
+        set_link(w, wnd::spwndParent, parent);
+    } else {
+        link(w, parent, nullptr);
+        raise_window(w);
+    }
     if (!title.text.empty()) set_window_text(w, title.text);
 
     // Default position and size, for overlapped windows: pop-ups and children get 0. With CW_USEDEFAULT for x, y is a ShowWindow command.
@@ -695,6 +702,48 @@ NTSYS(NtUserCreateWindowEx) {
         if (x == CW_USEDEFAULT) x = y = 0;
         if (cx == CW_USEDEFAULT) cx = cy = 0;
     }
+    const u64 h = w->hwnd;
+    auto check_parent = [&](bool abort_now, bool use_destroy) -> bool {
+        if (!window(h)) return false;
+        if (!defer_link) {
+            if (abort_now) {
+                if (use_destroy) destroy_window(c, w);
+                else bury(w);
+                return false;
+            }
+            return true;
+        }
+        const u64 cur_pwnd = w->f<u64>(wnd::spwndParent);
+        bool valid = true;
+        if (!cur_pwnd) {
+            valid = false;
+        } else if (cur_pwnd == parent_pwnd) {
+            Window* orig = (parent == desktop() || parent == message_root()) ? parent : window(parent_hwnd);
+            if (!orig || orig != parent || orig->dead || orig->destroying) {
+                if (orig && orig == parent && !orig->dead && (w->prev() || w->next() || orig->first_child() == w)) unlink(w);
+                set_link(w, wnd::spwndParent, nullptr);
+                valid = false;
+            }
+        } else {
+            Window* cur_parent = w->parent();
+            if (!cur_parent || cur_parent->dead || cur_parent->destroying ||
+                (cur_parent != desktop() && cur_parent != message_root() && window(cur_parent->hwnd) != cur_parent)) {
+                if (cur_parent && !cur_parent->dead && (w->prev() || w->next() || cur_parent->first_child() == w)) unlink(w);
+                set_link(w, wnd::spwndParent, nullptr);
+                valid = false;
+            } else {
+                parent = cur_parent;
+                parent_hwnd = cur_parent->hwnd;
+                parent_pwnd = cur_pwnd;
+            }
+        }
+        if (!valid || abort_now) {
+            if (use_destroy) destroy_window(c, w);
+            else bury(w);
+            return false;
+        }
+        return true;
+    };
     // The hooks come before any message; MFC and others make the window theirs here.
     if (hooked(c, WH_CBT)) {
         CreateStruct hs{};
@@ -708,16 +757,12 @@ NTSYS(NtUserCreateWindowEx) {
         const bool plain = title.text.empty() || title.text[0] != 0xFFFF;
         hs.lpszName = c.arg(3) && plain ? reinterpret_cast<u64>(title.text.c_str()) : 0;
         hs.lpszClass = c.arg(1) < 0x10000 ? c.arg(1) : reinterpret_cast<u64>(cname.text.c_str());
-        struct { u64 cs, after; } cbt{reinterpret_cast<u64>(&hs), w->child() ? 1ull : 0ull};
-        const u64 made = w->hwnd;
-        if (call_hooks(c, WH_CBT, HCBT_CREATEWND, made, reinterpret_cast<u64>(&cbt))) {
-            if (window(made)) bury(w);
-            return 0;
-        }
-        if (!window(made)) return 0;
+        struct { u64 cs, after; } cbt{reinterpret_cast<u64>(&hs), defer_link ? 1ull : 0ull};
+        const bool rejected = call_hooks(c, WH_CBT, HCBT_CREATEWND, h, reinterpret_cast<u64>(&cbt)) != 0;
+        if (!check_parent(rejected, false)) return 0;
         x = hs.x, y = hs.y, cx = hs.cx, cy = hs.cy;
     }
-    if (!w->child() && ((style & WS_THICKFRAME) || !(style & (WS_POPUP | WS_CHILD)))) {
+    if (!defer_link && ((style & WS_THICKFRAME) || !(style & (WS_POPUP | WS_CHILD)))) {
         w->rect() = Rect{x, y, x + cx, y + cy};
         MinMaxInfo mm = min_max_info(c, w);
         cx = std::max(cx, mm.min_track[0]);
@@ -756,13 +801,11 @@ NTSYS(NtUserCreateWindowEx) {
         convert(cs.lpszName, c.arg(3), title.text, names[0]);
         convert(cs.lpszClass, c.arg(1), cname.text, names[1]);
     }
-    u64 h = w->hwnd;
-    if (!send_struct(c, w, 0x81 /*WM_NCCREATE*/, 0, cs)) {
-        PN_INFO("[win32k] CreateWindowEx: WM_NCCREATE failed for '%s'", narrow(str(k->name)).c_str());
-        if (window(h)) destroy_window(c, w);
-        return 0;
-    }
-    if (!window(h)) return 0;
+    const bool nc_ok = send_struct(c, w, 0x81 /*WM_NCCREATE*/, 0, cs) != 0;
+    if (!nc_ok) PN_INFO("[win32k] CreateWindowEx: WM_NCCREATE failed for '%s'", narrow(str(k->name)).c_str());
+    if (!check_parent(!nc_ok, true)) return 0;
+    if (defer_link && !w->prev() && !w->next() && w->parent() && w->parent()->first_child() != w)
+        link(w, w->parent(), kBottom);
     calc_client(c, w);
     if (static_cast<i64>(send_struct(c, w, 0x01 /*WM_CREATE*/, 0, cs)) == -1) {
         if (window(h)) destroy_window(c, w);
