@@ -50,6 +50,17 @@ void display_init(int w, int h) {
     display().dirty = Rect{0, 0, w, h};
 }
 
+static bool same_place(const Rect& a, const Rect& b) { return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom; }
+
+// A screen that gets smaller for a while (the app in a small window, the phone turned, a game's mode) moves windows, and they return with it,
+// unless somebody has moved them in between.
+static void remember_place(Window* w, i32 screen_w, i32 screen_h, u32 dpi) {
+    if (!w->visible() || (w->style() & (WS_MINIMIZE | WS_MAXIMIZE))) return;
+    if (w->home_w && same_place(w->rect(), w->fitted)) return;
+    w->home = w->fitted = w->rect();
+    w->home_w = screen_w, w->home_h = screen_h, w->home_dpi = dpi;
+}
+
 void resize_screen(i32 w, i32 h, u32 dpi) {
     Display& d = display();
     const bool resized = w != d.w || h != d.h;
@@ -58,11 +69,15 @@ void resize_screen(i32 w, i32 h, u32 dpi) {
     if (!resized && !scaled) return;
     if (scaled) d.dpi = dpi;
     const Rect old{0, 0, d.w, d.h};
+    const bool windows = session_has(SLOT_SHARED) && session_has(SLOT_WINDOWS) && session_has(SLOT_QUEUES);
+    if (windows)
+        for (Window* k = desktop()->first_child(); k; k = k->next())
+            if (!k->server_proc) remember_place(k, d.w, d.h, before);
     d.w = w;
     d.h = h;
     if (resized) paint_background(w, h);
     d.dirty = Rect{0, 0, w, h};
-    if (!session_has(SLOT_SHARED) || !session_has(SLOT_WINDOWS) || !session_has(SLOT_QUEUES)) return;
+    if (!windows) return;
     // What the taskbar takes stays as wide.
     Rect& work = work_area();
     const Rect took{work.left, work.top, old.right - work.right, old.bottom - work.bottom};
@@ -227,6 +242,11 @@ void fit_window(Call& c, Window* w) {
         if (w->dead) return;
     }
     if (!w->visible() || (w->style() & WS_MINIMIZE) || of_shell(w)) return;
+    if (w->home_w == screen_w() && w->home_h == screen_h() && w->home_dpi == system_dpi() && !(w->style() & WS_MAXIMIZE)) {
+        w->home_w = 0;
+        const Rect to = w->home;
+        if (same_place(w->rect(), w->fitted)) return void(set_window_pos(c, w, 0, to.left, to.top, to.width(), to.height(), 0x14));
+    }
     if (fills_screen(w)) return;
     if (w->style() & WS_MAXIMIZE) {
         MinMaxInfo mm = min_max_info(c, w);
@@ -240,6 +260,7 @@ void fit_window(Call& c, Window* w) {
         const i32 y = std::max(work.top, std::min(r.top, work.bottom - r.height()));
         if (x != r.left || y != r.top) set_window_pos(c, w, 0, x, y, 0, 0, 0x15);
     }
+    if (!w->dead && w->home_w) w->fitted = w->rect();
 }
 
 void set_view(Window* w, i32 cx, i32 cy) {

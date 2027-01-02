@@ -86,6 +86,11 @@ struct Window {
     bool tell_size = false;  // WM_SIZE and WM_MOVE are due when it is first shown
     bool thin = false;         // of a program older than Windows Vista: fixed frames have no padding
     u32 previous_dpi = 0;  // before the first scale change still waiting for this thread
+    // Where it was before the screen got another size, and that screen; see resize_screen. `fitted`: where that has put it, as far as it is
+    // still there. No width: it has nowhere to go back to.
+    Rect home, fitted;
+    i32 home_w = 0, home_h = 0;
+    u32 home_dpi = 0;
     // Mouse-in-pointer registration is a window-lifetime contract. Once
     // explicitly registered, a window cannot switch to the opposite policy.
     enum PointerPolicy : u8 { PointerUnset, PointerDisabled, PointerEnabled };
