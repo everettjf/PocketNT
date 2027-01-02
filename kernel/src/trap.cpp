@@ -87,6 +87,13 @@ void take_wrote_code() {
     g_wrote_for_others_any = false;
 }
 
+// The file behind a view has become shorter from outside, or its disk fails. Programs that keep their data in a view handle the exception
+// that Windows has for it, and only that one: the cache of File Explorer's small pictures is among them (#1759).
+bool lost_view(int sig, int code, u64 addr) {
+    MemInfo m{};
+    return sig == SIGBUS && code == BUS_ADRERR && AddressSpace::get().query(align_down(addr, kPage), m) && m.State == MEM_COMMIT && m.Type == MEM_MAPPED;
+}
+
 StackGrowth grow_stack(u64 addr) {
     if (!t_self || !t_self->teb) return StackGrowth::None;
     auto& as = AddressSpace::get();

@@ -188,7 +188,7 @@ if command -v zig >/dev/null; then
     guest menulook -luser32 -lgdi32
     guest openmenu -luser32 -lgdi32
     guest darkmenu -luser32 -lgdi32
-    guest alertend -lsynchronization
+    guest alertend -lapi-ms-win-core-synch-l1-2-0
     guest breakpoint
     guest flush -ldwmapi
     guest linkagain -lntdll
