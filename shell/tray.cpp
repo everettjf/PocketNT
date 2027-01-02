@@ -57,6 +57,7 @@ struct Note {
     HWND window;
     UINT id;
     GUID guid;
+    int seq;  // what the phone knows it by
 };
 static std::vector<Note> g_notes;  // the newest last
 static int g_note_seq;             // to tell the phone which one is dropped
@@ -70,6 +71,7 @@ struct PhoneNote {
 static std::vector<PhoneNote> g_phone;
 static std::vector<RECT> g_phone_rects;  // where each phone card was drawn, for a click
 static std::vector<std::wstring> g_phone_keys;
+static std::vector<std::pair<RECT, size_t>> g_note_x, g_phone_x;  // the dismiss cross on each card
 
 static std::wstring utf8_wide(const char *s, size_t n) {
     const int len = static_cast<int>(strnlen(s, n));
@@ -248,7 +250,7 @@ static void notify(const Icon &i, const wchar_t *title, const wchar_t *text, DWO
     static const PCWSTR kinds[] = {nullptr, IDI_INFORMATION, IDI_WARNING, IDI_ERROR};
     UINT kind = flags & NIIF_ICON_MASK;
     HICON icon = kind == NIIF_USER && balloon ? balloon : kind >= 1 && kind <= 3 ? LoadIconW(nullptr, kinds[kind]) : i.icon;
-    Note n{title, text, {}, CopyIcon(icon ? icon : i.icon), i.window, i.id, i.guid};
+    Note n{title, text, {}, CopyIcon(icon ? icon : i.icon), i.window, i.id, i.guid, ++g_note_seq};
     GetLocalTime(&n.at);
     g_notes.push_back(n);
     g_unread++;
@@ -267,7 +269,7 @@ static void notify(const Icon &i, const wchar_t *title, const wchar_t *text, DWO
     };
     wchar_t owner[64] = L"";
     if (i.window) GetWindowTextW(i.window, owner, 64);
-    const std::wstring what = L"send\t" + std::to_wstring(++g_note_seq) + L"\t" + flat(owner) + L"\t" + flat(n.title) + L"\t" + flat(n.text);
+    const std::wstring what = L"send\t" + std::to_wstring(n.seq) + L"\t" + flat(owner) + L"\t" + flat(n.title) + L"\t" + flat(n.text);
     ui::to_android(L"note", what.c_str());
     taskbar::changed();
 }
@@ -347,6 +349,8 @@ static void draw_list() {
     g_clear_rect = g_notes.empty() && g_phone.empty() ? RECT{} : RECT{wide - px(46), px(10), wide - px(12), px(40)};
     g_phone_rects.clear();
     g_phone_keys.clear();
+    g_note_x.clear();
+    g_phone_x.clear();
     if (g_notes.empty() && g_phone.empty()) {
         c.text(ui::word(ui::Word::NoNotifications), {0, px(44), wide, notif_end - px(8)}, ui::kFaint, ui::font(12), DT_CENTER);
     } else {
@@ -362,9 +366,12 @@ static void draw_list() {
             draw_phone_note(c, n, r);
             wchar_t time[20];
             GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &n.at, nullptr, time, 20);
-            c.text(time, {r.right - px(64), r.top + px(10), r.right - px(12), r.top + px(34)}, ui::kFaint, ui::font(11), DT_RIGHT);
+            c.text(time, {r.right - px(100), r.top + px(10), r.right - px(42), r.top + px(34)}, ui::kFaint, ui::font(11), DT_RIGHT);
+            const RECT xr{r.right - px(40), r.top + px(8), r.right - px(14), r.top + px(34)};
+            c.symbol(0xE711, xr, ui::kFaint, 10);
             g_phone_rects.push_back(r);
             g_phone_keys.push_back(n.key);
+            g_phone_x.push_back({xr, i});
             y = r.bottom + px(8);
         }
         for (size_t i = g_notes.size(); i-- > first;) {
@@ -376,7 +383,10 @@ static void draw_list() {
             draw_note(c, n, r);
             wchar_t time[20];
             GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &n.at, nullptr, time, 20);
-            c.text(time, {r.right - px(64), r.top + px(12), r.right - px(12), r.top + px(36)}, ui::kFaint, ui::font(11), DT_RIGHT);
+            c.text(time, {r.right - px(100), r.top + px(12), r.right - px(42), r.top + px(36)}, ui::kFaint, ui::font(11), DT_RIGHT);
+            const RECT xr{r.right - px(40), r.top + px(8), r.right - px(14), r.top + px(34)};
+            c.symbol(0xE711, xr, ui::kFaint, 10);
+            g_note_x.push_back({xr, i});
             y = r.bottom + px(8);
         }
     }
@@ -521,6 +531,25 @@ static LRESULT CALLBACK list_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_LBUTTONUP: {
+            for (const auto &[r, at] : g_note_x) {
+                if (PtInRect(&r, p) && at < g_notes.size()) {
+                    const std::wstring what = L"drop\t" + std::to_wstring(g_notes[at].seq);
+                    ui::to_android(L"note", what.c_str());
+                    DestroyIcon(g_notes[at].icon);
+                    g_notes.erase(g_notes.begin() + static_cast<std::ptrdiff_t>(at));
+                    draw_list();
+                    return 0;
+                }
+            }
+            for (const auto &[r, at] : g_phone_x) {
+                if (PtInRect(&r, p) && at < g_phone.size()) {
+                    const std::wstring what = L"dismiss\t" + g_phone[at].key;
+                    ui::to_android(L"note", what.c_str());
+                    g_phone.erase(g_phone.begin() + static_cast<std::ptrdiff_t>(at));
+                    draw_list();
+                    return 0;
+                }
+            }
             if (PtInRect(&g_prev_rect, p)) {
                 step_month(-1);
             } else if (PtInRect(&g_next_rect, p)) {
