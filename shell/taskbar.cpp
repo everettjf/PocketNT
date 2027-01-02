@@ -87,8 +87,10 @@ static constexpr wchar_t kAlign[] = L"TaskbarAl", kSmall[] = L"TaskbarSmallIcons
 static constexpr wchar_t kGlom[] = L"TaskbarGlomLevel", kSearchMode[] = L"SearchboxTaskbarMode";
 static constexpr wchar_t kTaskbarPins[] = L"TaskbarPinned", kStartOnBar[] = L"StartMenuOnTaskbar";
 enum class Combine { Always = 0, WhenFull = 1, Never = 2 };
-static bool g_middle, g_small, g_peek_enabled, g_search_box = false, g_start_on_bar;
+enum class Search { Hidden = 0, Icon = 1, Box = 2 };  // SearchboxTaskbarMode, as Windows has it
+static bool g_middle, g_small, g_peek_enabled, g_start_on_bar;
 static Combine g_combine = Combine::WhenFull;
+static Search g_search = Search::Hidden;
 
 bool in_the_middle() { return g_middle; }
 bool start_on_bar() { return g_start_on_bar; }
@@ -112,7 +114,11 @@ static void read_align() {
         g_combine = Combine::WhenFull;
     v = 0;
     size = sizeof v;
-    g_search_box = !RegGetValueW(HKEY_CURRENT_USER, kSearchKey, kSearchMode, RRF_RT_REG_DWORD, nullptr, &v, &size) && v >= 1;
+    g_search = Search::Hidden;
+    if (!RegGetValueW(HKEY_CURRENT_USER, kSearchKey, kSearchMode, RRF_RT_REG_DWORD, nullptr, &v, &size)) {
+        if (v == 1) g_search = Search::Icon;
+        else if (v >= 2) g_search = Search::Box;
+    }
 }
 
 static std::wstring norm_path(const std::wstring &s) {
@@ -322,7 +328,7 @@ static BarLayout compute_layout() {
     RECT all = bar();
     BarLayout l{};
     l.button = px(g_small ? 36 : 46);
-    l.search_w = g_search_box ? px(g_small ? 132 : 168) : 0;
+    l.search_w = g_search == Search::Box ? px(g_small ? 132 : 168) : g_search == Search::Icon ? l.button : 0;
     l.pin_w = px(g_small ? 34 : 42);
     l.end = px(10);
     if (!g_clock_width) measure();
@@ -700,11 +706,16 @@ static void draw(HDC to) {
 
     if (layout.search_w) {
         RECT sr = rect_of(layout, {Part::Search});
-        RECT pill{sr.left + px(4), sr.top + px(g_small ? 4 : 6), sr.right - px(4), sr.bottom - px(g_small ? 4 : 6)};
-        const int rad = (pill.bottom - pill.top) / 2;
-        c.round(pill, rad, g_hover.part == Part::Search ? ui::kHover : ui::kField);
-        c.symbol(0xE721, {pill.left + px(6), pill.top, pill.left + px(28), pill.bottom}, ui::kFaint, g_small ? 11 : 12);
-        c.text(ui::word(ui::Word::SearchHint), {pill.left + px(30), pill.top, pill.right - px(10), pill.bottom}, ui::kFaint, ui::font(g_small ? 11 : 12));
+        if (g_search == Search::Icon) {
+            if (g_hover.part == Part::Search) back(sr, ui::kHover);
+            c.symbol(0xE721, sr, ui::kText, g_small ? 14 : 16);
+        } else {
+            RECT pill{sr.left + px(4), sr.top + px(g_small ? 4 : 6), sr.right - px(4), sr.bottom - px(g_small ? 4 : 6)};
+            const int rad = (pill.bottom - pill.top) / 2;
+            c.round(pill, rad, g_hover.part == Part::Search ? ui::kHover : ui::kField);
+            c.symbol(0xE721, {pill.left + px(6), pill.top, pill.left + px(28), pill.bottom}, ui::kFaint, g_small ? 11 : 12);
+            c.text(ui::word(ui::Word::SearchHint), {pill.left + px(30), pill.top, pill.right - px(10), pill.bottom}, ui::kFaint, ui::font(g_small ? 11 : 12));
+        }
     }
 
     c.symbol(0xE7C4, rect_of(layout, {Part::Tasks}), ui::kText, g_small ? 14 : 16);
@@ -1140,15 +1151,15 @@ static int settings_width() {
 }
 static int settings_height() {
     const RECT work = ui::work_area();
-    return std::min<int>(px(392), work.bottom - work.top - 2 * px(8));
+    return std::min<int>(px(432), work.bottom - work.top - 2 * px(8));
 }
-static int down(int v) { return MulDiv(v, settings_height(), 392); }
+static int down(int v) { return MulDiv(v, settings_height(), 432); }
 
 static RECT settings_row_rect(int row) {
     const int w = settings_width();
     if (row == 0) return {w - px(42), down(8), w - px(12), down(40)};  // close X
-    if (row >= 1 && row <= 5) return {px(12), down(48 + (row - 1) * 40), w - px(12), down(48 + (row - 1) * 40 + 36)};
-    if (row >= 6 && row <= 8) return {px(12), down(284 + (row - 6) * 32), w - px(12), down(284 + (row - 6) * 32 + 30)};
+    if (row >= 1 && row <= 6) return {px(12), down(48 + (row - 1) * 40), w - px(12), down(48 + (row - 1) * 40 + 36)};
+    if (row >= 7 && row <= 9) return {px(12), down(324 + (row - 7) * 32), w - px(12), down(324 + (row - 7) * 32 + 30)};
     return {};
 }
 
@@ -1178,14 +1189,15 @@ static void draw_settings() {
 
     // Toggle rows
     struct ToggleRow { const wchar_t *label; bool on; };
-    const ToggleRow rows[5] = {
-        {text_of(Text::SearchBox), g_search_box},
+    const ToggleRow rows[6] = {
+        {text_of(Text::SearchBox), g_search == Search::Box},
+        {text_of(Text::SearchIcon), g_search == Search::Icon},
         {text_of(Text::Middle), g_middle},
         {text_of(Text::SmallTaskbar), g_small},
         {text_of(Text::PeekDesktop), g_peek_enabled},
         {text_of(Text::StartOnBar), g_start_on_bar},
     };
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 6; ++i) {
         RECT rr = settings_row_rect(i + 1);
         if (g_settings_hover == i + 1) c.round(rr, px(6), ui::kHover);
         c.text(rows[i].label, {rr.left + px(10), rr.top, rr.right - px(60), rr.bottom}, ui::kText, ui::font(12));
@@ -1193,8 +1205,8 @@ static void draw_settings() {
     }
 
     // Divider + Combine taskbar buttons section
-    c.fill({px(14), down(252), w - px(14), down(252) + 1}, ui::kBorder);
-    c.text(text_of(Text::CombineButtons), {px(20), down(256), w - px(20), down(282)}, ui::kFaint, ui::font(11, true));
+    c.fill({px(14), down(292), w - px(14), down(292) + 1}, ui::kBorder);
+    c.text(text_of(Text::CombineButtons), {px(20), down(296), w - px(20), down(322)}, ui::kFaint, ui::font(11, true));
 
     const wchar_t *combines[3] = {
         text_of(Text::CombineAlways),
@@ -1202,9 +1214,9 @@ static void draw_settings() {
         text_of(Text::CombineNever),
     };
     for (int i = 0; i < 3; ++i) {
-        RECT rr = settings_row_rect(6 + i);
+        RECT rr = settings_row_rect(7 + i);
         const bool sel = static_cast<int>(g_combine) == i;
-        if (g_settings_hover == 6 + i) c.round(rr, px(6), ui::kHover);
+        if (g_settings_hover == 7 + i) c.round(rr, px(6), ui::kHover);
         else if (sel) c.round(rr, px(6), ui::kActive, 140);
         int dot = px(14), dx = rr.left + px(10), dy = (rr.top + rr.bottom - dot) / 2;
         c.round({dx, dy, dx + dot, dy + dot}, dot / 2, sel ? ui::kAccent : ui::kBorder);
@@ -1246,7 +1258,7 @@ static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_MOUSEMOVE: {
             int hov = -1;
-            for (int r = 0; r <= 8; ++r) {
+            for (int r = 0; r <= 9; ++r) {
                 RECT rr = settings_row_rect(r);
                 if (PtInRect(&rr, p)) { hov = r; break; }
             }
@@ -1265,26 +1277,33 @@ static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_LBUTTONUP: {
-            for (int r = 0; r <= 8; ++r) {
+            for (int r = 0; r <= 9; ++r) {
                 RECT rr = settings_row_rect(r);
                 if (!PtInRect(&rr, p)) continue;
                 if (r == 0) {
                     hide_settings();
                 } else if (r == 1) {
-                    const DWORD v = g_search_box ? 0 : 2;
+                    const DWORD v = g_search == Search::Box ? 0 : 2;
                     RegSetKeyValueW(HKEY_CURRENT_USER, kSearchKey, kSearchMode, REG_DWORD, &v, sizeof v);
                     read_align();
                     changed();
                     tell_reach();
                     draw_settings();
                 } else if (r == 2) {
+                    const DWORD v = g_search == Search::Icon ? 0 : 1;
+                    RegSetKeyValueW(HKEY_CURRENT_USER, kSearchKey, kSearchMode, REG_DWORD, &v, sizeof v);
+                    read_align();
+                    changed();
+                    tell_reach();
+                    draw_settings();
+                } else if (r == 3) {
                     const DWORD v = !g_middle;
                     RegSetKeyValueW(HKEY_CURRENT_USER, kAdvanced, kAlign, REG_DWORD, &v, sizeof v);
                     read_align();
                     changed();
                     tell_reach();
                     draw_settings();
-                } else if (r == 3) {
+                } else if (r == 4) {
                     const DWORD v = !g_small;
                     RegSetKeyValueW(HKEY_CURRENT_USER, kAdvanced, kSmall, REG_DWORD, &v, sizeof v);
                     read_align();
@@ -1292,19 +1311,19 @@ static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                     changed();
                     tell_reach();
                     draw_settings();
-                } else if (r == 4) {
+                } else if (r == 5) {
                     const DWORD disable = g_peek_enabled ? 1 : 0;
                     RegSetKeyValueW(HKEY_CURRENT_USER, kAdvanced, kNoPeek, REG_DWORD, &disable, sizeof disable);
                     read_align();
                     if (!g_peek_enabled) end_peek();
                     draw_settings();
-                } else if (r == 5) {
+                } else if (r == 6) {
                     const DWORD v = !g_start_on_bar;
                     RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kStartOnBar, REG_DWORD, &v, sizeof v);
                     read_align();
                     draw_settings();
-                } else if (r >= 6 && r <= 8) {
-                    const DWORD v = static_cast<DWORD>(r - 6);
+                } else if (r >= 7 && r <= 9) {
+                    const DWORD v = static_cast<DWORD>(r - 7);
                     RegSetKeyValueW(HKEY_CURRENT_USER, kAdvanced, kGlom, REG_DWORD, &v, sizeof v);
                     read_align();
                     hide_preview();

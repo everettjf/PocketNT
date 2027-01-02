@@ -173,7 +173,7 @@ Start searches: type a program's name, in English or in the language of Windows.
 
 ![The Start menu](../site/static/images/start.jpg)
 
-A right click on the taskbar, or a finger kept on it, opens its menu. *Taskbar settings* there has a search box, *Icons in the middle*, a smaller
+A right click on the taskbar, or a finger kept on it, opens its menu. *Taskbar settings* there has a search box, a search icon only, *Icons in the middle*, a smaller
 taskbar, and says when the buttons of a program's windows become one. *Start menu rests on the taskbar* makes the Start menu touch the taskbar instead
 of floating a little above it. *Peek at desktop* shows the desktop for as long as a mouse is in the taskbar's corner. All of these start off.
 The same click on a program's button pins the program to the taskbar.

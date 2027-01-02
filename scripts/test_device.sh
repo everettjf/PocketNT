@@ -282,6 +282,7 @@ if command -v zig >/dev/null; then
     guest startscale -luser32
     guest iconplaces -luser32 -lshell32 -lole32 -luuid -ladvapi32
     guest bartip -luser32
+    guest searchbar -luser32 -lgdi32 -ladvapi32 -lshell32
     guest awake -lpowrprof
     guest shutdownlevel
     guest firstsetup
@@ -443,6 +444,7 @@ for n in "${names[@]}"; do
         [ "$n" = substitute ] && env+=" POCKETNT_KEYBOARD=00000409,0000042a=00000409"
         [ "$n" = loadlayout ] && env+=" POCKETNT_KEYBOARD=00000409"
         [ "$n" = bartip ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/bartip.in" && adb shell ": > $PNT_DIR/rootfs/t/bartip.in" </dev/null
+        [ "$n" = searchbar ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800"
         [ "$n" = direction ] && env+=" POCKETNT_KEYBOARD=00000409,0000040D,0002040D POCKETNT_INPUT=rootfs/t/input.txt"
         [ "$n" = turned ] && env+=" POCKETNT_DPI=96 POCKETNT_SCREEN_SIZE=1280x800 POCKETNT_INPUT=$PNT_DIR/rootfs/t/turn.in" && adb shell ": > $PNT_DIR/rootfs/t/turn.in" </dev/null
         [ "$n" = networks ] && env+=" POCKETNT_INPUT=$PNT_DIR/rootfs/t/net.in" && adb shell ": > $PNT_DIR/rootfs/t/net.in" </dev/null

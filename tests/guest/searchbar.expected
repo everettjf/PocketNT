@@ -1,0 +1,5 @@
+hidden: beside Start no, further no
+icon: beside Start yes, further no
+box: beside Start yes, further yes
+small icon: beside Start yes, further no
+[exit 0]
