@@ -784,7 +784,7 @@ u32 g_beeps = 0;
 void touch_does(Window* w, u64 hit, i32 x, i32 y) {
     // A finger that moves scrolls, but not where there is something to take hold of.
     // The last one is PocketNT's viewer of pictures, where a swipe is to the next one.
-    static const char16_t* const kHandles[] = {u"msctls_trackbar32", u"SysHeader32", u"ScrollBar", u"SysTabControl32", u"PntPictures"};
+    static const char16_t* const kHandles[] = {u"msctls_trackbar32", u"SysHeader32", u"ScrollBar", u"SysTabControl32", u"PntPictures", u"PntTouchpad", u"PntSearch"};
     bool drag = hit != 1;
     const std::u16string name = w->cls ? str(w->cls->name) : u"";
     for (auto* k : kHandles) drag = drag || name == k;
@@ -805,8 +805,10 @@ void touch_does(Window* w, u64 hit, i32 x, i32 y) {
 bool resolve_mouse(Call& c, Queue& q, Msg& m) {
     m.raw = false;
     if (m.still && (m.x != input_state().x || m.y != input_state().y)) return false;  // the mouse has moved since, and that was told
-    Window* w = q.capture ? window(q.capture) : window_from_point(m.x, m.y);
-    bool captured = q.capture && w;
+    Window* hw = m.hwnd ? window(m.hwnd) : nullptr;
+    const bool vpad = hw && hw->visible() && !hw->destroying && hw->cls && str(hw->cls->name) == u"PntTouchpad";
+    Window* w = vpad ? hw : (q.capture ? window(q.capture) : window_from_point(m.x, m.y));
+    bool captured = vpad || (q.capture && w);
     if (!w) return false;
     if (w->tid != q.tid) {
         if (Queue* o = find_queue(w->tid)) {

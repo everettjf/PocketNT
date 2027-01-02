@@ -3,10 +3,12 @@
 #include "taskbar.hpp"
 #include "files.hpp"
 #include "programs.hpp"
+#include "search.hpp"
 #include "start.hpp"
 #include "status.hpp"
 #include "switcher.hpp"
 #include "texts.hpp"
+#include "tools.hpp"
 #include "tray.hpp"
 #include "wallpaper.hpp"
 
@@ -66,7 +68,7 @@ static int g_preview_close_hot = -1, g_preview_card_hot = -1;
 static int g_preview_anchor_x;
 
 // What is where, from the left; the last ones from the right.
-enum class Part { None, Start, Search, Tasks, Menu, App, Overflow, Tray, Status, Lang, Clock, Desktop };
+enum class Part { None, Start, Search, Tasks, Menu, App, Overflow, Tray, Emoji, Keyboard, Touchpad, Status, Lang, Clock, Desktop };
 struct Place {
     Part part = Part::None;
     int index = 0;
@@ -86,8 +88,11 @@ static constexpr wchar_t kSearchKey[] = L"Software\\Microsoft\\Windows\\CurrentV
 static constexpr wchar_t kAlign[] = L"TaskbarAl", kSmall[] = L"TaskbarSmallIcons", kNoPeek[] = L"DisablePreviewDesktop";
 static constexpr wchar_t kGlom[] = L"TaskbarGlomLevel", kSearchMode[] = L"SearchboxTaskbarMode";
 static constexpr wchar_t kTaskbarPins[] = L"TaskbarPinned", kStartOnBar[] = L"StartMenuOnTaskbar";
+static constexpr wchar_t kShowEmoji[] = L"ShowEmojiIcon", kShowKeyboard[] = L"ShowTouchKeyboard", kShowTouchpad[] = L"ShowVirtualTouchpad";
 enum class Combine { Always = 0, WhenFull = 1, Never = 2 };
-static bool g_middle, g_small, g_peek_enabled, g_search_box = false, g_start_on_bar;
+static bool g_middle, g_small, g_peek_enabled, g_start_on_bar;
+static bool g_show_emoji = false, g_show_keyboard = false, g_show_touchpad = false;
+static int g_search_mode = 0;  // 0: hide, 1: icon only, 2: search box
 static Combine g_combine = Combine::WhenFull;
 
 bool in_the_middle() { return g_middle; }
@@ -112,7 +117,16 @@ static void read_align() {
         g_combine = Combine::WhenFull;
     v = 0;
     size = sizeof v;
-    g_search_box = !RegGetValueW(HKEY_CURRENT_USER, kSearchKey, kSearchMode, RRF_RT_REG_DWORD, nullptr, &v, &size) && v >= 1;
+    if (!RegGetValueW(HKEY_CURRENT_USER, kSearchKey, kSearchMode, RRF_RT_REG_DWORD, nullptr, &v, &size) && v <= 2)
+        g_search_mode = static_cast<int>(v);
+    else
+        g_search_mode = 0;
+    v = 0, size = sizeof v;
+    g_show_emoji = !RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kShowEmoji, RRF_RT_REG_DWORD, nullptr, &v, &size) && v == 1;
+    v = 0, size = sizeof v;
+    g_show_keyboard = !RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kShowKeyboard, RRF_RT_REG_DWORD, nullptr, &v, &size) && v == 1;
+    v = 0, size = sizeof v;
+    g_show_touchpad = !RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kShowTouchpad, RRF_RT_REG_DWORD, nullptr, &v, &size) && v == 1;
 }
 
 static std::wstring norm_path(const std::wstring &s) {
@@ -314,6 +328,7 @@ struct Slot {
 struct BarLayout {
     int first = 0, right = 0;
     int button = 0, search_w = 0, pin_w = 0, end = 0, clock = 0, icon = 0, status_w = 0, lang_w = 0, tray = 0, arrow = 0;
+    int emoji_w = 0, kb_w = 0, pad_w = 0;
     status::Room status = status::Room::Some;
     std::vector<Slot> slots;
 };
@@ -322,25 +337,29 @@ static BarLayout compute_layout() {
     RECT all = bar();
     BarLayout l{};
     l.button = px(g_small ? 36 : 46);
-    l.search_w = g_search_box ? px(g_small ? 132 : 168) : 0;
+    l.search_w = g_search_mode == 2 ? px(g_small ? 132 : 168) : (g_search_mode == 1 ? l.button : 0);
     l.pin_w = px(g_small ? 34 : 42);
     l.end = px(10);
     if (!g_clock_width) measure();
     l.clock = g_clock_width;
     l.icon = px(g_small ? 26 : 30);
     l.tray = tray::on_bar() * l.icon;
+    l.emoji_w = g_show_emoji ? l.icon : 0;
+    l.kb_w = g_show_keyboard ? l.icon : 0;
+    l.pad_w = g_show_touchpad ? l.icon : 0;
     l.lang_w = g_lang_width;
+    const int tools_w = l.emoji_w + l.kb_w + l.pad_w;
     // On a phone that is held upright the windows need the room more than the numbers, and where things are shown large there is hardly any.
     const int wide = all.right - 2 * g_edge;
     if (wide >= px(600)) l.status = status::Room::Much;
-    const auto left = [&] { return wide - 3 * l.button - l.search_w - l.end - l.clock - status::width(l.status) - l.lang_w - l.tray; };  // for the windows
-    if (left() < px(100)) l.search_w = 0;
+    const auto left = [&] { return wide - 3 * l.button - l.search_w - l.end - l.clock - status::width(l.status) - l.lang_w - tools_w - l.tray; };  // for the windows
+    if (left() < px(100) && g_search_mode == 2) l.search_w = l.button;
     if (left() < px(60)) l.status = status::Room::Little;
     if (left() < px(60)) l.button = px(36);
     l.status_w = status::width(l.status);
     all.right -= g_edge;
     l.arrow = tray::count() > tray::on_bar() ? l.icon : 0;
-    l.right = all.right - l.end - l.clock - l.status_w - l.lang_w - l.tray - l.arrow - px(4);
+    l.right = all.right - l.end - l.clock - l.status_w - l.lang_w - tools_w - l.tray - l.arrow - px(4);
     l.first = g_edge;
 
     const int left_fixed = 3 * l.button + l.search_w;
@@ -472,9 +491,25 @@ static RECT rect_of(const BarLayout &l, Place p) {
         case Part::Clock: return {right_edge - l.end - l.clock, 0, right_edge - l.end, all.bottom};
         case Part::Status: return {right_edge - l.end - l.clock - l.status_w, 0, right_edge - l.end - l.clock, all.bottom};
         case Part::Lang: return {right_edge - l.end - l.clock - l.status_w - l.lang_w, 0, right_edge - l.end - l.clock - l.status_w, all.bottom};
-        case Part::Overflow: return {right_edge - l.end - l.clock - l.status_w - l.lang_w - l.tray - l.arrow, 0, right_edge - l.end - l.clock - l.status_w - l.lang_w - l.tray, all.bottom};
+        case Part::Touchpad: {
+            int x1 = right_edge - l.end - l.clock - l.status_w - l.lang_w;
+            return l.pad_w ? RECT{x1 - l.pad_w, 0, x1, all.bottom} : RECT{};
+        }
+        case Part::Keyboard: {
+            int x1 = right_edge - l.end - l.clock - l.status_w - l.lang_w - l.pad_w;
+            return l.kb_w ? RECT{x1 - l.kb_w, 0, x1, all.bottom} : RECT{};
+        }
+        case Part::Emoji: {
+            int x1 = right_edge - l.end - l.clock - l.status_w - l.lang_w - l.pad_w - l.kb_w;
+            return l.emoji_w ? RECT{x1 - l.emoji_w, 0, x1, all.bottom} : RECT{};
+        }
+        case Part::Overflow: {
+            int tools_w = l.pad_w + l.kb_w + l.emoji_w;
+            return {right_edge - l.end - l.clock - l.status_w - l.lang_w - tools_w - l.tray - l.arrow, 0, right_edge - l.end - l.clock - l.status_w - l.lang_w - tools_w - l.tray, all.bottom};
+        }
         case Part::Tray: {
-            int x = right_edge - l.end - l.clock - l.status_w - l.lang_w - l.tray + p.index * l.icon;
+            int tools_w = l.pad_w + l.kb_w + l.emoji_w;
+            int x = right_edge - l.end - l.clock - l.status_w - l.lang_w - tools_w - l.tray + p.index * l.icon;
             return {x, 0, x + l.icon, all.bottom};
         }
         default: return {};
@@ -490,7 +525,7 @@ static Place place_at(int x) {
         RECT r = rect_of(l, p);
         return x >= r.left && x < r.right;
     };
-    for (Part p : {Part::Start, Part::Search, Part::Tasks, Part::Menu, Part::Desktop, Part::Clock, Part::Lang, Part::Status, Part::Overflow})
+    for (Part p : {Part::Start, Part::Search, Part::Tasks, Part::Menu, Part::Desktop, Part::Clock, Part::Lang, Part::Touchpad, Part::Keyboard, Part::Emoji, Part::Status, Part::Overflow})
         if (in({p})) return {p};
     for (int i = 0; i < tray::on_bar(); i++)
         if (in({Part::Tray, i})) return {Part::Tray, i};
@@ -698,11 +733,17 @@ static void draw(HDC to) {
 
     if (layout.search_w) {
         RECT sr = rect_of(layout, {Part::Search});
-        RECT pill{sr.left + px(4), sr.top + px(g_small ? 4 : 6), sr.right - px(4), sr.bottom - px(g_small ? 4 : 6)};
-        const int rad = (pill.bottom - pill.top) / 2;
-        c.round(pill, rad, g_hover.part == Part::Search ? ui::kHover : ui::kField);
-        c.symbol(0xE721, {pill.left + px(6), pill.top, pill.left + px(28), pill.bottom}, ui::kFaint, g_small ? 11 : 12);
-        c.text(ui::word(ui::Word::SearchHint), {pill.left + px(30), pill.top, pill.right - px(10), pill.bottom}, ui::kFaint, ui::font(g_small ? 11 : 12));
+        if (g_search_mode == 2 && layout.search_w > layout.button) {
+            RECT pill{sr.left + px(4), sr.top + px(g_small ? 4 : 6), sr.right - px(4), sr.bottom - px(g_small ? 4 : 6)};
+            const int rad = (pill.bottom - pill.top) / 2;
+            c.round(pill, rad, search::shown() ? ui::kActive : (g_hover.part == Part::Search ? ui::kHover : ui::kField));
+            c.symbol(0xE721, {pill.left + px(6), pill.top, pill.left + px(28), pill.bottom}, search::shown() ? ui::kAccent : ui::kFaint, g_small ? 11 : 12);
+            c.text(ui::word(ui::Word::SearchHint), {pill.left + px(30), pill.top, pill.right - px(10), pill.bottom}, ui::kFaint, ui::font(g_small ? 11 : 12));
+        } else {
+            if (search::shown()) back(sr, ui::kActive);
+            else if (g_hover.part == Part::Search) back(sr, ui::kHover);
+            c.symbol(0xE721, sr, search::shown() ? ui::kAccent : ui::kText, g_small ? 14 : 16);
+        }
     }
 
     c.symbol(0xE7C4, rect_of(layout, {Part::Tasks}), ui::kText, g_small ? 14 : 16);
@@ -760,6 +801,20 @@ static void draw(HDC to) {
         RECT r = rect_of(layout, {Part::Tray, i});
         int side = px(16);
         c.icon(tray::icon(i), (r.left + r.right - side) / 2, (r.bottom - side) / 2, side);
+    }
+    if (layout.emoji_w) {
+        RECT r = rect_of(layout, {Part::Emoji});
+        if (tools::emoji_shown()) back(r, ui::kActive);
+        c.symbol(0xE76E, r, tools::emoji_shown() ? ui::kAccent : ui::kText, 14);
+    }
+    if (layout.kb_w) {
+        RECT r = rect_of(layout, {Part::Keyboard});
+        c.symbol(0xE765, r, ui::kText, 14);
+    }
+    if (layout.pad_w) {
+        RECT r = rect_of(layout, {Part::Touchpad});
+        if (tools::touchpad_shown()) back(r, ui::kActive);
+        c.symbol(0xEFA5, r, tools::touchpad_shown() ? ui::kAccent : ui::kText, 14);
     }
 
     status::draw(c, rect_of(layout, {Part::Status}), g_hover.part == Part::Status, layout.status);
@@ -993,6 +1048,9 @@ static void show_tip_here() {
         case Part::Desktop: lstrcpynW(text, ui::word(ui::Word::ShowDesktop), 128); break;
         case Part::Overflow: lstrcpynW(text, ui::word(ui::Word::HiddenIcons), 128); break;
         case Part::Tray: lstrcpynW(text, tray::tip(g_hover.index), 128); break;
+        case Part::Emoji: lstrcpynW(text, text_of(Text::EmojiPanel), 128); break;
+        case Part::Keyboard: lstrcpynW(text, text_of(Text::TouchKeyboard), 128); break;
+        case Part::Touchpad: lstrcpynW(text, text_of(Text::VirtualTouchpad), 128); break;
         case Part::Status: status::tip(text, 128); break;
         case Part::Clock: GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_LONGDATE, nullptr, nullptr, text, 128, nullptr); break;
         default: break;
@@ -1019,7 +1077,7 @@ void show_tip(const wchar_t *text, int middle, int bottom) {
     RECT all;
     GetWindowRect(g_window, &all);
     c.show(g_tip, std::clamp<int>(middle - w / 2, all.left + px(4), all.right - w - px(4)), bottom - h - px(6));
-    ShowWindow(g_tip, SW_SHOWNOACTIVATE);
+    SetWindowPos(g_tip, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
 void hide_tip() { ShowWindow(g_tip, SW_HIDE); }
@@ -1138,15 +1196,15 @@ static int settings_width() {
 }
 static int settings_height() {
     const RECT work = ui::work_area();
-    return std::min<int>(px(392), work.bottom - work.top - 2 * px(8));
+    return std::min<int>(px(520), work.bottom - work.top - 2 * px(8));
 }
-static int down(int v) { return MulDiv(v, settings_height(), 392); }
+static int down(int v) { return MulDiv(v, settings_height(), 520); }
 
 static RECT settings_row_rect(int row) {
     const int w = settings_width();
     if (row == 0) return {w - px(42), down(8), w - px(12), down(40)};  // close X
-    if (row >= 1 && row <= 5) return {px(12), down(48 + (row - 1) * 40), w - px(12), down(48 + (row - 1) * 40 + 36)};
-    if (row >= 6 && row <= 8) return {px(12), down(284 + (row - 6) * 32), w - px(12), down(284 + (row - 6) * 32 + 30)};
+    if (row >= 1 && row <= 8) return {px(12), down(48 + (row - 1) * 40), w - px(12), down(48 + (row - 1) * 40 + 36)};
+    if (row >= 9 && row <= 11) return {px(12), down(404 + (row - 9) * 32), w - px(12), down(404 + (row - 9) * 32 + 30)};
     return {};
 }
 
@@ -1175,15 +1233,20 @@ static void draw_settings() {
     c.fill({0, down(44), w, down(44) + 1}, ui::kBorder);
 
     // Toggle rows
+    static const Text kSearchLbl[3] = {Text::SearchHide, Text::SearchIconOnly, Text::SearchBox};
+    std::wstring search_label = std::wstring(text_of(Text::SearchMode)) + L": " + text_of(kSearchLbl[std::clamp(g_search_mode, 0, 2)]);
     struct ToggleRow { const wchar_t *label; bool on; };
-    const ToggleRow rows[5] = {
-        {text_of(Text::SearchBox), g_search_box},
+    const ToggleRow rows[8] = {
+        {search_label.c_str(), g_search_mode != 0},
         {text_of(Text::Middle), g_middle},
         {text_of(Text::SmallTaskbar), g_small},
         {text_of(Text::PeekDesktop), g_peek_enabled},
         {text_of(Text::StartOnBar), g_start_on_bar},
+        {text_of(Text::EmojiPanel), g_show_emoji},
+        {text_of(Text::TouchKeyboard), g_show_keyboard},
+        {text_of(Text::VirtualTouchpad), g_show_touchpad},
     };
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 8; ++i) {
         RECT rr = settings_row_rect(i + 1);
         if (g_settings_hover == i + 1) c.round(rr, px(6), ui::kHover);
         c.text(rows[i].label, {rr.left + px(10), rr.top, rr.right - px(60), rr.bottom}, ui::kText, ui::font(12));
@@ -1191,8 +1254,8 @@ static void draw_settings() {
     }
 
     // Divider + Combine taskbar buttons section
-    c.fill({px(14), down(252), w - px(14), down(252) + 1}, ui::kBorder);
-    c.text(text_of(Text::CombineButtons), {px(20), down(256), w - px(20), down(282)}, ui::kFaint, ui::font(11, true));
+    c.fill({px(14), down(372), w - px(14), down(372) + 1}, ui::kBorder);
+    c.text(text_of(Text::CombineButtons), {px(20), down(376), w - px(20), down(402)}, ui::kFaint, ui::font(11, true));
 
     const wchar_t *combines[3] = {
         text_of(Text::CombineAlways),
@@ -1200,9 +1263,9 @@ static void draw_settings() {
         text_of(Text::CombineNever),
     };
     for (int i = 0; i < 3; ++i) {
-        RECT rr = settings_row_rect(6 + i);
+        RECT rr = settings_row_rect(9 + i);
         const bool sel = static_cast<int>(g_combine) == i;
-        if (g_settings_hover == 6 + i) c.round(rr, px(6), ui::kHover);
+        if (g_settings_hover == 9 + i) c.round(rr, px(6), ui::kHover);
         else if (sel) c.round(rr, px(6), ui::kActive, 140);
         int dot = px(14), dx = rr.left + px(10), dy = (rr.top + rr.bottom - dot) / 2;
         c.round({dx, dy, dx + dot, dy + dot}, dot / 2, sel ? ui::kAccent : ui::kBorder);
@@ -1233,6 +1296,8 @@ static void show_settings() {
     SetForegroundWindow(g_settings);
 }
 
+void open_settings() { show_settings(); }
+
 static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     const POINT p = Canvas::pointer(w, lp);
     switch (msg) {
@@ -1244,7 +1309,7 @@ static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_MOUSEMOVE: {
             int hov = -1;
-            for (int r = 0; r <= 8; ++r) {
+            for (int r = 0; r <= 11; ++r) {
                 RECT rr = settings_row_rect(r);
                 if (PtInRect(&rr, p)) { hov = r; break; }
             }
@@ -1263,13 +1328,13 @@ static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_LBUTTONUP: {
-            for (int r = 0; r <= 8; ++r) {
+            for (int r = 0; r <= 11; ++r) {
                 RECT rr = settings_row_rect(r);
                 if (!PtInRect(&rr, p)) continue;
                 if (r == 0) {
                     hide_settings();
                 } else if (r == 1) {
-                    const DWORD v = g_search_box ? 0 : 2;
+                    const DWORD v = static_cast<DWORD>((g_search_mode + 1) % 3);
                     RegSetKeyValueW(HKEY_CURRENT_USER, kSearchKey, kSearchMode, REG_DWORD, &v, sizeof v);
                     read_align();
                     changed();
@@ -1301,8 +1366,26 @@ static LRESULT CALLBACK settings_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                     RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kStartOnBar, REG_DWORD, &v, sizeof v);
                     read_align();
                     draw_settings();
-                } else if (r >= 6 && r <= 8) {
-                    const DWORD v = static_cast<DWORD>(r - 6);
+                } else if (r == 6) {
+                    const DWORD v = !g_show_emoji;
+                    RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kShowEmoji, REG_DWORD, &v, sizeof v);
+                    read_align();
+                    changed();
+                    draw_settings();
+                } else if (r == 7) {
+                    const DWORD v = !g_show_keyboard;
+                    RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kShowKeyboard, REG_DWORD, &v, sizeof v);
+                    read_align();
+                    changed();
+                    draw_settings();
+                } else if (r == 8) {
+                    const DWORD v = !g_show_touchpad;
+                    RegSetKeyValueW(HKEY_CURRENT_USER, ui::kKey, kShowTouchpad, REG_DWORD, &v, sizeof v);
+                    read_align();
+                    changed();
+                    draw_settings();
+                } else if (r >= 9 && r <= 11) {
+                    const DWORD v = static_cast<DWORD>(r - 9);
                     RegSetKeyValueW(HKEY_CURRENT_USER, kAdvanced, kGlom, REG_DWORD, &v, sizeof v);
                     read_align();
                     hide_preview();
@@ -1436,8 +1519,8 @@ static void language_menu(POINT at) {
 struct Key { UINT modifiers, vk; };
 static const Key kKeys[] = {
     {MOD_ALT, VK_TAB}, {MOD_ALT | MOD_SHIFT, VK_TAB}, {MOD_WIN, VK_TAB}, {MOD_WIN, 'E'}, {MOD_WIN, 'R'}, {MOD_WIN, 'D'},
-    {MOD_WIN, 'M'}, {MOD_WIN, 'S'}, {MOD_WIN, 'N'}, {MOD_WIN, 'A'}, {MOD_WIN, VK_LEFT}, {MOD_WIN, VK_RIGHT}, {MOD_WIN, VK_UP},
-    {MOD_WIN, VK_DOWN}, {MOD_CONTROL | MOD_SHIFT, VK_ESCAPE},
+    {MOD_WIN, 'M'}, {MOD_WIN, 'S'}, {MOD_WIN, 'N'}, {MOD_WIN, 'A'}, {MOD_WIN, VK_OEM_PERIOD}, {MOD_WIN, VK_OEM_1},
+    {MOD_WIN, VK_LEFT}, {MOD_WIN, VK_RIGHT}, {MOD_WIN, VK_UP}, {MOD_WIN, VK_DOWN}, {MOD_CONTROL | MOD_SHIFT, VK_ESCAPE},
     {MOD_WIN | MOD_CONTROL, 'D'}, {MOD_WIN | MOD_CONTROL, VK_LEFT}, {MOD_WIN | MOD_CONTROL, VK_RIGHT}, {MOD_WIN | MOD_CONTROL, VK_F4},
 };
 
@@ -1456,9 +1539,11 @@ static void key(const Key &k) {
         case 'R': ui::run_dialog(g_window); break;
         case 'D':
         case 'M': show_desktop(); break;
-        case 'S': start::toggle(); break;
+        case 'S': search::toggle(); break;
         case 'N': tray::toggle_list(); break;
         case 'A': status::toggle(); break;
+        case VK_OEM_PERIOD:
+        case VK_OEM_1: tools::toggle_emoji(); break;
         case VK_ESCAPE: ui::open(L"taskmgr.exe"); break;
         default: snap(k.vk);
     }
@@ -1467,8 +1552,8 @@ static void key(const Key &k) {
 static void click(Place p, POINT at) {
     hide_preview();
     switch (p.part) {
-        case Part::Start:
-        case Part::Search: start::toggle(); break;
+        case Part::Start: start::toggle(); break;
+        case Part::Search: search::toggle(); break;
         case Part::Tasks: switcher::toggle(); break;
         case Part::Menu: ui::to_android(L"menu", L""); break;
         case Part::App: {
@@ -1503,6 +1588,12 @@ static void click(Place p, POINT at) {
         case Part::Clock: tray::toggle_list(); break;
         case Part::Overflow: tray::toggle_overflow(); break;
         case Part::Tray: tray::mouse(p.index, WM_LBUTTONUP, at); break;
+        case Part::Emoji: tools::toggle_emoji(); break;
+        case Part::Keyboard:
+            if (status::has_android()) ui::to_android(L"keyboard", L"");
+            else ui::open(L"osk.exe");
+            break;
+        case Part::Touchpad: tools::toggle_touchpad(); break;
         default: break;
     }
     changed();
@@ -1544,8 +1635,10 @@ static void close_popup() {
     HWND front = GetForegroundWindow();
     if (GetWindowThreadProcessId(front, nullptr) == GetCurrentThreadId()) SendMessageW(front, WM_ACTIVATE, WA_INACTIVE, 0);
     start::hide();  // while the desktop starts, it would come to the front again
+    search::hide();
     status::hide();
     switcher::hide();
+    tools::hide_emoji();
     hide_preview();
     hide_settings();
 }
@@ -1555,9 +1648,11 @@ static void fit_popups() {
     GUITHREADINFO ours{sizeof ours};
     if (GetGUIThreadInfo(GetCurrentThreadId(), &ours) && ours.hwndMenuOwner) EndMenu();  // a menu of ours would stay where it is; EndMenu() ends anybody's
     start::fit();
+    search::fit();
     switcher::fit();
     tray::fit();
     status::fit();
+    tools::fit();
     hide_preview();
     draw_settings();
 }
@@ -1773,6 +1868,8 @@ static DWORD WINAPI run(void *) {
         status::init();
         switcher::init();
         start::init();
+        search::init();
+        tools::init();
         g_shell_hook = RegisterWindowMessageW(L"SHELLHOOK");
         RegisterShellHookWindow(g_window);
         for (int i = 0; i < static_cast<int>(ARRAYSIZE(kKeys)); i++)

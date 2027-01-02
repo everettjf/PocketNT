@@ -744,6 +744,77 @@ void look_under_mouse() {
 
 namespace {
 
+bool is_virtual_pad(Window* w) {
+    return w && w->cls && str(w->cls->name) == u"PntTouchpad";
+}
+
+u64 g_pad_hwnd = 0;
+u64 g_pad_last_hwnd = 0;
+u32 g_pad_buttons = 0;
+
+u64 pad_mouse_keys(u32 b) {
+    const u32 m = key_modifiers();
+    return (b & 3) | ((b & 4) ? 0x10 : 0) | ((b & 0x18) << 2) | ((m & 1) ? 4 : 0) | ((m & 2) ? 8 : 0);
+}
+
+// Physical touch/mouse on the floating Virtual Touchpad must never hijack an open context menu's
+// capture or pollute global cursor/button state (otherwise SendInput moves would look like LMB-drag
+// and touching the pad would immediately dismiss TrackPopupMenu).
+bool handle_virtual_pad_mouse(i32 x, i32 y, u32 buttons, const i32* moved) {
+    Input& in = input_state();
+    if (moved && in.warped && now_ms() - in.warped < 1000) x = in.x + moved[0], y = in.y + moved[1];
+    x = std::clamp(x, 0, screen_w() - 1);
+    y = std::clamp(y, 0, screen_h() - 1);
+    Window* latched = g_pad_hwnd ? window(g_pad_hwnd) : nullptr;
+    if (latched && (!latched->visible() || latched->destroying || !is_virtual_pad(latched))) {
+        latched = nullptr;
+        g_pad_hwnd = 0;
+        g_pad_buttons = 0;
+    }
+    Window* over = latched ? latched : window_from_point(x, y);
+    if (!latched && !is_virtual_pad(over)) {
+        g_pad_last_hwnd = 0;
+        g_pad_buttons = 0;
+        return false;
+    }
+    Window* pw = latched ? latched : over;
+    g_pad_last_hwnd = pw->hwnd;
+    if (buttons && !g_pad_hwnd) g_pad_hwnd = pw->hwnd;
+    in.touch_x = x;
+    in.touch_y = y;
+    in.touch = 2;
+    display().ev.notify_all();
+    if (pw->tid) {
+        Queue& q = queue_of(pw->tid);
+        const u64 mk = pad_mouse_keys(buttons);
+        auto send = [&](u32 msg, u32 which = 0) {
+            if (msg == 0x200 && !q.input.empty() && q.input.back().raw &&
+                q.input.back().message == 0x200 && q.input.back().hwnd == pw->hwnd) {
+                Msg& m = q.input.back();
+                m.x = x;
+                m.y = y;
+                m.wParam = mk;
+                return;
+            }
+            q.input.push_back(Msg{pw->hwnd, msg, mk | (u64(which) << 16), 0, static_cast<u32>(now_ms()), x, y, true});
+            q.notify(msg == 0x200 ? 0x2 : 0x4);
+        };
+        static const struct { u32 bit, down, which; } kBtns[] = {
+            {1, 0x201, 0}, {2, 0x204, 0}, {4, 0x207, 0}, {8, 0x20B, 1}, {16, 0x20B, 2}};
+        const u32 old = g_pad_buttons;
+        bool any = false;
+        for (const auto& b : kBtns) {
+            if (!((buttons ^ old) & b.bit)) continue;
+            any = true;
+            send((buttons & b.bit) ? b.down : b.down + 1, b.which);
+        }
+        if (!any) send(0x200);
+    }
+    g_pad_buttons = buttons;
+    if (!buttons) g_pad_hwnd = 0;
+    return true;
+}
+
 void pointer(i32 x, i32 y, u32 buttons, const i32* moved = nullptr) {
     Input& in = input_state();
     const i32 dx = moved ? moved[0] : x - in.said_x, dy = moved ? moved[1] : y - in.said_y;
@@ -767,6 +838,9 @@ void pointer(i32 x, i32 y, u32 buttons, const i32* moved = nullptr) {
         in.touch = 2;
     }
     if (!w || !w->tid) return;
+    // Physical input for PntTouchpad is handled directly in handle_virtual_pad_mouse(); never feed
+    // the pad's own SendInput cursor moves back into it when the virtual cursor passes over the pad.
+    if (is_virtual_pad(w)) return;
     Queue& q = queue_of(w->tid);
     q.hover_due = now_ms() + q.hover_time;
     // The thread that gets it finds out what part of which window it is (message.cpp).
@@ -846,6 +920,7 @@ bool hook_mouse(LlMouse m, const Injected* by) {
 
 // What came from the mouse: a hook sees a move, and each button, by itself.
 void mouse_came(i32 x, i32 y, u32 buttons, const i32* moved, const Injected* by = nullptr) {
+    if (!by && handle_virtual_pad_mouse(x, y, buttons, moved)) return;
     Input& in = input_state();
     const u32 changed = buttons ^ in.told_buttons;
     in.told_buttons = buttons;
@@ -868,6 +943,17 @@ void mouse_came(i32 x, i32 y, u32 buttons, const i32* moved, const Injected* by 
 }
 
 void wheel_came(i32 delta, bool sideways, const Injected* by = nullptr) {
+    if (!by && g_pad_last_hwnd) {
+        if (Window* pw = window(g_pad_last_hwnd); pw && pw->visible() && !pw->destroying && is_virtual_pad(pw) && pw->tid) {
+            const u64 wp = (u64(u32(delta) & 0xFFFF) << 16) | pad_mouse_keys(g_pad_buttons);
+            const Rect& r = pw->rect();
+            const i32 cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+            const u64 lp = u64(u32(cx) & 0xFFFF) | (u64(u32(cy) & 0xFFFF) << 16);
+            post_input(pw, sideways ? 0x20E /*WM_MOUSEHWHEEL*/ : 0x20A /*WM_MOUSEWHEEL*/, wp, lp);
+            return;
+        }
+        g_pad_last_hwnd = 0;
+    }
     LlMouse m;
     m.msg = sideways ? 0x20E : 0x20A;
     m.data = (u32(delta) & 0xFFFF) << 16;

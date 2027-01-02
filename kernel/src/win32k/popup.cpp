@@ -675,7 +675,10 @@ struct Tracker {
                 break;
             }
             if (m.message >= 0x200 && m.message <= 0x20A) {
-                if (m.message == 0x20A) {
+                Window* tw = m.hwnd ? window(m.hwnd) : nullptr;
+                if (tw && tw->cls && str(tw->cls->name) == u"PntTouchpad") {
+                    dispatch(c, m);
+                } else if (m.message == 0x20A) {
                     if (!levels.empty()) scroll_by(levels.back(), -static_cast<i16>(m.wParam >> 16) * dp(kRow) * 3 / 120);
                 } else {
                     mouse(m);

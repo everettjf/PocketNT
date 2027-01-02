@@ -1207,6 +1207,8 @@ int width(Room room) {
     return w;
 }
 
+bool has_android() { return g_now.android_valid; }
+
 void draw(Canvas &c, const RECT &r, bool hover, Room room) {
     if (g_shown || hover) {
         c.round({r.left + px(2), r.top + px(3), r.right - px(2), r.bottom - px(3)}, px(4),
