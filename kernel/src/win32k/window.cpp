@@ -222,6 +222,7 @@ void bury(Window* w) {
     set_link(w, wnd::spwndParent, nullptr);
     set_link(w, wnd::spwndOwner, nullptr);
     handle_free(h);
+    clipboard_window_gone(h);
     scroll_forget(h);
     w->cls->windows--;
     if (w->surf) shm_free(reinterpret_cast<u64>(w->surf));
@@ -647,7 +648,7 @@ NTSYS(NtUserCreateWindowEx) {
         exstyle |= 0x400000 /*WS_EX_LAYOUTRTL*/;
     }
     w->has_sysmenu = style & WS_SYSMENU;
-    w->exstyle() = exstyle;
+    w->exstyle() = exstyle | (owner ? owner->exstyle() & WS_EX_TOPMOST : 0);
     w->f<u64>(wnd::hModule) = hinst;
     set_link(w, wnd::spwndOwner, owner);
     if (parent == desktop()) w->program = sstr(process().image_path);
@@ -984,6 +985,8 @@ void destroy_window(Call& c, Window* w) {
             else set_link(o, wnd::spwndOwner, nullptr);
         }
     }
+    clipboard_render_all(c, w);  // before WM_DESTROY, in which programs free what they would supply
+    if (w->dead) return;
     w->telling = true;
     send_message(c, w, 0x02 /*WM_DESTROY*/, 0, 0);
     if (w->dead) return;
@@ -1077,6 +1080,13 @@ static void activate_shown(Call& c, Window* w) {
 
 constexpr i32 kMinimizedWidth = 160, kMinimizedHeight = 28;  // at 96 DPI
 
+// The taskbar learns which program hid it: another one is in its place for as long as that runs, and it may take a while to have a window.
+static void note_hider(Window* w) {
+    u16 atom = 0;
+    if (!w || !w->visible() || !w->cls || str(w->cls->name) != u"Shell_TrayWnd" || w->pid == static_cast<u32>(process().pid)) return;
+    if (nt_success(atom_add(global_atoms(), u"PocketNT.HiddenBy", atom))) w->props[atom] = static_cast<u32>(process().pid);
+}
+
 bool set_window_pos(Call& c, Window* w, u64 hafter, i32 x, i32 y, i32 cx, i32 cy, u32 flags) {
     if (!w || w == state().desktop || w->dead) return false;
     if ((flags & SWP_ASYNCWINDOWPOS) && leave_to_thread(c, w, Sent::Place, flags, hafter, Rect{x, y, x + cx, y + cy})) return true;
@@ -1125,8 +1135,8 @@ bool set_window_pos(Call& c, Window* w, u64 hafter, i32 x, i32 y, i32 cx, i32 cy
         Window* p = w->parent();
         i32 special = static_cast<i32>(hafter);
         if (top && special >= -2 && special <= 0) {
-            if (special == -1) w->exstyle() |= WS_EX_TOPMOST;
-            if (special == -2) w->exstyle() &= ~WS_EX_TOPMOST;
+            for (Window* k = special ? p->first_child() : nullptr; k; k = k->next())  // what belongs to it goes along
+                if (owned_by(k, w)) k->exstyle() = special == -1 ? k->exstyle() | WS_EX_TOPMOST : k->exstyle() & ~WS_EX_TOPMOST;
             raise_window(w);
         } else {
             Window* after = special == 1 ? kBottom : special <= 0 ? nullptr : window(hafter);
@@ -1141,7 +1151,7 @@ bool set_window_pos(Call& c, Window* w, u64 hafter, i32 x, i32 y, i32 cx, i32 cy
     }
     bool shown = w->visible();
     if (flags & 0x40 /*SWP_SHOWWINDOW*/) w->style() |= WS_VISIBLE;
-    if (flags & 0x80 /*SWP_HIDEWINDOW*/) w->style() &= ~WS_VISIBLE;
+    if (flags & 0x80 /*SWP_HIDEWINDOW*/) note_hider(w), w->style() &= ~WS_VISIBLE;
     if (shown != w->visible()) shell_event(shown ? kShellDestroyed : kShellCreated, w);
     Rect nr = from_parent(w, Rect{x, y, x + cx, y + cy});
     bool moved = nr.left != before.left || nr.top != before.top;
@@ -1198,6 +1208,8 @@ bool set_window_pos(Call& c, Window* w, u64 hafter, i32 x, i32 y, i32 cx, i32 cy
     if (moved || sized || frame || reordered || (flags & 0xC0 /*SWP_SHOWWINDOW, SWP_HIDEWINDOW*/))
         send_struct(c, w, 0x47 /*WM_WINDOWPOSCHANGED*/, 0, wp);
     if (w->dead) return false;
+    if (was_visible != now_visible) window_event(now_visible ? EVENT_SHOW : EVENT_HIDE, h);
+    if (now_visible && (moved || sized || client_sized || client_moved)) window_event(EVENT_LOCATION, h);
     if (top && was_visible && !now_visible && queue_of(w->tid).active == h) activate_next(&c, w);
     return !w->dead;
 }
@@ -1361,6 +1373,7 @@ bool show_window(Call& c, Window* w, u32 cmd) {
 }
 
 void show_window_async(Call& c, Window* w, u32 cmd) {
+    if (cmd == 0) note_hider(w);
     if (!leave_to_thread(c, w, Sent::Show, cmd)) show_window(c, w, cmd);
 }
 

@@ -1280,20 +1280,21 @@ static void on_stop(int, siginfo_t*, void* ucv) {
     if (t_self && t_self->control.load()) obey(t_self, uc), to_emulator(uc);
 }
 
-// ---- seccomp ------------------------------------------------------------------------------
-
+void handle_signal(int sig, void (*handler)(int, siginfo_t*, void*), int flags) {
+    struct sigaction sa{};
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER | flags;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_sigaction = handler;
+    sigaction(sig, &sa, nullptr);
+}
 
 // Without the handler the question where a thread is would end its process.
 void trap_report_init() {
-    struct sigaction sa{};
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER | SA_RESTART;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_sigaction = [](int, siginfo_t*, void* uc) {
+    handle_signal(SIGUSR2, [](int, siginfo_t*, void* uc) {
         int e = errno;
         log_own_stack(static_cast<ucontext_t*>(uc));
         errno = e;
-    };
-    sigaction(SIGUSR2, &sa, nullptr);
+    }, SA_RESTART);
 }
 
 void trap_init(std::vector<std::pair<u64, u64>> host_executable) {

@@ -19,7 +19,7 @@ constexpr u32 FILE_DELETE_ON_CLOSE = 0x1000;
 constexpr u32 FILE_OPEN_FOR_BACKUP_INTENT = 0x4000;
 constexpr u32 FILE_OPEN_REPARSE_POINT = 0x200000;
 
-enum class Device : u8 { Disk, Null, Pipe, Console, Random, Ksec, Afd, Nsi, Mount, CmApi, CmNotify, DevQuery, Pcw, ConDrv, Sound, Camera, Capture, Android, Mmcss, Redirector, Filters, Pad, Packets };
+enum class Device : u8 { Disk, Null, Pipe, Console, Random, Ksec, Afd, Nsi, Mount, CmApi, CmNotify, DevQuery, Pcw, ConDrv, Sound, Camera, Capture, Android, Mmcss, Redirector, Filters, Pad, Packets, Wmi };
 
 enum class Account : u8;
 struct Call;
@@ -68,10 +68,10 @@ struct File : Object {
     bool shared() const override { return wait_on != nullptr || Object::shared(); }
 
     std::mutex mu;
-    int append_fd = -1;  // Lazily opened under mu, or fd itself if opened to append only.
     // The current offset is the host descriptor's, which duplicates share, in other processes too.
     u64 pos() const { off_t p = ::lseek(fd, 0, SEEK_CUR); return p < 0 ? 0 : static_cast<u64>(p); }
     void set_pos(u64 p) { ::lseek(fd, static_cast<off_t>(p), SEEK_SET); }
+    int append_fd = -1;  // under mu: where writes to the end of the file go (nt/file.cpp), fd itself or an open file of its own
 
     // Byte ranges locked through this handle (nt/lock.cpp).
     struct Locked { u64 at, len; bool exclusive; };

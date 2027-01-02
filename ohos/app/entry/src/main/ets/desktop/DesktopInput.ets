@@ -75,6 +75,7 @@ export class DesktopInput {
   private width: number = 1;
   private height: number = 1;
   private buttons: number = 0;
+  private tapTimer: number = -1;
   private cursorX: number = 5000;
   private cursorY: number = 5000;
   private touchpadEnabled: boolean = false;
@@ -109,7 +110,8 @@ export class DesktopInput {
       this.buttons = mask;
       this.sendCursor();
       this.cursorChanged(this.cursorX, this.cursorY, true);
-    }, (vertical: number, horizontal: number) => this.sendTouchScroll(vertical, horizontal), () => this.resetScroll());
+    }, (mask: number) => this.tap(mask),
+    (vertical: number, horizontal: number) => this.sendTouchScroll(vertical, horizontal), () => this.resetScroll());
   }
 
   resize(width: number, height: number): void {
@@ -131,6 +133,7 @@ export class DesktopInput {
 
   release(): void {
     this.gamepads.release();
+    this.finishTap();
     this.touchpad.cancel();
     for (const key of this.heldKeys) {
       nt.key(key, false);
@@ -157,6 +160,22 @@ export class DesktopInput {
 
   private sendCursor(): void {
     nt.pointer(Math.round(this.cursorX), Math.round(this.cursorY), this.buttons);
+  }
+
+  private tap(mask: number): void {
+    this.finishTap();
+    this.buttons = mask;
+    this.sendCursor();
+    // Games that poll buttons once per frame need to see the press.
+    this.tapTimer = setTimeout(() => this.finishTap(), 45);
+  }
+
+  private finishTap(): void {
+    if (this.tapTimer === -1) return;
+    clearTimeout(this.tapTimer);
+    this.tapTimer = -1;
+    this.buttons = 0;
+    this.sendCursor();
   }
 
   private sendScroll(verticalDelta: number, horizontalDelta: number): void {
@@ -230,6 +249,7 @@ export class DesktopInput {
       this.release();
       return;
     }
+    if (event.type === TouchType.Down) this.finishTap();
     if (this.touchpadEnabled && event.sourceTool !== SourceTool.Pen && this.finger === -1) {
       if (event.type === TouchType.Down && !this.touchpad.inUse() && !this.buttons) {
         this.activate();
@@ -297,10 +317,8 @@ export class DesktopInput {
       this.buttons = up ? 0 : 1;
       this.sendPointer(point.x, point.y);
     } else if (up) {
-      this.buttons = event.timestamp - this.touchDownTime >= TOUCH_LONG_PRESS_NS ? 2 : 1;
       this.sendPointer(this.touchOriginX, this.touchOriginY);
-      this.buttons = 0;
-      this.sendPointer(this.touchOriginX, this.touchOriginY);
+      this.tap(event.timestamp - this.touchDownTime >= TOUCH_LONG_PRESS_NS ? 2 : 1);
     }
     if (up) {
       this.finger = -1;
@@ -312,6 +330,7 @@ export class DesktopInput {
     if (this.finger !== -1) {
       return;
     }
+    this.finishTap();
     if (event.action === MouseAction.Press) {
       if (this.touchpadEnabled) this.touchpad.cancel(true);
       this.activate();

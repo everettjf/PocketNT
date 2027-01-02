@@ -16,6 +16,7 @@
 //                     a 2                                    a program uses the camera: camera permission is needed
 //                     y <0|1>                                whether a program needs the screen to stay on
 //                     s <verb> <path or address>             Android is to open or share a file
+//                     s carried <number> [<effect>]          pntshell.exe carry holds the files and waits for the left button; DROPEFFECT_* here
 //                     x <restart>                            the session has ended
 //   from it:          input lines (input.cpp), and
 //                     z <width> <height> [dpi]             desktop pixels and optional live scale
@@ -527,6 +528,14 @@ void blend_window(Window* w, const Rect& r0) {
 // What DirectComposition shows on top of a window and the windows in it.
 void lay_over(Window* w, const Rect& r) { lay_over(w, r, frame_pixels(), g_to.w, 0, 0); }
 
+static void blend_layer(Window* w, const Rect& r) {
+    if (!w->has_shape) return blend_window(w, r);
+    for (const Rect& piece : window_extent(w)) {
+        const Rect part = intersect(r, piece);
+        if (!part.empty()) blend_window(w, part);
+    }
+}
+
 // A window without a bitmap of its own that has layers: from the lowest child to the highest, each with its picture and its visuals.
 void show_layers(Window* w, const Rect& r0) {
     const Rect r = intersect(r0, w->client());
@@ -545,7 +554,7 @@ void show_layers(Window* w, const Rect& r0) {
                 Window* c = put[j];
                 if (c->layer()) {
                     if ((c->exstyle() & 0x80000) && !(c->layered & 8) && !shells_own(c)) continue;  // not told how to look yet
-                    if (c->surf) blend_window(c, r);
+                    if (c->surf) blend_layer(c, r);
                 }
                 lay_over(c, r);
             }
@@ -554,7 +563,7 @@ void show_layers(Window* w, const Rect& r0) {
         if (k->layer()) {
             // A layer that is not WS_EX_LAYERED is another program's window on the desktop; it has a picture as it is.
             if ((k->exstyle() & 0x80000) && !(k->layered & 8) && !shells_own(k)) continue;  // not told how to look yet
-            if (k->surf) blend_window(k, r);
+            if (k->surf) blend_layer(k, r);
         }
         lay_over(k, r);
     }

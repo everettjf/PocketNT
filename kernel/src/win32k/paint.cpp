@@ -459,10 +459,10 @@ NTSYS(NtUserUpdateWindow) {
     return 1;
 }
 
-void lay_over(Window* w, const Rect& r0, u32* to, i32 pitch, i32 left, i32 top) {
+static void lay_over_rect(Window* w, const Rect& r0, u32* to, i32 pitch, i32 left, i32 top) {
     const Rect at = w->client(), r = intersect(r0, at);
     if (r.empty() || !w->visible()) return;
-    if (w->over)
+    if (w->over && r.left < at.left + w->over_w)
         for (i32 y = r.top; y < std::min(r.bottom, at.top + w->over_h); ++y) {
             const u32* from = w->over + size_t(y - at.top) * w->over_w + (r.left - at.left);
             over_row(to + size_t(y - top) * pitch + (r.left - left), from, std::min(r.right, at.left + w->over_w) - r.left);
@@ -470,6 +470,15 @@ void lay_over(Window* w, const Rect& r0, u32* to, i32 pitch, i32 left, i32 top) 
     std::vector<Window*> kids;
     for (Window* k = w->first_child(); k; k = k->next()) kids.push_back(k);
     for (size_t i = kids.size(); i-- > 0;) lay_over(kids[i], r, to, pitch, left, top);
+}
+
+// Clip the whole subtree, including child visuals, to the window's visible pieces.
+void lay_over(Window* w, const Rect& r, u32* to, i32 pitch, i32 left, i32 top) {
+    if (!w->has_shape) return lay_over_rect(w, r, to, pitch, left, top);
+    for (const Rect& piece : window_extent(w)) {
+        const Rect part = intersect(r, piece);
+        if (!part.empty()) lay_over_rect(w, part, to, pitch, left, top);
+    }
 }
 
 // The program of w, which may be another one, paints all of it again, and the windows in it; this waits for that, however long it takes.

@@ -767,7 +767,9 @@ NTSTATUS AddressSpace::map_view(u64& base, u64 size, u32 type, u32 prot, int fd,
         // An x64 program has its DLLs far from what it allocates, as on Windows. x64 compilers first try addresses of 32 bits
         // relative to the code. .NET's gives that up for good when it fails once, which is to be early: that it fails first
         // in a dynamic method, late, makes .NET crash when the method is freed.
-        u64 low = ec_view() && type == MEM_IMAGE && !zero_bits ? 0x3000000000 : 0;
+        // They are below the system's DLLs: .NET's garbage collector wants 256 GB in one piece as it starts. With 39 bits that is only above these,
+        // and what Android puts at the end, at another address each time, left less than that in one of six starts when x64 DLLs were there, too.
+        u64 low = ec_view() && type == MEM_IMAGE && !zero_bits ? 0x1000000000 : 0;
 #ifdef __OHOS__
         // A 39-bit native child already has host mappings near the top.
         // Keeping relocatable x64 DLLs in the upper quarter leaves room

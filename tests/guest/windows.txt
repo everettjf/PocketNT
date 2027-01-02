@@ -5,6 +5,7 @@ crashlog      is about PocketNT's own list of crashes
 captured      nobody is at the keyboard of GitHub's Windows, and its mouse does not move
 clip          nobody is at the keyboard of GitHub's Windows, and its mouse does not move
 closing       nobody is at the keyboard of GitHub's Windows, and its mouse does not move
+dragtaken     nobody is at the keyboard of GitHub's Windows, and its mouse does not move
 handover      nobody is at the keyboard of GitHub's Windows, and its mouse does not move
 hotkeys       nobody is at the keyboard of GitHub's Windows, and its mouse does not move
 hung          nobody is at the keyboard of GitHub's Windows, and its mouse does not move
@@ -41,6 +42,7 @@ siblings      its screen cannot be read where our tests look, or shows other thi
 textscale     its screen cannot be read where our tests look, or shows other things
 themedbars    its screen cannot be read where our tests look, or shows other things
 vk_draw       its screen cannot be read where our tests look, or shows other things
+outputdup     its screen cannot be read where our tests look, or shows other things
 vk_objects    its screen cannot be read where our tests look, or shows other things
 windowshape   its screen cannot be read where our tests look, or shows other things
 barscale      about PocketNT's own desktop or its drivers

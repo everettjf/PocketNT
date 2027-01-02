@@ -45,6 +45,7 @@ struct Object {
     u64 locked = 0;            // of one: which Lock the last of it was
     bool monitored = false;    // a fence: calls give an array with its values
     u32 pending = 0;  // of a context: work given to WARP's threads that is not done
+    i32 in_process_priority = 0;  // D3DKMT: 0 (normal), 1 (preferred within this process); with g_mu held
     bool queued = false;     // a context of the later driver model, with
     std::deque<Work> work;
     std::vector<u32> parts;  // of a resource: its allocations
@@ -79,6 +80,10 @@ u64 crossing_of(u32 allocation);  // the address of its Exchange, or 0
 
 // DirectDraw with a palette has written to the surface that is shown, and says so: it is seen now. False if there is none.
 bool show_palette_surface(Call& c);
+
+bool is_adapter(u32 h);  // does this handle name one?
+// A texture of desktop duplication (dxgk_dupl.cpp).
+bool duplicate_frame(const std::shared_ptr<Object>& mutex, u64 key, i64 left, NTSTATUS& s);
 
 // The adapter that the display is on: its name, and what it is called below ROOT.
 std::pair<std::u16string, std::u16string> shown_adapter();

@@ -31,13 +31,15 @@ export class DesktopTouchpad {
   private contacts: number = 0;
   private readonly move: (dx: number, dy: number) => void;
   private readonly button: (mask: number) => void;
+  private readonly tap: (mask: number) => void;
   private readonly scroll: (vertical: number, horizontal: number) => void;
   private readonly resetScroll: () => void;
 
-  constructor(move: (dx: number, dy: number) => void, button: (mask: number) => void,
+  constructor(move: (dx: number, dy: number) => void, button: (mask: number) => void, tap: (mask: number) => void,
     scroll: (vertical: number, horizontal: number) => void, resetScroll: () => void) {
     this.move = move;
     this.button = button;
+    this.tap = tap;
     this.scroll = scroll;
     this.resetScroll = resetScroll;
   }
@@ -157,8 +159,7 @@ export class DesktopTouchpad {
       this.previousTap = undefined;
     } else {
       const left = time - finger.time < LONG_PRESS_NS;
-      this.button(left ? 1 : 2);
-      this.button(0);
+      this.tap(left ? 1 : 2);
       this.previousTap = left && !this.dragArmed ? { id: finger.id, x: finger.x, y: finger.y, time: time } : undefined;
     }
     this.dragging = false;

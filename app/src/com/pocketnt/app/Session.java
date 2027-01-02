@@ -19,8 +19,11 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.provider.Settings;
 import android.util.Log;
 import android.widget.Toast;
@@ -154,6 +157,7 @@ final class Session implements Link.Listener {
         shared = null;
         sendClipboard();
         watchNetwork();
+        watchCards();
         if (!watchingBattery) {
             app.registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             watchingBattery = true;
@@ -253,6 +257,20 @@ final class Session implements Link.Listener {
 
     private final Runnable tellNetwork = this::networkIsNew;
     private ConnectivityManager.NetworkCallback network;
+    private Object cards;  // a StorageManager.StorageVolumeCallback, which Android 10 does not have
+
+    /** Cards and USB drives that come and go while Windows runs. */
+    private void watchCards() {
+        if (Build.VERSION.SDK_INT < 30 || cards != null) return;
+        StorageManager.StorageVolumeCallback seen = new StorageManager.StorageVolumeCallback() {
+            @Override
+            public void onStateChanged(StorageVolume volume) {
+                new Thread(kernel::cardsChanged, "pocketnt-cards").start();
+            }
+        };
+        app.getSystemService(StorageManager.class).registerStorageVolumeCallback(app.getMainExecutor(), seen);
+        cards = seen;
+    }
 
     private void watchNetwork() {
         main.removeCallbacks(tellNetwork);
@@ -285,6 +303,8 @@ final class Session implements Link.Listener {
     private void ended() {
         if (network != null) app.getSystemService(ConnectivityManager.class).unregisterNetworkCallback(network);
         network = null;
+        if (cards != null) app.getSystemService(StorageManager.class).unregisterStorageVolumeCallback((StorageManager.StorageVolumeCallback) cards);
+        cards = null;
         sleep.ended();
         external.stopMonitoring();
         phoneStatus.stopMonitoring();
@@ -494,7 +514,12 @@ final class Session implements Link.Listener {
 
     @Override
     public void onFrame(Bitmap frame) {
-        if (external.isActive()) external.onFrame(frame);
+        onFrame(frame, null);
+    }
+
+    @Override
+    public void onFrame(Bitmap frame, Rect changed) {
+        if (external.isActive()) external.onFrame(frame, changed);
         MainActivity d = desktop;
         if (d != null) d.onFrame(frame);
     }

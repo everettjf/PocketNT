@@ -35,7 +35,9 @@ static void usage() {
                  "usage: pocketnt [options] PROGRAM [ARGS...]\n"
                  "  --root DIR     Windows root directory (contains Windows\\System32); drive C:\n"
                  "  --drive D=DIR[=LABEL]  another drive\n"
+                 "  --card F=DIR   a drive for cards that come and go: DIR/at is a link to the card's folder, DIR/label its name\n"
                  "  --iso FILE     mount this image as a persistent optical drive\n"
+                 "  --usb-drive E=SOCKET   mount a physical USB optical drive via Android bridge\n"
                  "  --cwd PATH     current directory (default C:\\Users\\user)\n"
                  "  --acp N        ANSI code page (default: detected)\n"
                  "  --log FILE     write the kernel log to FILE\n"
@@ -84,7 +86,7 @@ int pocketnt_main(int argc, char** argv, bool worker) {
             child = true;
             continue;
         }
-        if ((a == "--root" || a == "--drive" || a == "--usb-drive" || a == "--acp" || a == "--log") && i + 1 < argc) {
+        if ((a == "--root" || a == "--drive" || a == "--card" || a == "--usb-drive" || a == "--acp" || a == "--log") && i + 1 < argc) {
             kernel_args.push_back(a);
             kernel_args.push_back(argv[i + 1]);
         } else if (a == "--console" || a == "--no-console" || a == "-v" || a == "-vv" || a == "-vvv") {
@@ -94,6 +96,9 @@ int pocketnt_main(int argc, char** argv, bool worker) {
         else if (a == "--drive" && i + 1 < argc) {
             if (!add_drive(argv[++i])) usage();
         } else if (a == "--iso" && i + 1 < argc) iso = argv[++i];
+        else if (a == "--card" && i + 1 < argc) {
+            if (!add_card(argv[++i])) usage();
+        }
         else if (a == "--usb-drive" && i + 1 < argc) {
             const std::string spec = argv[++i];
             if (spec.size() >= 3 && spec[1] == '=') usb_drive_socket = spec.substr(2);
@@ -248,8 +253,9 @@ int pocketnt_main(int argc, char** argv, bool worker) {
 #ifdef __OHOS__
     trap_init(std::move(host_executable));  // before any Windows code is mapped
 #else
-    trap_init();
+    trap_init();  // before any Windows code is mapped
 #endif
+    cards_may_go();
     host_setup.finish();
     worker_init.finish();
     boot(spec);

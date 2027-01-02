@@ -19,6 +19,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -92,6 +93,22 @@ bool add_drive(const std::string& spec, bool optical) {
     }
     g_volumes.insert(g_volumes.end() - 1, v);  // Z: has everything, and comes last
     return true;
+}
+
+bool add_card(const std::string& spec) {
+    if (spec.find('=', 2) != std::string::npos || !add_drive(spec)) return false;
+    Volume& v = g_volumes[g_volumes.size() - 2];
+    v.card = v.host;
+    v.host += "/at/.";  // with the dot, the drive is the folder and not a link to it
+    return true;
+}
+
+std::u16string Volume::label_now() const {
+    if (card.empty()) return label;
+    std::ifstream in(card + "/label");
+    std::string line;
+    std::getline(in, line);
+    return widen(line);
 }
 
 const Volume* volume_of(const std::string& host) {
@@ -347,7 +364,9 @@ static Listing* directory_listing(const std::string& dir, const char* path, cons
         l.dev = sb.st_dev;
         l.ino = sb.st_ino;
         l.changed = sb.st_mtim;
-        l.settled = (now.tv_sec - sb.st_mtim.tv_sec) * 1000000000ll + now.tv_nsec - sb.st_mtim.tv_nsec > 50000000;
+        // FAT counts a directory's time in steps of two seconds, and the first one of a stick has none at all.
+        const long long wait = sb.st_mtim.tv_nsec ? 50000000 : 2050000000;
+        l.settled = sb.st_mtim.tv_sec > 0 && (now.tv_sec - sb.st_mtim.tv_sec) * 1000000000ll + now.tv_nsec - sb.st_mtim.tv_nsec > wait;
         const auto expected = static_cast<size_t>(std::clamp<off_t>(sb.st_size / 48, 0, 8192));
         if (!l.read(path, expected)) {
             unwatch(l);
@@ -401,7 +420,7 @@ std::shared_ptr<const DirectoryNames> cached_directory_names(const std::string& 
 }
 
 static bool device_name(const std::u16string& name, std::u16string& dev) {
-    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSound", u"PntCamera", u"PntCapture", u"PntAndroid", u"FltMgr", u"WFPDev", u"NXTIPSECDevice", u"IPSECDOSPDevice", u"MPSDevice", u"WfpAle"};
+    static const char16_t* devs[] = {u"NUL", u"CON", u"CONIN$", u"CONOUT$", u"CONERR$", u"Nsi", u"MountPointManager", u"PntSound", u"PntCamera", u"PntCapture", u"PntAndroid", u"FltMgr", u"WMIDataDevice", u"WMIAdminDevice", u"WFPDev", u"NXTIPSECDevice", u"IPSECDOSPDevice", u"MPSDevice", u"WfpAle"};
     for (auto* d : devs) {
         if (ieq(name, d)) {
             dev = d;

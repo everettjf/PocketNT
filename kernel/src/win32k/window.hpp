@@ -86,6 +86,10 @@ struct Window {
     bool tell_size = false;  // WM_SIZE and WM_MOVE are due when it is first shown
     bool thin = false;         // of a program older than Windows Vista: fixed frames have no padding
     u32 previous_dpi = 0;  // before the first scale change still waiting for this thread
+    // Mouse-in-pointer registration is a window-lifetime contract. Once
+    // explicitly registered, a window cannot switch to the opposite policy.
+    enum PointerPolicy : u8 { PointerUnset, PointerDisabled, PointerEnabled };
+    PointerPolicy pointer_policy = PointerUnset;
     bool server_proc = false;  // messages are handled by the kernel (menus)
     bool frame_ours = true;    // WM_NCPAINT came to us; otherwise uxtheme draws the frame, but for the scroll bars
     bool nc_active = false;    // the caption shows the window as active
@@ -102,11 +106,13 @@ struct Window {
     // DwmEnableBlurBehindWindow: what is behind it shows through as its picture has it, whose colours are multiplied by alpha. Not
     // through the frame, and not where it has glass.
     bool sheer = false;
+    bool gives_picture = false;  // DWMWA_HAS_ICONIC_BITMAP: the program has pictures of it for the taskbar
     bool by_alpha() const { return sheer && !glass; }
     u64 menu = 0;              // HMENU of a top-level window
     u64 sysmenu = 0;           // its copy of the system menu, once asked for
     bool has_sysmenu = false;  // it was made with WS_SYSMENU: the menu stays when the style goes, and says whether it can be closed
     smap<u16, u64> props;
+    u32 help_id = 0;           // SetWindowContextHelpId
     u64 owndc = 0;             // the DC of a CS_OWNDC window
     u64 icon = 0, icon_small = 0;  // WM_SETICON
     // Placement: where a minimized or maximized window goes back to.
@@ -245,6 +251,7 @@ struct Msg {
     i32 x = 0, y = 0;
     bool raw = false;  // a mouse event whose window part (hit test) is still to be asked
     bool still = false;  // not the user has moved the mouse, but the windows under it (look_under_mouse) or a program (mouse_put)
+    bool pointer_delivery = false;  // genuine queue input translated for the receiver, never a posted message
 };
 
 struct Timer {
@@ -538,6 +545,14 @@ u32 thread_layout(u32 tid);        // effective KLID of the thread, including it
 void set_key(u8* keys, u8 vk, bool down);
 void cursor_pos(i32& x, i32& y);
 void set_cursor_pos(i32 x, i32 y);
+// The pointer's picture for programs that draw it themselves, as DXGI_OUTDUPL_POINTER_SHAPE_INFO has it.
+struct PointerShape {
+    u32 type = 0;  // 1: two masks with a bit for each pixel, 2: BGRA
+    u32 width = 0, height = 0, pitch = 0;
+    i32 hot_x = 0, hot_y = 0;
+    std::vector<u8> bits;
+};
+bool pointer_shape_of(u64 cursor, PointerShape& p);  // with the user lock held
 Rect cursor_clip();                  // where the mouse can go: the screen, if no program says less
 void keep_in_clip(i32& x, i32& y);
 u64 mouse_keys();  // MK_* of the buttons and modifiers
@@ -719,7 +734,7 @@ private:
 };
 bool has_text_caret(u64 hwnd);
 u64 text_focus(bool& password);  // focused text control, if any
-u32 clipboard_sequence();
+u32 clipboard_sequence();  // for the outside: another number when new text or a new picture has come
 u32 clipboard_format(const std::u16string& name);  // atom.cpp
 std::string clipboard_image();
 void clipboard_set_image(const std::string& line);
@@ -731,6 +746,9 @@ bool paste_clipboard_text(const std::u16string& text);
 #endif
 std::u16string clipboard_unescape(std::string_view text, bool files = false);
 void clipboard_set_files(const std::u16string& paths);  // one on each line
+void clipboard_render_all(Call& c, Window* w);  // w is about to go: if the clipboard is its own, it is asked for what it only offered
+void clipboard_owner_gone(u64 hwnd);            // the clipboard is nobody's now, and what was not supplied is no longer there
+void clipboard_window_gone(u64 hwnd);           // the same, and it is no longer open for that window
 void clipboard_gone(u32 pid);
 void cursors_gone(u32 pid);
 void menus_gone(u32 pid);

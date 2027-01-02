@@ -185,6 +185,7 @@ NTSTATUS close_handle(u64 h, bool moved) {
     // What waits on the file ends now: once this returns, the program may use the memory for something else.
     if (e.obj && e.obj->type == ObjType::File && static_cast<File*>(e.obj.get())->sock && !handles().holds(e.obj.get()))
         afd_close(std::static_pointer_cast<File>(e.obj), moved);
+    if (e.obj && e.obj->type == ObjType::IoCompletion) iocp_closed(e.obj.get());
     return s;
 }
 
