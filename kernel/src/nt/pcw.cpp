@@ -204,9 +204,9 @@ std::string collect(Query& q) {
             valid_mask = (1ull << 1) | (1ull << 2) | (1ull << 3);
             u64 vals[4] = {};
             for (const auto& p : win32k::gpu_stats_snapshot()) {
-                vals[1] += p.dedicated_bytes;
-                vals[2] += p.shared_bytes;
-                vals[3] += p.committed_bytes;
+                vals[1] += p.committed_bytes;  // Total Committed (10018)
+                vals[2] += p.dedicated_bytes;  // Dedicated Usage (10028)
+                vals[3] += p.shared_bytes;     // Shared Usage (10034)
             }
             u32 id = 0;
             append_gpu_instance(item, count, id, luid_tag(), 3, vals);
@@ -230,11 +230,11 @@ std::string collect(Query& q) {
             for (const auto& p : procs) {
                 std::u16string name = u"pid_" + widen(std::to_string(p.pid)) + u"_" + luid;
                 u64 vals[6] = {};
-                vals[1] = p.dedicated_bytes;
-                vals[2] = p.shared_bytes;
-                vals[3] = p.committed_bytes;
-                vals[4] = p.dedicated_bytes;
-                vals[5] = p.shared_bytes;
+                vals[1] = p.committed_bytes;  // Total Committed (10008)
+                vals[2] = p.dedicated_bytes;  // Local Usage (10010)
+                vals[3] = p.shared_bytes;     // Non Local Usage (10012)
+                vals[4] = p.dedicated_bytes;  // Dedicated Usage (10030)
+                vals[5] = p.shared_bytes;     // Shared Usage (10032)
                 append_gpu_instance(item, count, id, name, 5, vals);
             }
         }
