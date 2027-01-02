@@ -229,6 +229,31 @@ i32 text_width(FontInstance& f, const char16_t* s, size_t n, bool glyphs) {
     return w;
 }
 
+static bool has_spacing(const Dc& d) { return *gp<i32>(d.user + dca::lTextExtra) || *gp<i32>(d.user + dca::cBreak); }
+
+// Where each character of a line ends, with the space of SetTextCharacterExtra after each and that of SetTextJustification, shared out, at the
+// spaces. A character that would have no width left keeps its own; a space can have none. `scale`: from the program's units to the font's.
+static std::vector<i32> spaced(const Dc& d, FontInstance& f, const char16_t* s, u32 n, bool glyphs, float scale = 1) {
+    const double extra = double(*gp<i32>(d.user + dca::lTextExtra)) * scale;
+    const i32 breaks = *gp<i32>(d.user + dca::cBreak);
+    const double each = breaks ? double(*gp<i32>(d.user + dca::lBreakExtra)) / breaks * scale : 0;
+    const u32 space = glyphs ? f.glyph_id(' ') : ' ';
+    std::vector<i32> ends(n);
+    double at = 0;
+    for (u32 i = 0; i < n; ++i) {
+        u32 cp = s[i];
+        const bool two = !glyphs && cp >= 0xD800 && cp < 0xDC00 && i + 1 < n;
+        if (two) cp = 0x10000 + ((cp - 0xD800) << 10) + (s[i + 1] - 0xDC00);
+        double w = glyphs ? f.glyph_by_id(static_cast<u16>(cp)).advance : f.advance(cp);
+        if (w + extra > 0) w += extra;
+        if (cp == space) w = std::max(0.0, w + each);
+        at += w;
+        ends[i] = static_cast<i32>(std::floor(at + 0.5));
+        if (two) ends[i + 1] = ends[i], ++i;
+    }
+    return ends;
+}
+
 // One glyph with its picture's corner at gx, gy. Says what it covers of `all`.
 static Rect put_glyph(Dc& d, const Glyph& g, i32 gx, i32 gy, u32 pixel, const Rect& all) {
     Bitmap& bm = *d.surface;
@@ -613,14 +638,9 @@ static void draw_turned(Dc& d, FontInstance& f, float x, float y, i32 left, i32 
 }
 
 // NtGdiExtTextOutW(hdc, x, y, flags, RECT*, str, count, dx, codepage)
-NTSYS(NtGdiExtTextOutW) {
-    auto d = dc_of(c.arg(0));
+static u64 text_out(u64 hdc, i32 x, i32 y, u32 flags, u64 prc, u64 str, u32 n, u64 pdx) {
+    auto d = dc_of(hdc);
     if (!d) return 0;
-    i32 x = static_cast<i32>(c.arg32(1)), y = static_cast<i32>(c.arg32(2));
-    u32 flags = c.arg32(3);
-    u64 prc = c.arg(4), str = c.arg(5);
-    u32 n = c.arg32(6);
-    u64 pdx = c.arg(7);
     float kx, ky;
     world_scale(*d, kx, ky);
     auto f = dc_font(*d, ky);
@@ -650,9 +670,14 @@ NTSYS(NtGdiExtTextOutW) {
         i32 at = 0;  // rounded where each character stands, so that the error does not add up
         for (u32 i = 0; i < n; ++i) {
             i32 step = gp<i32>(pdx)[pdy ? 2 * i : i];
+            if (*gp<u32>(d->user + dca::iGraphicsMode) != 2) step += *gp<i32>(d->user + dca::lTextExtra);  // not with GM_ADVANCED
             dx[i] = to_x(at + step) - to_x(at);
             at += step;
         }
+    }
+    if (!pdx && n && has_spacing(*d)) {
+        dx = spaced(*d, *f, s, n, glyphs, kx);
+        for (u32 i = n - 1; i > 0; --i) dx[i] -= dx[i - 1];
     }
     i32 width = 0;
     if (!dx.empty()) for (i32 v : dx) width += v;
@@ -701,9 +726,29 @@ NTSYS(NtGdiExtTextOutW) {
     d->clips = std::move(saved);
     if (align & 1) {
         auto font = gdi_get_as<Font>(d->font, GDI_FONT);
-        const float a = font ? static_cast<float>(font->escapement) * 3.14159265f / 1800 : 0, along = static_cast<float>(width) / kx;
-        *gp<i32>(d->user + dca::ptlCurrent) = from + static_cast<i32>(std::lround(along * std::cos(a)));
-        *gp<i32>(d->user + dca::ptlCurrent + 4) = from_y - static_cast<i32>(std::lround(along * std::sin(a)));
+        // To the other end of the text: to its left where it ends at the position, and nowhere where the position is its middle. Steps that
+        // the text goes up count in each case.
+        const float a = font ? static_cast<float>(font->escapement) * 3.14159265f / 1800 : 0;
+        const float along = (align & 6) == 6 ? 0 : static_cast<float>(align & 2 ? -width : width) / kx;
+        float up = 0;
+        for (i32 v : dy) up += static_cast<float>(v) / ky;
+        *gp<i32>(d->user + dca::ptlCurrent) = from + static_cast<i32>(std::lround(along * std::cos(a) - up * std::sin(a)));
+        *gp<i32>(d->user + dca::ptlCurrent + 4) = from_y - static_cast<i32>(std::lround(along * std::sin(a) + up * std::cos(a)));
+    }
+    return 1;
+}
+
+NTSYS(NtGdiExtTextOutW) {
+    return text_out(c.arg(0), static_cast<i32>(c.arg32(1)), static_cast<i32>(c.arg32(2)), c.arg32(3), c.arg(4), c.arg(5), c.arg32(6), c.arg(7));
+}
+
+// NtGdiPolyTextOutW(hdc, POLYTEXTW*, count, codepage): one text after the other
+NTSYS(NtGdiPolyTextOutW) {
+    if (!dc_of(c.arg(0))) return 0;
+    const i32 count = static_cast<i32>(c.arg32(2));
+    for (i32 i = 0; i < count; ++i) {
+        const u64 t = c.arg(1) + u64(i) * 0x38;  // x, y, n, the text, flags, rectangle, widths
+        if (!text_out(c.arg(0), *gp<i32>(t), *gp<i32>(t + 4), *gp<u32>(t + 0x18), t + 0x1c, *gp<u64>(t + 0x10), *gp<u32>(t + 8), *gp<u64>(t + 0x30))) return 0;
     }
     return 1;
 }
@@ -734,14 +779,12 @@ NTSYS(NtGdiGetTextExtentExW) {
     u32 n = c.arg32(2);
     i32 max = static_cast<i32>(c.arg32(3));
     u64 pfit = c.arg(4), pdx = c.arg(5), psize = c.arg(6);
-    i32 w = 0, fit = 0;
-    i32 extra = static_cast<i32>(*gp<u32>(d->user + dca::lTextExtra));
-    for (u32 i = 0; i < n; ++i) {
-        w += (c.arg32(7) & 1 ? f->glyph_by_id(s[i]).advance : f->advance(s[i])) + extra;
-        if (pdx) gp<i32>(pdx)[i] = w;
-        if (w <= max) fit = static_cast<i32>(i + 1);
-    }
-    if (pfit) *gp<i32>(pfit) = fit;
+    const std::vector<i32> ends = spaced(*d, *f, s, n, c.arg32(7) & 1);
+    const i32 w = n ? ends[n - 1] : 0;
+    u32 fit = 0;
+    while (fit < n && (!pfit || ends[fit] <= max)) ++fit;
+    if (pdx && fit) std::memcpy(gp<void>(pdx), ends.data(), fit * sizeof(i32));  // no more: there may be no room
+    if (pfit) *gp<i32>(pfit) = static_cast<i32>(fit);
     if (psize) {
         *gp<i32>(psize) = w;
         *gp<i32>(psize + 4) = f->ascent + f->descent;
@@ -757,8 +800,8 @@ NTSYS(NtGdiGetTextExtent) {
     auto f = dc_font(*d);
     if (!f) return 0;
     const char16_t* s = c.arg(1) ? gp<char16_t>(c.arg(1)) : u"";
-    i32 w = text_width(*f, s, c.arg32(2), c.arg32(4) & 1);
-    *gp<i32>(c.arg(3)) = w;
+    const u32 n = c.arg32(2);
+    *gp<i32>(c.arg(3)) = !n ? 0 : has_spacing(*d) ? spaced(*d, *f, s, n, c.arg32(4) & 1)[n - 1] : text_width(*f, s, n, c.arg32(4) & 1);
     *gp<i32>(c.arg(3) + 4) = f->ascent + f->descent;
     return 1;
 }

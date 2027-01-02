@@ -277,6 +277,7 @@ if command -v zig >/dev/null; then
     guest metafiletext -lgdi32
     guest video -ld3d11 -ld3dcompiler_47 -ldxguid -luuid
     guest mpeg -lstrmiids -lole32 -loleaut32 -ladvapi32 -luuid -lwmcodecdspuuid
+    guest textout -lgdi32
     guest textscale -luser32 -lgdi32
     guest fontsizes -luser32 -lgdi32
     guest barscale -luser32 -lgdi32
