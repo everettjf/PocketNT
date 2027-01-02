@@ -81,6 +81,9 @@ static std::wstring utf8_wide(const char *s, size_t n) {
 }
 
 // True when what the phone has is different from what was shown.
+static int g_unread;
+static bool g_list_shown;  // the panel: it sees a note as it comes, so no dot then
+
 static bool look_at_phone() {
     HANDLE h = CreateFileW(L"\\\\.\\PntAndroid", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
@@ -108,13 +111,20 @@ static bool look_at_phone() {
     for (size_t i = 0; same && i < next.size(); ++i)
         same = next[i].key == g_phone[i].key && next[i].title == g_phone[i].title && next[i].text == g_phone[i].text;
     if (same) return false;
+    int added = 0;
+    for (const PhoneNote &n : next) {
+        bool had = false;
+        for (const PhoneNote &o : g_phone)
+            if (o.key == n.key) had = true;
+        if (!had) ++added;
+    }
     g_phone = std::move(next);
+    if (added && !g_list_shown) g_unread += added;  // the dot by the clock, as for Windows' own
     return true;
 }
-static int g_unread;
 
 static HWND g_toast, g_list, g_overflow;
-static bool g_list_shown, g_overflow_shown;
+static bool g_overflow_shown;
 static int g_shown_ms;
 static ULONGLONG g_toast_opened;
 static bool g_toast_there, g_toast_sliding;  // drawn at its place; the timer is the fast one

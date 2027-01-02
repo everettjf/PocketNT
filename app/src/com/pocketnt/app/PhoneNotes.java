@@ -171,7 +171,7 @@ final class PhoneNotes {
 
     /** "+\t<key>\t<post_time>\t<flags>\t<package>\t<app>\t<title>\t<text>", or null when not one to show. */
     private static String lineOf(Context c, StatusBarNotification sbn) {
-        if (sbn == null || sbn.getPackageName().equals(c.getPackageName()) || sbn.getPackageName().startsWith("com.pocketnt.app.")) return null;
+        if (sbn == null || sbn.getPackageName().equals(c.getPackageName()) || sbn.getPackageName().startsWith("com.pocketnt.app")) return null;
         Notification n = sbn.getNotification();
         if (n == null || (n.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return null;
         Bundle x = n.extras;
