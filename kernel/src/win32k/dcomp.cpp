@@ -18,6 +18,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <numbers>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -45,8 +46,8 @@ enum : u32 {
     kAnimation = 2, kSurfaceRef = 41, kEffectGroup = 57, kRectangleClip = 126, kRotate = 135, kScale = 139,
     kSection = 156, kTranslate = 176, kVisual = 182,
     // Of Windows.UI.Composition, 26H2 only: the number there and 2000.
-    kColourBrush = 2022, kBrushTransform = 2029, kTransform = 2030, kFormula = 2058, kTracker = 2088, kBinding = 2089, kMaskBrush = 2105, kNineGrid = 2111, kProperties = 2122,
-    kSprite = 2164, kSurfaceBrush = 2167,
+    kColourBrush = 2022, kBrushTransform = 2029, kTransform = 2030, kFormula = 2058, kTracker = 2088, kBinding = 2089, kMaskBrush = 2105, kNineGrid = 2111, kPath = 2113, kProperties = 2122,
+    kGeometricClip = 2123, kSprite = 2164, kSurfaceBrush = 2167,
 };
 // 26H2 has other numbers for some of the types, and the same for properties and commands.
 u32 known_type(u32 t) {
@@ -80,6 +81,8 @@ namespace vis { enum : u32 {
 namespace turn { enum : u32 { Anchor = 1, Centre = 2, Angle = 5, Axis = 7, Scale = 8, Matrix = 9 }; }
 // Insets are from the edges of what is clipped: four floats, and each by itself where an edge has its place.
 namespace clip { enum : u32 { Left = 5, Top = 6, Right = 7, Bottom = 8, Insets = 17, IsInset = 21 }; }
+// A clip that is a shape, and where in a section a path keeps its figures (see Outline).
+namespace shape { enum : u32 { Geometry = 5, Section = 5, Offset = 6, Size = 7 }; }
 // What a sprite is painted with, and for a brush made of a surface: where in the surface its picture is, in whole numbers (2 is the
 // part of it that has changed). It is shown as large as it is, or as the sprite: exactly, inside of it or around it; what is left
 // over is shared out by the two alignments.
@@ -156,6 +159,31 @@ struct Target : pn::Object {
     u64 hwnd = 0;
 };
 
+struct Matrix {
+    float a = 1, b = 0, c = 0, d = 1, x = 0, y = 0;
+    // First this, then n.
+    Matrix then(const Matrix& n) const {
+        return {a * n.a + b * n.c, a * n.b + b * n.d, c * n.a + d * n.c, c * n.b + d * n.d,
+                x * n.a + y * n.c + n.x, x * n.b + y * n.d + n.y};
+    }
+    bool operator==(const Matrix&) const = default;
+};
+struct Box {
+    float l, t, r, b;
+    bool empty() const { return !(l < r && t < b); }
+    bool operator==(const Box&) const = default;
+};
+
+// A shape in the pixels of a window: how much of each is inside, of 255.
+struct Mask {
+    Rect at;
+    std::vector<u8> cover;
+    bool operator==(const Mask& o) const {
+        return at.left == o.at.left && at.top == o.at.top && at.right == o.at.right && at.bottom == o.at.bottom && cover == o.cover;
+    }
+    const u8* row(i32 y) const { return cover.data() + size_t(y - at.top) * size_t(at.width()) - at.left; }  // for x of the window
+};
+
 // What a program made in a channel: a visual, a transform, a surface... Its properties are numbered.
 // The marks of the resources that are gone, for the program to fetch.
 struct Gone {
@@ -194,6 +222,12 @@ struct Resource {
     std::vector<Ref> children;               // from the bottom up
     std::shared_ptr<const u8> section;       // of the type kSection
     u64 section_size = 0;
+    struct Cut {  // of the type kGeometricClip: its shape as it was last drawn, and what that was made of
+        std::vector<u8> path;
+        Matrix m;
+        Rect within;
+        std::shared_ptr<const Mask> mask;
+    } cut;
     bool by_mark = false;  // is given up by its mark
     bool left = false;     // a copy of what is deleted
 
@@ -269,21 +303,6 @@ float Resource::number(u32 k, float otherwise, u64 now, bool& moves) const {
     return it == floats.end() ? otherwise : it->second;
 }
 
-struct Matrix {
-    float a = 1, b = 0, c = 0, d = 1, x = 0, y = 0;
-    // First this, then n.
-    Matrix then(const Matrix& n) const {
-        return {a * n.a + b * n.c, a * n.b + b * n.d, c * n.a + d * n.c, c * n.b + d * n.d,
-                x * n.a + y * n.c + n.x, x * n.b + y * n.d + n.y};
-    }
-    bool operator==(const Matrix&) const = default;
-};
-struct Box {
-    float l, t, r, b;
-    bool empty() const { return !(l < r && t < b); }
-    bool operator==(const Box&) const = default;
-};
-
 // One of the pictures that a tree of visuals comes to: `from` of a frame at `to` (local coordinates) through m, or all of one colour.
 struct Picture {
     std::shared_ptr<const Frame> frame;  // only until it is drawn: what a window shows is not to keep a program's memory
@@ -296,9 +315,10 @@ struct Picture {
     Stamp stamp{};
     bool opaque = false;
     Rect at;  // the pixels of the window it can cover
+    std::shared_ptr<const Mask> mask;  // and how much of them, if it is cut to a shape
     bool same_but_for_pixels(const Picture& o) const {
         return colour == o.colour && inverts == o.inverts && from == o.from && to == o.to && m == o.m && clip == o.clip && opacity == o.opacity &&
-               opaque == o.opaque && stamp.width == o.stamp.width && stamp.height == o.stamp.height;
+               (mask == o.mask || (mask && o.mask && *mask == *o.mask)) && opaque == o.opaque && stamp.width == o.stamp.width && stamp.height == o.stamp.height;
     }
 };
 
@@ -758,10 +778,195 @@ Rect difference(const std::vector<Picture>& was, const std::vector<Picture>& now
     return out;
 }
 
+// The figures of a path, as lines in the window. dcomp.dll writes them as records that begin with {kind:16, flags:16, 0}: 0 begins a
+// figure at a point (1: what is inside is counted by the winding, which the first one says for all; 0x100: it is not filled), 1 ends
+// it, 2 is a line to a point, 3 an arc {to, radii, angle} (1: clockwise, 2: the larger one), 4 and 5 are curves of Bézier with one
+// and two points before their end.
+struct Outline {
+    struct Point { float x, y; };
+    std::vector<std::pair<Point, Point>> lines;
+    bool winding = false;
+
+    bool read(const std::vector<u8>& path, const Matrix& m) {  // false: something in it is not known here
+        Point start{}, at{};
+        bool filled = false;
+        auto line = [&](Point to) {
+            auto in = [&](Point q) { return Point{q.x * m.a + q.y * m.c + m.x, q.x * m.b + q.y * m.d + m.y}; };
+            if (filled) lines.push_back({in(at), in(to)});
+            at = to;
+        };
+        // Enough lines that none is further than a tenth of a pixel from a curve of about this length.
+        const float larger = std::sqrt(std::max(m.a * m.a + m.b * m.b, m.c * m.c + m.d * m.d));
+        auto steps = [&](float length) { return std::clamp(int(std::sqrt(length * larger) * 1.2f) + 1, 2, 200); };
+        auto far = [](Point a, Point b) { return std::hypot(b.x - a.x, b.y - a.y); };
+        for (size_t i = 0; i < path.size();) {
+            constexpr size_t kSize[] = {16, 8, 16, 28, 24, 32};
+            u16 head[2];
+            float v[6]{};
+            if (path.size() - i < 8) return false;
+            std::memcpy(head, &path[i], 4);
+            if (head[0] >= std::size(kSize) || path.size() - i < kSize[head[0]]) return false;
+            std::memcpy(v, &path[i] + 8, kSize[head[0]] - 8);
+            for (float f : v)
+                if (!(std::fabs(f) < 1e7f)) return false;
+            if (!i) winding = head[1] & 1;
+            i += kSize[head[0]];
+            const Point from = at, p{v[0], v[1]}, q{v[2], v[3]}, e{v[4], v[5]};
+            switch (head[0]) {
+            case 0: start = at = p, filled = !(head[1] & 0x100); break;
+            case 1: line(start); break;  // to fill it, an open one is closed, too
+            case 2: line(p); break;
+            case 3: arc(from, p, q, v[4], head[1] & 1, head[1] & 2, steps, line); break;
+            case 4:
+                for (int n = steps(far(from, p) + far(p, q)), k = 1; k <= n; ++k) {
+                    const float t = float(k) / float(n), u = 1 - t;
+                    line(k == n ? q : Point{u * u * from.x + 2 * u * t * p.x + t * t * q.x, u * u * from.y + 2 * u * t * p.y + t * t * q.y});
+                }
+                break;
+            case 5:
+                for (int n = steps(far(from, p) + far(p, q) + far(q, e)), k = 1; k <= n; ++k) {
+                    const float t = float(k) / float(n), u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+                    line(k == n ? e : Point{a * from.x + b * p.x + c * q.x + d * e.x, a * from.y + b * p.y + c * q.y + d * e.y});
+                }
+                break;
+            }
+        }
+        return true;
+    }
+
+    // As SVG describes it (appendix B.2.4): the ellipse through both ends, turned by that many degrees.
+    template <typename Steps, typename Line>
+    static void arc(Point from, Point to, Point radii, float degrees, bool clockwise, bool large, Steps&& steps, Line&& line) {
+        const float turn = degrees * std::numbers::pi_v<float> / 180, c = std::cos(turn), s = std::sin(turn);
+        float rx = std::fabs(radii.x), ry = std::fabs(radii.y);
+        const float hx = (from.x - to.x) / 2, hy = (from.y - to.y) / 2, x = c * hx + s * hy, y = c * hy - s * hx;
+        if (rx < 1e-4f || ry < 1e-4f || (x == 0 && y == 0)) return line(to);
+        const float much = x * x / (rx * rx) + y * y / (ry * ry);
+        if (much > 1) rx *= std::sqrt(much), ry *= std::sqrt(much);  // too small to reach
+        const float away = std::sqrt(std::max(0.f, 1 / std::min(much, 1.f) - 1)) * (large == clockwise ? -1.f : 1.f);
+        const float mx = away * rx * y / ry, my = -away * ry * x / rx;
+        const float first = std::atan2((y - my) / ry, (x - mx) / rx), last = std::atan2((-y - my) / ry, (-x - mx) / rx);
+        float sweep = last - first;
+        if (clockwise && sweep < 0) sweep += 2 * std::numbers::pi_v<float>;
+        if (!clockwise && sweep > 0) sweep -= 2 * std::numbers::pi_v<float>;
+        for (int n = steps(std::fabs(sweep) * std::max(rx, ry)), k = 1; k < n; ++k) {
+            const float a = first + sweep * float(k) / float(n), px = rx * std::cos(a) + mx, py = ry * std::sin(a) + my;
+            line({c * px - s * py + (from.x + to.x) / 2, s * px + c * py + (from.y + to.y) / 2});
+        }
+        line(to);
+    }
+
+    // What is inside, of the pixels in `all`. Each row is looked at in four places, and across it is exact.
+    std::shared_ptr<const Mask> mask(const Rect& all) const {
+        auto out = std::make_shared<Mask>();
+        Box b{1e9f, 1e9f, -1e9f, -1e9f};
+        for (auto& [p, q] : lines)
+            b = {std::min({b.l, p.x, q.x}), std::min({b.t, p.y, q.y}), std::max({b.r, p.x, q.x}), std::max({b.b, p.y, q.y})};
+        b = {std::max(b.l, float(all.left)), std::max(b.t, float(all.top)), std::min(b.r, float(all.right)), std::min(b.b, float(all.bottom))};
+        if (b.empty()) return out;
+        out->at = {i32(std::floor(b.l)), i32(std::floor(b.t)), i32(std::ceil(b.r)), i32(std::ceil(b.b))};
+        const i32 w = out->at.width(), h = out->at.height();
+        out->cover.resize(size_t(w) * size_t(h));
+        std::vector<std::vector<std::pair<float, int>>> cross(size_t(h) * 4);  // where lines go through each place, and which way
+        for (auto& [p, q] : lines) {
+            if (p.y == q.y) continue;
+            const auto& [up, down] = p.y < q.y ? std::pair{p, q} : std::pair{q, p};
+            auto place = [&](float y) { return i32(std::clamp(std::ceil((y - float(out->at.top)) * 4 - .5f), 0.f, float(h * 4))); };
+            for (i32 i = place(up.y); i < place(down.y); ++i) {
+                const float y = float(out->at.top) + (float(i) + .5f) / 4;
+                cross[size_t(i)].push_back({up.x + (down.x - up.x) * (y - up.y) / (down.y - up.y) - float(out->at.left), p.y < q.y ? 1 : -1});
+            }
+        }
+        std::vector<float> sum(size_t(w) + 1);
+        for (i32 y = 0; y < h; ++y) {
+            std::fill(sum.begin(), sum.end(), 0.f);
+            for (size_t i = size_t(y) * 4; i < size_t(y) * 4 + 4; ++i) {
+                auto& c = cross[i];
+                std::sort(c.begin(), c.end());
+                int count = 0;
+                for (size_t k = 0; k + 1 < c.size(); ++k) {
+                    count += winding ? c[k].second : 1;
+                    if (winding ? !count : !(count & 1)) continue;
+                    const float l = std::clamp(c[k].first, 0.f, float(w)), r = std::clamp(c[k + 1].first, 0.f, float(w));
+                    const i32 a = i32(l), z = i32(r);
+                    if (a == z) {
+                        sum[size_t(a)] += r - l;
+                        continue;
+                    }
+                    sum[size_t(a)] += float(a + 1) - l;
+                    for (i32 x = a + 1; x < z; ++x) sum[size_t(x)] += 1;
+                    sum[size_t(z)] += r - float(z);
+                }
+            }
+            u8* to = out->cover.data() + size_t(y) * size_t(w);
+            for (i32 x = 0; x < w; ++x) to[x] = u8(std::lround(std::min(sum[size_t(x)] / 4, 1.f) * 255));
+        }
+        return out;
+    }
+};
+
+// The shape of a clip in the window, where `clip` is. Null: it is not known, and nothing is cut.
+std::shared_ptr<const Mask> mask_of(const Canvas& cv, Resource& r, const Matrix& m, const Box& clip) {
+    const auto g = r.ref(shape::Geometry);
+    u32 n = 0;
+    const u8* p = g && g->type == kPath ? g->bytes(shape::Section, shape::Offset, shape::Size, n) : nullptr;
+    if (!p || n > 1u << 20) return nullptr;
+    const Rect all = pixels(cv, clip);
+    std::vector<u8> path(p, p + n);
+    auto& c = r.cut;
+    const bool same = c.mask && c.path == path && c.m == m && c.within.left == all.left && c.within.top == all.top && c.within.right == all.right && c.within.bottom == all.bottom;
+    if (same) return c.mask;
+    Outline o;
+    c = {std::move(path), m, all, nullptr};
+    if (!o.read(c.path, m)) {
+        PN_TRACE("[dcomp] a path of %u bytes is not known", n);
+        return nullptr;
+    }
+    return c.mask = o.mask(all);
+}
+
+// Cuts what has been collected from `first` on to a shape.
+void cut(Canvas& cv, size_t first, const std::shared_ptr<const Mask>& mask) {
+    for (size_t i = first; i < cv.all.size(); ++i) {
+        Picture& p = cv.all[i];
+        p.at = intersect(p.at, mask->at);
+        if (p.at.empty()) p.at = {};
+        if (!p.mask || p.at.empty()) {
+            p.mask = mask;
+            continue;
+        }
+        auto both = std::make_shared<Mask>();
+        both->at = p.at;
+        both->cover.reserve(size_t(p.at.width()) * size_t(p.at.height()));
+        for (i32 y = p.at.top; y < p.at.bottom; ++y)
+            for (i32 x = p.at.left; x < p.at.right; ++x) both->cover.push_back(u8((mask->row(y)[x] * p.mask->row(y)[x] + 127) / 255));
+        p.mask = std::move(both);
+    }
+}
+
 // Draws what of a picture is in the canvas' part.
 void put(Canvas& cv, const Picture& p) {
     const Rect r = intersect(p.at, cv.part);
     if (r.empty()) return;
+    if (p.mask) {  // whole, and then what was there comes back where the shape is not
+        const size_t w = size_t(r.width());
+        std::vector<u32> was(w * size_t(r.height()));
+        auto at = [&](i32 y) { return cv.px + size_t(y) * size_t(cv.w) + r.left; };
+        for (i32 y = r.top; y < r.bottom; ++y) std::memcpy(&was[size_t(y - r.top) * w], at(y), w * 4);
+        Picture whole = p;
+        whole.mask = nullptr;
+        put(cv, whole);
+        for (i32 y = r.top; y < r.bottom; ++y) {
+            const u8* c = p.mask->row(y) + r.left;
+            const u32* s = &was[size_t(y - r.top) * w];
+            u32* d = at(y);
+            for (size_t x = 0; x < w; ++x) {
+                const u32 k = c[x] + (c[x] >> 7);
+                if (k < 256) d[x] = k ? scaled(d[x], k) + scaled(s[x], 256 - k) : s[x];
+            }
+        }
+        return;
+    }
     auto [x0, y0, x1, y1] = r;
     if (p.inverts) {  // as a text cursor does it
         for (i32 y = y0; y < y1; ++y)
@@ -989,6 +1194,8 @@ void visual(Canvas& cv, const Resource& v, const Matrix& parent, float w, float 
     m.x += x + cv.of(v, vis::OffsetX);
     m.y += y + cv.of(v, vis::OffsetY);
     m = m.then(parent);
+    std::shared_ptr<const Mask> mask;
+    const size_t first = cv.all.size();
     if (Box b; v.vector(vis::ClipRect, b)) {
         clip = within(clip, moved(b, m));
     } else if (auto r = v.ref(vis::Clip); r && r->type == kRectangleClip) {
@@ -997,6 +1204,8 @@ void visual(Canvas& cv, const Resource& v, const Matrix& parent, float w, float 
         r->vector(clip::Insets, b);
         b = {cv.of(*r, clip::Left, b.l), cv.of(*r, clip::Top, b.t), cv.of(*r, clip::Right, b.r), cv.of(*r, clip::Bottom, b.b)};
         clip = within(clip, moved(inset ? Box{b.l, b.t, w - b.r, h - b.b} : b, m));
+    } else if (r && r->type == kGeometricClip) {
+        if ((mask = mask_of(cv, *r, m, clip))) clip = within(clip, {float(mask->at.left), float(mask->at.top), float(mask->at.right), float(mask->at.bottom)});
     }
     opacity *= cv.of(v, vis::Opacity, 1);
     if (auto e = v.ref(vis::Effect); e && e->type == kEffectGroup) opacity *= cv.of(*e, 1, 1);
@@ -1008,6 +1217,7 @@ void visual(Canvas& cv, const Resource& v, const Matrix& parent, float w, float 
     if (auto r = v.ref(vis::Content)) surface(cv, *r, kAll, kAll, m, clip, opacity);
     for (auto& k : v.children)
         if (k) visual(cv, *k, m, w, h, clip, opacity, depth + 1);
+    if (mask) cut(cv, first, mask);
 }
 
 bool Channel::draw() {
@@ -1065,7 +1275,7 @@ bool Channel::draw() {
         size_t first_put = 0;
         if (!cv.all.empty() && !cv.part.empty()) {
             auto& p0 = cv.all[0];
-            if (!p0.inverts && !p0.colour && p0.frame && p0.at.left <= cv.part.left && p0.at.top <= cv.part.top &&
+            if (!p0.inverts && !p0.colour && !p0.mask && p0.frame && p0.at.left <= cv.part.left && p0.at.top <= cv.part.top &&
                 p0.at.right >= cv.part.right && p0.at.bottom >= cv.part.bottom) {
                 const float pw = p0.to.r - p0.to.l, ph = p0.to.b - p0.to.t;
                 const u32 k = static_cast<u32>(std::lround(std::min(p0.opacity, 1.f) * 256));

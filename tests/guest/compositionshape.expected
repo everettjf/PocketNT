@@ -1,0 +1,8 @@
+Windows.UI.Composition: client area 320x240
+a border: PASS
+the same, winding: PASS
+a hollow figure and an open one: PASS
+curves: PASS
+twice as large: PASS
+nothing in it: PASS
+[exit 0]
