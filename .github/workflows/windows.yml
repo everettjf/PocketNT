@@ -17,6 +17,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: What this Windows is
         run: cmd.exe //c ver; tzutil //s "India Standard Time"; pip install ziglang==0.17.0 || pip install ziglang
+      - name: Breakpoints
+        run: |
+          uname -m; echo "$PROCESSOR_ARCHITECTURE $PROCESSOR_ARCHITEW6432"
+          for c in aarch64 x86_64 x86; do python -m ziglang c++ -target $c-windows-gnu -O1 -s -w -fno-exceptions -fno-rtti tests/guest/src/breakpoint.cpp -o b_$c.exe && echo "== $c" && ./b_$c.exe; done
       - name: Guest tests
         env: {TESTS: "${{ inputs.tests }}", PART: "${{ matrix.part }}/${{ strategy.job-total }}"}
         run: OUT=$PWD/out scripts/test_windows.sh $TESTS; cat out/summary.txt >> "$GITHUB_STEP_SUMMARY"

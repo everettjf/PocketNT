@@ -36,6 +36,7 @@ static LONG CALLBACK handler(EXCEPTION_POINTERS* e) {
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 1) return marked(14);
+    printf("built for a break of %d bytes\n", (int)sizeof kBreak);
     AddVectoredExceptionHandler(1, handler);
     BREAK_;
     printf("went on\n");
