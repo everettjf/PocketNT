@@ -2,11 +2,14 @@
 // \Sessions\1\Windows\DwmApiPort; here the kernel answers. The composing itself is in host.cpp.
 //
 // A request starts with the number of its function. Its answer goes into the same block.
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 #include "../log.hpp"
 #include "../syscall.hpp"
+#include "dcomp.hpp"
 #include "internal.hpp"
 #include "win32k.hpp"
 #include "window.hpp"
@@ -17,6 +20,12 @@ constexpr u32 kDisabled = 0x80263001, kInvalid = 0x80070057;  // DWM_E_COMPOSITI
 
 u32 dwm_request(u64 data, u32 len) {
     if (len < 4) return kInvalid;
+    // DwmFlush {function, 0}: it returns when the next picture of the desktop is due, and programs take their pace from it. It waits
+    // without the lock, so that the others go on meanwhile.
+    if (*gp<u32>(data) == 0x8000000A) {
+        std::this_thread::sleep_for(std::chrono::nanoseconds(picture_time() - display_clock() % picture_time()));
+        return 0;
+    }
     user_lock_for(0);
     struct Unlock { ~Unlock() { user_unlock(); } } unlock;
     u32 what = *gp<u32>(data);
