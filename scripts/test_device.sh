@@ -201,6 +201,7 @@ if command -v zig >/dev/null; then
     guest notifyformat -luser32 -lcomctl32
     guest tray -lshell32 -luser32
     guest apphive -ladvapi32
+    guest apphivemetadata -ladvapi32 -municode
     guest pipenames
     guest pipewhole
     guest screen9 -ld3d9 -luser32 -lgdi32

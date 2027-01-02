@@ -40,6 +40,7 @@ struct RegNode {
     u64 last_write = 0;
     bool is_volatile = false;
     bool deleted = false;
+    bool backup_imported = false;  // verified app-hive import or new key below it; not presumed for legacy marks
     std::vector<std::pair<u64, u64>> later;  // from, to: records of the journal that reg_load applies
     std::u16string link;  // symbolic link target (a full registry path), if this key is a link
     std::string security;  // the descriptor that a program gave it (nt/security.cpp)
@@ -94,6 +95,7 @@ bool reg_is_users(const RegNode& n);
 bool reg_is_app_hive(const RegNode& n);
 NTSTATUS reg_rename(RegNode& n, const std::u16string& name);
 NTSTATUS reg_set_security(RegNode& n, const std::string& descriptor);
+std::string app_hive_creation_security(); // creation-time modeled descriptor for a new empty app hive
 void secure_new_key(RegNode& n, u64 sd);  // what a new key gets: of the descriptor that it is made with, if any, and of its parent (nt/security.cpp)
 
 const RegValue* reg_value(RegNode& n, const std::u16string& name);

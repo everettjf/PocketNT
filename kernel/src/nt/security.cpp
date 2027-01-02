@@ -376,8 +376,20 @@ std::string new_security(u64 sd) {
     return write_descriptor(d, kOwner | kGroup | kDacl | kLabel);
 }
 
+std::string app_hive_creation_security() {
+    Descriptor d=default_descriptor(effective_token()->account);
+    as_key_list(d.dacl);
+    return write_descriptor(d,kOwner|kGroup|kDacl|kLabel);
+}
 void secure_new_key(RegNode& n, u64 sd) {
     RegistryLock lk;
+    // Windows application hives use one descriptor for their keys. A new
+    // key in a verified imported app hive inherits the persisted descriptor,
+    // not a default based on a later caller; an explicit descriptor is separate.
+    if(!sd&&n.backup_imported&&n.parent&&n.parent->backup_imported&&!n.parent->security.empty()) {
+        reg_set_security(n,n.parent->security);
+        return;
+    }
     if (!sd && (!n.parent || n.parent->security.empty())) return;  // it has what every key has
     const Descriptor parent = n.parent ? descriptor_of(*n.parent) : default_descriptor(process_token()->account);
     Descriptor d = default_descriptor(process_token()->account), given = sd ? read_descriptor(sd) : Descriptor{};

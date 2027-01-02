@@ -31,6 +31,8 @@
 #include "boot.hpp"
 #include "hardware.hpp"
 #include "hive_cell.hpp"
+#include "hive_backup_cells.hpp"
+#include "regf_writer.hpp"
 #include "hostgpu.hpp"
 #include "hostinfo.hpp"
 #include "log.hpp"
@@ -50,7 +52,7 @@ namespace pn {
 
 class Hive {
 public:
-    static std::unique_ptr<Hive> open(const std::string& path) {
+    static std::unique_ptr<Hive> open(const std::string& path, bool app_import = false) {
         int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
         if (fd < 0) return nullptr;
         struct stat sb;
@@ -64,6 +66,10 @@ public:
         auto h = std::unique_ptr<Hive>(new Hive());
         h->base_ = static_cast<const u8*>(p);
         h->size_ = static_cast<u64>(sb.st_size);
+        h->backup_path_ = path;
+        h->app_import_ = app_import;
+        h->backup_dev_ = sb.st_dev;
+        h->backup_ino_ = sb.st_ino;
         if (std::memcmp(h->base_, "regf", 4) != 0) {
             logf("[registry] %s is not a hive", path.c_str());
             return nullptr;
@@ -86,6 +92,13 @@ public:
     }
 
     bool big_data() const { return minor_ >= 4; }
+    bool backup_cells(std::vector<u32>& out) const {
+        struct stat sb;
+        if (::stat(backup_path_.c_str(), &sb) != 0 || sb.st_dev != backup_dev_ ||
+            sb.st_ino != backup_ino_ || sb.st_size < 0 || u64(sb.st_size) != size_) return false;
+        return backup_allocated_cells(base_, size_, out);
+    }
+    bool app_import() const { return app_import_; }
 
 private:
     Hive() = default;
@@ -98,6 +111,10 @@ private:
     u64 size_ = 0;
     u32 root_ = 0;
     u32 minor_ = 0;
+    std::string backup_path_;
+    dev_t backup_dev_ = 0;
+    ino_t backup_ino_ = 0;
+    bool app_import_ = false;
 };
 
 static NTSTATUS walk(const std::vector<std::u16string>& parts, size_t count, bool open_link, RegNode*& out, int depth = 0);
@@ -208,6 +225,8 @@ std::shared_ptr<RegNode> g_root;
 std::vector<std::unique_ptr<Hive>> g_hives;
 int g_journal = -1;
 bool g_replaying = false;
+// A scoped source import must not mark its file if a journal record was lost.
+bool* g_import_error = nullptr;
 
 // A name where it is, in a node or in a hive.
 struct NameRef {
@@ -324,7 +343,8 @@ std::vector<std::u16string> split(const std::u16string& path) {
 enum JournalOp : u32 { kCreateKey = 1, kDeleteKey = 2, kSetValue = 3, kDeleteValue = 4, kRenameKey = 5,
                        kCompacted = 6,    // the first record of a journal that compact_journal wrote
                        kLater = 7,        // its data are records, all of them of the key or below it
-                       kSecurity = 8 };   // its data is a security descriptor
+                       kSecurity = 8,
+                       kImportedMetadata = 9 };   // source time, verified metadata and link flags
 
 // All processes of the session have the registry in their own memory and learn of each other's
 // changes from the journal: before anything is read, records others have added are applied.
@@ -370,7 +390,10 @@ bool is_app_hive(const RegNode& n) {
 void replay();
 
 void journal(u32 op, const RegNode& n, const std::u16string& name, u32 type, const u8* data, size_t size) {
-    if (g_replaying || g_journal < 0) return;
+    if (g_replaying || g_journal < 0) {
+        if (!g_replaying && g_import_error) *g_import_error=true;
+        return;
+    }
     if (!persistent(n)) op |= kVolatile;
     // The host's roots (load_roots): each process that looks at them has made them itself, and crypt32 writes all of them again.
     if (op == (kSetValue | kVolatile) && n.parent && n.parent->parent && same_name(n.parent->name, u"Certificates") &&
@@ -394,6 +417,7 @@ void journal(u32 op, const RegNode& n, const std::u16string& name, u32 type, con
     if (sh.end != g_seen) replay();
     if (write(g_journal, rec.data(), rec.size()) != static_cast<ssize_t>(rec.size())) {
         // The storage is full. Half a record would hide everything that comes after it.
+        if(g_import_error)*g_import_error=true;
         logf("[registry] a change is not kept: %s", strerror(errno));
         if (ftruncate(g_journal, static_cast<off_t>(sh.end.load())) != 0) logf("[registry] and the journal has half of it");
     }
@@ -401,6 +425,25 @@ void journal(u32 op, const RegNode& n, const std::u16string& name, u32 type, con
     sh.end = g_seen;
     sh.lock.unlock();
     syscall(SYS_futex, &sh.end, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+}
+
+// Metadata from a verified app-hive source is separate from any querying
+// caller's fallback. Store exact time and link kind after the subtree copy,
+// so a subsequent journal replay cannot quietly lose them.
+static void imported_metadata(RegNode& n,u32 type,u64 time) {
+    n.last_write=time;
+    n.backup_imported=bool(type&1);
+    if(type&2) {
+        n.link.clear();
+        for(const auto& v:n.values) {
+            if(same_name(v.name,u"SymbolicLinkValue")&&v.type==reg::REG_LINK&&!(v.data.size()&1)) {
+                n.link.assign(reinterpret_cast<const char16_t*>(v.data.data()),v.data.size()/2);
+                while(!n.link.empty()&&n.link.back()==0)n.link.pop_back();
+                break;
+            }
+        }
+        if(n.link.empty())n.backup_imported=false;
+    }
 }
 
 // Applies the records at `from` up to `to`, both places in the journal. Returns where the last whole one ends.
@@ -456,7 +499,7 @@ u64 apply_records(u64 from, u64 to, size_t& applied) {
         bool created;
         switch (op) {
             case kCreateKey:
-                reg_create(path, is_volatile ? reg::OPTION_VOLATILE : 0, name, n, created);
+                reg_create(path, (is_volatile ? reg::OPTION_VOLATILE : 0) | (type & reg::OPTION_CREATE_LINK), name, n, created);
                 // Only the program whose hive it is looks into it.
                 if (created && n && is_app_hive(*n)) g_later.push_back({path, n});
                 break;
@@ -474,6 +517,9 @@ u64 apply_records(u64 from, u64 to, size_t& applied) {
                 break;
             case kSecurity:
                 if (nt_success(reg_open(path, true, n))) reg_set_security(*n, std::string(reinterpret_cast<const char*>(data), size));
+                break;
+            case kImportedMetadata:
+                if(size==8&&nt_success(reg_open(path,true,n))) imported_metadata(*n,type,rd<u64>(data,0));
                 break;
             case kLater:
                 if (nt_success(reg_open(path, true, n)) && same_name(reg_path(*n), path)) {
@@ -515,7 +561,7 @@ size_t record_size(const std::vector<u8>& in, size_t at) {
     auto num = [&](size_t i) { return u64{rd<u32>(in.data(), static_cast<u32>(i))}; };
     if (at + 20 > in.size()) return 0;
     const u64 op = num(at) & ~u64{kVolatile};
-    if (op < kCreateKey || op > kSecurity) return 0;
+    if (op < kCreateKey || op > kImportedMetadata) return 0;
     size_t p = at + 8;
     for (int i = 0; i < 2; ++i) {
         if (p + 4 > in.size()) return 0;
@@ -692,6 +738,8 @@ void compact_journal(const std::string& path, const std::u16string& user_sid) {
             r.keep = !below_gone(r.key, true) && values.insert(v).second;
         } else if (r.op == kSecurity) {  // like a value whose name no value can have
             r.keep = !below_gone(r.key, true) && values.insert(r.key + u'\0' + u'\\' + u'\0').second;
+        } else if (r.op == kImportedMetadata) {
+            r.keep = !below_gone(r.key, true);
         } else if (r.op == kCreateKey) {
             r.keep = !below_gone(r.key, true);
         } else if (r.op == kDeleteKey) {
@@ -1421,10 +1469,11 @@ static void load_hive(RegNode& n) {
         for (u32 i = 0; list && i < vcount && 4 * i + 4 <= ll; ++i) {
             RegValue v;
             if (!read_value(h, rd<u32>(list, 4 * i), v)) continue;
-            fix_system_drive(v);
+            if(!h.app_import())fix_system_drive(v);
             n.values.push_back(std::move(v));
         }
     }
+    if(!h.app_import()) {
     if (is_service_node(n))
         fix_service(n);
     add_devices(n);
@@ -1452,6 +1501,7 @@ static void load_hive(RegNode& n) {
         }
     }
     if (const char16_t* library = own_class(n.name)) fix_class(n, library);
+    }
     if (flags & nk::SymLink) {
         for (auto& v : n.values) {
             if (upcase(v.name) == u"SYMBOLICLINKVALUE" && v.type == reg::REG_LINK) {
@@ -1923,10 +1973,11 @@ NTSTATUS reg_create(const std::u16string& path, u32 options, const std::u16strin
     bool vol = (options & reg::OPTION_VOLATILE) || parent->is_volatile;
     auto node = make_node(parts.back(), vol);
     node->cls = cls;
+    node->backup_imported = parent->backup_imported;
     if (options & reg::OPTION_CREATE_LINK) node->link = u"\\";  // target comes with SymbolicLinkValue
     insert_kid(*parent, node);
     parent->last_write = node->last_write;
-    journal(kCreateKey, *node, cls, 0, nullptr, 0);
+    journal(kCreateKey, *node, cls, options & reg::OPTION_CREATE_LINK, nullptr, 0);
     out = node;
     created = true;
     return st::SUCCESS;
@@ -2122,6 +2173,156 @@ std::u16string computer_name() {
     return name.empty() ? u"POCKETNT" : name;
 }
 
+// ---- standalone hive backup ------------------------------------------------------------------
+//
+// The loader tolerates bad records for ordinary compatibility. A backup must
+// instead refuse an ambiguous source rather than export a silently truncated
+// logical tree. Validate every backing leaf and retain the actual SK bytes.
+namespace {
+struct BackupAudit {
+    std::map<const Hive*,std::vector<u32>> allocated;
+    size_t budget=pnt_regf::limit/2;  // also bound the coherent snapshot copy
+
+    const u8* cell(const Hive& h,u32 off,u32& len) {
+        auto it=allocated.find(&h);
+        if(it==allocated.end()) {
+            std::vector<u32> offsets;
+            if(!h.backup_cells(offsets))return nullptr;
+            it=allocated.emplace(&h,std::move(offsets)).first;
+        }
+        if(!std::binary_search(it->second.begin(),it->second.end(),off))return nullptr;
+        return h.cell(off,&len);
+    }
+    bool spend(size_t n) {
+        if(n>budget)return false;
+        budget-=n;
+        return true;
+    }
+    bool list(const Hive& h,u32 off,std::vector<u32>& kids,std::set<u32>& seen,u32 expected,unsigned depth=0) {
+        if(depth>4||!seen.insert(off).second)return false;
+        u32 len;
+        const u8* p=cell(h,off,len);
+        if(!p||len<4)return false;
+        const u16 count=rd<u16>(p,2);
+        bool direct=p[0]=='l'&&(p[1]=='i'||p[1]=='h'||p[1]=='f');
+        bool indirect=p[0]=='r'&&p[1]=='i';
+        if(!direct&&!indirect)return false;
+        const u32 step=direct&&p[1]!='i'?8:4;
+        if(count>(len-4)/step)return false;
+        for(u32 i=0;i<count;++i) {
+            u32 ref=rd<u32>(p,4+step*i);
+            if(indirect) {
+                if(!list(h,ref,kids,seen,expected,depth+1))return false;
+            } else {
+                if(kids.size()>=expected)return false;
+                kids.push_back(ref);
+            }
+        }
+        return true;
+    }
+    bool value(const Hive& h,u32 off,std::u16string& name) {
+        u32 len;
+        const u8* v=cell(h,off,len);
+        if(!v||len<vk::Name||v[0]!='v'||v[1]!='k')return false;
+        const u16 nl=rd<u16>(v,vk::NameLength);
+        bool narrow=rd<u16>(v,vk::Flags)&1;
+        if(nl>len-vk::Name||(!narrow&&(nl&1)))return false;
+        name=cell_name(v+vk::Name,nl,narrow);
+        u32 size=rd<u32>(v,vk::DataSize),data=rd<u32>(v,vk::DataOffset);
+        if(size&0x80000000u)return (size&0x7fffffffu)<=4;
+        if(!size)return true;
+        u32 extent;
+        const u8* p=cell(h,data,extent);
+        if(!p)return false;
+        if(!h.big_data()||size<=16344)return extent>=size;
+        if(extent<8||p[0]!='d'||p[1]!='b')return false;
+        const u16 count=rd<u16>(p,2);
+        if(count!=(uint64_t(size)+16343)/16344)return false;
+        u32 ls;
+        const u8* refs=cell(h,rd<u32>(p,4),ls);
+        if(!refs||count>ls/4)return false;
+        std::set<u32> segments;
+        for(u32 i=0;i<count;++i) {
+            const u32 at=rd<u32>(refs,i*4);
+            u32 part;
+            if(!segments.insert(at).second||!cell(h,at,part)||part<16344)return false;
+        }
+        return true;
+    }
+    // Reads the complete source metadata and verifies that a tolerant load could
+    // not have skipped a named value or child of this NK. Does not follow links.
+    bool backing(const RegNode& n,std::vector<u8>& security) {
+        if(!n.hive)return false;
+        const Hive& h=*n.hive;
+        u32 len;
+        const u8* p=cell(h,n.nk,len);
+        if(!p||len<nk::Name||p[0]!='n'||p[1]!='k')return false;
+        const u16 flags=rd<u16>(p,nk::Flags),nl=rd<u16>(p,nk::NameLength),cl=rd<u16>(p,nk::ClassLength);
+        if(nl>len-nk::Name||(!(flags&nk::CompName)&&(nl&1)))return false;
+        if(flags&~u16(0x3c))return false; // unknown NK semantics are not silently lost
+        if(cl) {
+            u32 extent;
+            if((cl&1)||!cell(h,rd<u32>(p,nk::ClassName),extent)||cl>extent)return false;
+        }
+        const u32 sk=rd<u32>(p,0x2c);
+        if(sk!=pnt_regf::nil) {
+            u32 extent;
+            const u8* q=cell(h,sk,extent);
+            if(!q||extent<20||q[0]!='s'||q[1]!='k')return false;
+            const u32 bytes=rd<u32>(q,16);
+            if(bytes>extent-20||bytes>1024u*1024u)return false;
+            security.assign(q+20,q+20+bytes);
+            if(!pnt_regf::descriptor_bounded(security))return false;
+        }
+        const u32 nkids=rd<u32>(p,nk::SubKeyCount),nv=rd<u32>(p,nk::ValueCount);
+        if((flags&nk::SymLink)&&(nkids||nv!=1))return false;
+        if(nkids>1000000||nv>1000000)return false;
+        std::vector<u32> kids;
+        if(nkids) {
+            std::set<u32> seen;
+            if(!list(h,rd<u32>(p,nk::SubKeyList),kids,seen,nkids)||kids.size()!=nkids)return false;
+            std::vector<std::u16string> names;
+            for(u32 k:kids) {
+                u32 kl;
+                const u8* v=cell(h,k,kl);
+                if(!v||kl<nk::Name||v[0]!='n'||v[1]!='k')return false;
+                const u16 name=rd<u16>(v,nk::NameLength);
+                const bool narrow=rd<u16>(v,nk::Flags)&nk::CompName;
+                if(!name||name>kl-nk::Name||(!narrow&&(name&1)))return false;
+                if(!spend(size_t(name)+sizeof(std::u16string)))return false;
+                names.push_back(cell_name(v+nk::Name,name,narrow));
+            }
+            if(!distinct(names))return false;
+        }
+        if(nv) {
+            u32 extent;
+            const u8* refs=cell(h,rd<u32>(p,nk::ValueList),extent);
+            if(!refs||nv>extent/4)return false;
+            std::vector<std::u16string> names;
+            for(u32 i=0;i<nv;++i) {
+                std::u16string name;
+                const u32 ref=rd<u32>(refs,i*4);
+                if(!value(h,ref,name))return false;
+                if(flags&nk::SymLink) {
+                    RegValue link;
+                    if(!same_name(name,u"SymbolicLinkValue")||!read_value(h,ref,link)||link.type!=reg::REG_LINK||
+                        link.data.empty()||(link.data.size()&1))return false;
+                }
+                if(!spend(name.size()*2+sizeof(std::u16string)))return false;
+                names.push_back(std::move(name));
+            }
+            if(!distinct(names))return false;
+        }
+        return true;
+    }
+    static bool distinct(std::vector<std::u16string>& names) {
+        auto less=[](const auto& a,const auto& b){return compare_names(a,b)<0;};
+        std::sort(names.begin(),names.end(),less);
+        return std::adjacent_find(names.begin(),names.end(),[](const auto& a,const auto& b){return same_name(a,b);})==names.end();
+    }
+};
+} // namespace
+
 // ---- hives of programs -------------------------------------------------------------------------
 //
 // A program can keep a registry of its own in a file (RegLoadAppKey). Its keys are in our journal like all others, below
@@ -2131,39 +2332,53 @@ std::u16string computer_name() {
 constexpr char kMark[] = "PocketNT";    // and 16 bytes, in a part of the base block that Windows leaves empty
 constexpr off_t kMarkAt = 0xE00;
 
-// A hive with nothing but its root.
+// A new app hive is a genuine registry object: materialize its initial
+// descriptor at creation time, not from whichever token later asks to save it.
 static std::vector<u8> empty_hive() {
-    std::vector<u8> f(0x2000);
-    auto put = [&](size_t at, auto v) { std::memcpy(&f[at], &v, sizeof v); };
-    const u64 now = system_time_100ns();
-    std::memcpy(&f[0], "regf", 4);
-    put(4, 1u), put(8, 1u), put(12, now);
-    put(20, 1u), put(24, 5u), put(32, 1u);          // version 1.5, loaded directly
-    put(36, 0x20u), put(40, 0x1000u), put(44, 1u);  // the root, the size of the bins
-    u32 sum = 0;
-    for (u32 i = 0; i < 508; i += 4) sum ^= rd<u32>(f.data(), i);
-    put(508, sum);
-    std::memcpy(&f[0x1000], "hbin", 4);
-    put(0x1008, 0x1000u), put(0x1014, now);
-    constexpr u32 kRoot = 0x58;
-    put(0x1020, -static_cast<int32_t>(kRoot));
-    std::memcpy(&f[0x1024], "nk", 2);
-    put(0x1026, u16{0x2C});  // a root that cannot be deleted, with a name in Latin-1
-    put(0x1028, now);
-    for (u32 at : {0x20u, 0x24u, 0x2Cu, 0x30u, 0x34u}) put(0x1020 + at, 0xFFFFFFFFu);  // no lists, security and class
-    put(0x1024 + nk::NameLength, u16{1});
-    f[0x1024 + nk::Name] = 'R';
-    put(0x1020 + kRoot, static_cast<int32_t>(0x1000 - 0x20 - kRoot));
-    return f;
+    pnt_regf::Node n;
+    n.name=u"R";
+    n.last_write=system_time_100ns();
+    const std::string sd=app_hive_creation_security();
+    n.security.assign(sd.begin(),sd.end());
+    auto out=pnt_regf::serialize(n,[](std::u16string_view a,std::u16string_view b){return compare_names(a,b);},n.last_write);
+    return std::move(out.file);
 }
 
-static void copy_keys(RegNode& from, const std::u16string& to) {
+// Keep original metadata when it can be verified. An old or malformed
+// source can still be opened as before, but cannot become a declared backup.
+static bool copy_keys(RegNode& from,const std::u16string& to,BackupAudit& audit,std::set<u32>& visited,NTSTATUS& status,unsigned depth=0) {
+    if(!nt_success(status))return false;
+    // References in an imported hive are a tree, not an arbitrary graph.
+    // Never recurse forever through the tolerant loader's malformed children.
+    if(depth>256||!visited.insert(from.nk).second) {
+        status=0xC000014C; // REGISTRY_CORRUPT
+        return false;
+    }
+    std::vector<u8> source_sd;
+    const bool backing_ok=audit.backing(from,source_sd)&&pnt_regf::descriptor_bounded(source_sd);
     reg_load(from);
     std::shared_ptr<RegNode> n;
     bool created;
-    if (!nt_success(reg_create(to, 0, from.cls, n, created))) return;
-    for (auto& v : from.values) reg_set_value(*n, v.name, v.type, v.data.data(), v.data.size());
-    for (auto& k : reg_kids(from)) copy_keys(*k, to + u"\\" + k->name);
+    status=reg_create(to,0,from.cls,n,created);
+    if(!nt_success(status))return false;
+    if(!created||!n){status=st::OBJECT_NAME_COLLISION;return false;}
+    bool verified=backing_ok;
+    for(auto& v:from.values) {
+        status=reg_set_value(*n,v.name,v.type,v.data.data(),v.data.size());
+        if(!nt_success(status))return false;
+    }
+    for(auto& k:reg_kids(from)) {
+        if(!copy_keys(*k,to+u"\\"+k->name,audit,visited,status,depth+1))verified=false;
+        if(!nt_success(status))return false;
+    }
+    if(backing_ok) {
+        status=reg_set_security(*n,std::string(source_sd.begin(),source_sd.end()));
+        if(!nt_success(status))return false;
+    }
+    const u32 flags=(verified?1u:0u)|(!from.link.empty()?2u:0u);
+    imported_metadata(*n,flags,from.last_write);
+    journal(kImportedMetadata,*n,u"",flags,reinterpret_cast<const u8*>(&from.last_write),sizeof from.last_write);
+    return n->backup_imported;
 }
 
 NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out) {
@@ -2183,6 +2398,7 @@ NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out) {
     if (fresh) {
         if (sb.st_size == 0) {
             const std::vector<u8> f = empty_hive();
+            if(f.empty())return st::NOT_SUPPORTED;
             if (pwrite(fd, f.data(), f.size(), 0) != static_cast<ssize_t>(f.size())) {
                 if (ftruncate(fd, 0) != 0) logf("[registry] half a hive stays in %s", file.c_str());
                 return 0xC000007F;  // DISK_FULL
@@ -2195,11 +2411,20 @@ NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out) {
     for (int i = 0; i < 16; ++i) std::snprintf(name + 2 * i, 3, "%02x", mark[8 + i]);
     const std::u16string path = std::u16string(kAppHives) + u"\\" + widen(name);
     if (fresh) {
-        if (auto h = Hive::open(file)) {
+        if (auto h = Hive::open(file,true)) {
             RegNode top;
             top.hive = h.get();
             top.nk = h->root();
-            copy_keys(top, path);
+            BackupAudit audit;
+            bool failed=false;
+            struct Reset { bool* was; ~Reset(){g_import_error=was;} } reset{g_import_error};
+            g_import_error=&failed;
+            std::set<u32> visited;
+            NTSTATUS copy_status=st::SUCCESS;
+            copy_keys(top,path,audit,visited,copy_status);
+            if(!nt_success(copy_status))return copy_status;
+            // Never publish a marker referring to records that were not durable.
+            if(failed||g_journal<0||::fsync(g_journal)!=0)return 0xC000007F;
         } else {
             return 0xC000014C;  // REGISTRY_CORRUPT
         }
