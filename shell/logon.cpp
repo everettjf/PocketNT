@@ -32,6 +32,15 @@ static LSA_STRING ansi(const char *s) {
     return {n, static_cast<USHORT>(n + 1), const_cast<char *>(s)};
 }
 
+// Who loads the user's profile tells lsass. Until then it keeps a name and password only for as long as the session lasts, and refuses those
+// that are to stay: programs asked for the password again with every start (#1043).
+static void profile_is_there(HANDLE user) {
+    auto loaded = reinterpret_cast<BOOL(WINAPI *)()>(reinterpret_cast<void *>(GetProcAddress(LoadLibraryW(L"advapi32.dll"), "CredProfileLoaded")));
+    if (!loaded || !ImpersonateLoggedOnUser(user)) return;
+    loaded();
+    RevertToSelf();
+}
+
 static NTSTATUS log_on() {
     add_account();
     LSA_STRING me = ansi("PocketNT"), package = ansi("MICROSOFT_AUTHENTICATION_PACKAGE_V1_0");
@@ -65,8 +74,11 @@ static NTSTATUS log_on() {
     HANDLE token;
     QUOTA_LIMITS quotas;
     NTSTATUS sub;
-    return LsaLogonUser(lsa, &me, Interactive, id, in, static_cast<ULONG>(data.size()), nullptr, &source, &profile, &profile_size,
-                        &session, &token, &quotas, &sub);
+    if (NTSTATUS s = LsaLogonUser(lsa, &me, Interactive, id, in, static_cast<ULONG>(data.size()), nullptr, &source, &profile, &profile_size,
+                                  &session, &token, &quotas, &sub))
+        return s;
+    profile_is_there(token);
+    return 0;
 }
 
 static void report(const wchar_t *what, LONG status) {

@@ -236,6 +236,7 @@ if command -v zig >/dev/null; then
     guest pipenowait
     guest iocpflags -lntdll
     guest minidump4g
+    guest credentials -ladvapi32
     guest extendview
     guest handedpipe -municode
     guest codedata
