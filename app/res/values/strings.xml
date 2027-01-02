@@ -277,6 +277,7 @@
     <string name="program_browser">Browse the web</string>
     <string name="program_video">Play videos and music</string>
     <string name="program_text">Write and edit text</string>
+    <string name="program_code">Write code</string>
     <string name="program_archives">Open ZIP and other archives</string>
     <string name="programs_basics">Basics</string>
     <string name="programs_everyday">Everyday tools</string>

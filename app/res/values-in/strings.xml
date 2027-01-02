@@ -227,6 +227,7 @@
     <string name="program_browser">Menjelajahi web</string>
     <string name="program_video">Memutar video dan musik</string>
     <string name="program_text">Menulis dan mengedit teks</string>
+    <string name="program_code">Menulis kode</string>
     <string name="program_archives">Membuka ZIP dan arsip lainnya</string>
     <string name="programs_web">Office di web</string>
     <string name="program_documents">Menulis dokumen</string>

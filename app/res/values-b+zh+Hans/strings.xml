@@ -259,6 +259,7 @@
     <string name="program_browser">浏览网页</string>
     <string name="program_video">播放视频和音乐</string>
     <string name="program_text">编辑文本</string>
+    <string name="program_code">编写代码</string>
     <string name="program_archives">打开 ZIP 等压缩文件</string>
     <string name="programs_basics">基本程序</string>
     <string name="programs_everyday">日常工具</string>
