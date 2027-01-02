@@ -176,6 +176,7 @@ struct Texture9 {
     u32 width = 1, height = 1, depth = 1, mips = 1, layers = 1, samples = 1;
     std::vector<SystemPart> parts;       // of a resource in the program's memory
     std::vector<Waiting> waiting;
+    bool given = false, asks = false;    // a picture was copied there, and the program has locked it to read that
     Slice memory;                        // a buffer's; of a texture that is locked, all its levels
     u32 busy = 0, written = 0;           // the last submission that reads a buffer, and that writes to it
     std::vector<u8> fresh;               // by subresource: `memory` has what the image has
@@ -595,6 +596,7 @@ HRESULT WINAPI lock(HANDLE h, LockArgs* a) {
     Texture9& t = *tex(a->resource);
     if (t.system) {
         arrive(u, t);
+        t.asks |= t.given && a->flags & LReadOnly;  // without that it may be Direct3D's own, which comes before each copy
         if (a->flags & LNotifyOnly || a->sub >= t.parts.size()) return S_OK;
         auto& p = t.parts[a->sub];
         a->data = p.memory, a->row = p.row, a->slice = p.slice;
@@ -1576,6 +1578,10 @@ HRESULT blt(Use& u, Texture9& from, u32 from_sub, RECT f, Texture9& to, u32 to_s
         if (!s) return E_OUTOFMEMORY;
         transfer(u, Op::ImageReadback, source, from_sub, u32(f.left), u32(f.top), 0, w, h, 1, s.place(), bytes, bytes * rows);
         to.waiting.push_back({to_sub, u.c.serial(), bytes, rows, bytes, u32(r.left), u32(r.top), s});
+        // The memory can be the program's own (the last argument of CreateOffscreenPlainSurface), and it may look there without a lock, as WPF
+        // does with the first picture of a window that lets others shine through. Who locks it is not made to wait here.
+        to.given = true;
+        if (!to.asks) arrive(u, to);
         return S_OK;
     }
     const bool same = w == u32(r.right - r.left) && h == u32(r.bottom - r.top) && to.form->dxgi == source.form->dxgi;

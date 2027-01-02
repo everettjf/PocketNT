@@ -224,6 +224,7 @@ if command -v zig >/dev/null; then
     guest pipenames
     guest pipewhole
     guest screen9 -ld3d9 -luser32 -lgdi32
+    guest copy9 -ld3d9 -luser32
     guest draw9 -ld3d9 -ld3dcompiler_47 -luser32
     guest pipegaps
     guest pipenowait
