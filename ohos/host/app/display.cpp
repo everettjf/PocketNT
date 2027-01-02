@@ -1037,7 +1037,7 @@ std::string request_clipboard(const std::string* text, std::optional<uint32_t> r
     if (++clipboard_serial == 0) ++clipboard_serial;
     const auto id = std::to_string(clipboard_serial);
     const std::string reply = "P " + id;
-    const std::string command = revision ? "S " + id + ' ' + std::to_string(*revision) : reply;
+    const std::string command = revision ? "P! " + id + ' ' + std::to_string(*revision) : reply;
     clipboard_reply.clear();
     clipboard_expected.clear();
     if (!send_command(text ? command + ' ' + escaped : command)) return "unavailable";

@@ -1949,13 +1949,13 @@ pid_t run_program(const std::string& line, bool service) {
 #ifdef __OHOS__
 constexpr size_t kClipboardPayloadLimit = 64 * 1024;
 
-// P id reads text, P id text pastes, and S id revision text replaces the clipboard if it has not changed.
+// P id reads text, P id text pastes, and P! id revision text replaces the clipboard if it has not changed.
 void clipboard_request(Client& client, const std::string& line) {
     unsigned id = 0;
     unsigned expected = 0;
     int end = 0;
-    const bool set_only = line[0] == 'S';
-    if (set_only ? std::sscanf(line.c_str(), "S %u %u%n", &id, &expected, &end) != 2 :
+    const bool set_only = line.starts_with("P! ");
+    if (set_only ? std::sscanf(line.c_str(), "P! %u %u%n", &id, &expected, &end) != 2 :
                    std::sscanf(line.c_str(), "P %u%n", &id, &end) != 1) return;
     if (!id || (set_only && size_t(end) >= line.size())) return;
     const bool has_text = size_t(end) < line.size();
@@ -2002,7 +2002,7 @@ void take_line(const std::string& line, Client* from = nullptr) {
         display().ev.notify_all();
         return;
     }
-    if (from && (line.starts_with("P ") || line.starts_with("S "))) {
+    if (from && (line.starts_with("P ") || line.starts_with("P! "))) {
         clipboard_request(*from, line);
         return;
     }
