@@ -1,0 +1,12 @@
+file: 1, error 0
+mapping: 1, error 0
+view: 1, error 0
+write copy: 1, was 20, error 0
+execute again: 1, byte B, error 0
+placeholder functions: 1, error 0
+placeholder: 1, error 0
+split: 1, error 0
+replace: 1, error 0
+write copy: 1, was 20, error 0
+execute again: 1, byte B, error 0
+[exit 0]
