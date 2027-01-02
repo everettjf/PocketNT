@@ -506,7 +506,7 @@ void init_device() {
         if (o & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) r |= Target;
         if (o & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) r |= Blendable;
         if (i == 13 || i == 31 || i == 37 || i == 51 || i == 58 || i == 63)
-            if (!(o & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) r |= Target | Blendable, fake_snorm = true;
+            if (g_props.vendorID == 0x19E5 && !(o & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) r |= Target | Blendable, fake_snorm = true;
         if (o & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) r |= Storage;
         if (d.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) r |= Depth;
         if (p.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) r |= Vertex;
