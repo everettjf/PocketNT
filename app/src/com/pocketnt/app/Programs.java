@@ -59,6 +59,8 @@ final class Programs {
         new Program("everything", "Everything", R.string.program_find, "everything.zip", "Everything/Everything.exe",
                 2, 10, "23dca1a64574bf30c9988bbaf5f1d201a0ec7ee9a15e12270ae92a52183cccc8", "https://www.voidtools.com/Everything-1.4.1.1032.ARM64.zip"),
         OPENSSH,
+        new Program("vscode", "Visual Studio Code", R.string.program_code, "vscode.zip", "Microsoft VS Code/Code.exe",
+                180, 800, "3d0c9c0e7bb9237b3191549409fc3067889ecebc2ba0edea560c4d85265b9147", "https://update.code.visualstudio.com/1.151.1/win32-arm64-archive/stable"),
     };
 
     /** Open-source programs for pictures, films, sound and documents (getartcraft.com), each the portable ARM64 zip of its maker's. */
