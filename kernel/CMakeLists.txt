@@ -55,7 +55,7 @@ if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
   target_compile_options(pntvk PRIVATE --target=aarch64-linux-android33
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fno-rtti)
   target_link_options(pntvk PRIVATE --target=aarch64-linux-android33 -static-libstdc++)
-  target_link_libraries(pntvk PRIVATE dl)
+  target_link_libraries(pntvk PRIVATE dl nativewindow)
   # The standalone OpenGL ES 3.x daemon (probe + triangle self-test) for future OpenGL 3+ support.
   add_executable(pntgl ../driver/gl/main.cpp ../driver/gl/glsl_es.cpp)
   target_compile_options(pntgl PRIVATE --target=aarch64-linux-android29

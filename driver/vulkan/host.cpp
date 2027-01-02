@@ -15,6 +15,9 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <android/hardware_buffer.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -464,6 +467,151 @@ VkResult VKAPI_PTR make_graphics(VkDevice d, VkPipelineCache cache, uint32_t n, 
 
 std::mutex g_devices_lock;
 std::map<VkDevice, VkQueue> g_first;  // a queue of each device
+Header* g_header = nullptr;
+
+#ifdef __ANDROID__
+constexpr uint32_t kVkStypeAhbProps = 1000129001u;
+constexpr uint32_t kVkStypeImportAhb = 1000129003u;
+constexpr uint32_t kVkExtMemAhbBit = 0x00000400u;
+
+struct VkAhbProperties {
+    VkStructureType sType;
+    void* pNext;
+    VkDeviceSize allocationSize;
+    uint32_t memoryTypeBits;
+};
+struct VkImportAhbInfo {
+    VkStructureType sType;
+    const void* pNext;
+    AHardwareBuffer* buffer;
+};
+using PfnGetAhbProps = VkResult(VKAPI_PTR*)(VkDevice, const AHardwareBuffer*, VkAhbProperties*);
+
+struct DirectSlot {
+    AHardwareBuffer* ahb = nullptr;
+    VkImage image = 0;
+    VkDeviceMemory memory = 0;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    u32 w = 0, h = 0;
+};
+struct DirectSwapchain {
+    u32 id = 0;
+    VkDevice device = nullptr;
+    VkCommandPool pool = 0;
+    u32 pool_family = ~0u;
+    VkCommandBuffer cmds[8] = {};
+    u32 w = 0, h = 0;
+    DirectSlot slots[kDirectSlots];
+};
+
+std::mutex g_direct_mu;
+VkDevice g_direct_dev = nullptr;
+PfnGetAhbProps g_p_ahb_props = nullptr;
+DirectSwapchain g_direct;
+
+u32 find_direct_memory(u32 bits, VkMemoryPropertyFlags want) {
+    for (u32 i = 0; i < g_types.memoryTypeCount; ++i)
+        if ((bits >> i & 1u) && (g_types.memoryTypes[i].propertyFlags & want) == want) return i;
+    return ~0u;
+}
+
+void destroy_direct_locked() {
+    if (!g_direct.id) return;
+    VkDevice d = g_direct.device;
+    if (d) {
+        {
+            std::lock_guard q(g_queue);
+            vk.DeviceWaitIdle(d);
+        }
+        if (g_direct.pool) vk.DestroyCommandPool(d, g_direct.pool, nullptr);
+        for (auto& sl : g_direct.slots) {
+            if (sl.image) vk.DestroyImage(d, sl.image, nullptr);
+            if (sl.memory) vk.FreeMemory(d, sl.memory, nullptr);
+            if (sl.ahb) AHardwareBuffer_release(sl.ahb);
+        }
+    }
+    g_direct = {};
+}
+
+u32 make_direct_swapchain(u32 swap_id, u32 w, u32 h, AHardwareBuffer* out_ahbs[kDirectSlots]) {
+    std::lock_guard lk(g_direct_mu);
+    VkDevice d = g_direct_dev;
+    PfnGetAhbProps get_props = g_p_ahb_props;
+    if (!d || !get_props || !swap_id || !w || !h || w > 8192 || h > 8192) return 0;
+    DirectSwapchain sw{};
+    sw.device = d;
+    sw.w = w;
+    sw.h = h;
+    auto cleanup = [&](const char* why) {
+        if (g_say && why) fprintf(stderr, "[vulkan] direct swapchain %ux%u failed: %s\n", w, h, why);
+        for (auto& sl : sw.slots) {
+            if (sl.image) vk.DestroyImage(d, sl.image, nullptr);
+            if (sl.memory) vk.FreeMemory(d, sl.memory, nullptr);
+            if (sl.ahb) AHardwareBuffer_release(sl.ahb);
+        }
+    };
+    for (u32 i = 0; i < kDirectSlots; ++i) {
+        AHardwareBuffer_Desc desc{};
+        desc.width = w;
+        desc.height = h;
+        desc.layers = 1;
+        desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+        desc.usage = AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+        AHardwareBuffer* ahb = nullptr;
+        if (AHardwareBuffer_allocate(&desc, &ahb) != 0 || !ahb) {
+            desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+            if (AHardwareBuffer_allocate(&desc, &ahb) != 0 || !ahb) {
+                cleanup("AHardwareBuffer_allocate");
+                return 0;
+            }
+        }
+        sw.slots[i].ahb = ahb;
+        VkAhbProperties props{VkStructureType(kVkStypeAhbProps), nullptr, 0, 0};
+        if (get_props(d, ahb, &props) != VK_SUCCESS || !props.allocationSize) {
+            cleanup("vkGetAndroidHardwareBufferPropertiesANDROID");
+            return 0;
+        }
+        VkExternalMemoryImageCreateInfo emi{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, nullptr, kVkExtMemAhbBit};
+        VkImageCreateInfo ic{};
+        ic.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ic.pNext = &emi;
+        ic.imageType = VK_IMAGE_TYPE_2D;
+        ic.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ic.extent = {w, h, 1};
+        ic.mipLevels = 1;
+        ic.arrayLayers = 1;
+        ic.samples = VK_SAMPLE_COUNT_1_BIT;
+        ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ic.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (vk.CreateImage(d, &ic, nullptr, &sw.slots[i].image) != VK_SUCCESS) {
+            cleanup("vkCreateImage");
+            return 0;
+        }
+        u32 mem_type = find_direct_memory(props.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (mem_type == ~0u) mem_type = find_direct_memory(props.memoryTypeBits, 0);
+        if (mem_type == ~0u) {
+            cleanup("no memory type");
+            return 0;
+        }
+        VkMemoryDedicatedAllocateInfo ded{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, sw.slots[i].image, 0};
+        VkImportAhbInfo imp{VkStructureType(kVkStypeImportAhb), &ded, ahb};
+        VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &imp, props.allocationSize, mem_type};
+        if (vk.AllocateMemory(d, &ma, nullptr, &sw.slots[i].memory) != VK_SUCCESS ||
+            vk.BindImageMemory(d, sw.slots[i].image, sw.slots[i].memory, 0) != VK_SUCCESS) {
+            cleanup("vkAllocateMemory/vkBindImageMemory");
+            return 0;
+        }
+        sw.slots[i].w = w;
+        sw.slots[i].h = h;
+        sw.slots[i].layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        out_ahbs[i] = ahb;
+    }
+    destroy_direct_locked();
+    sw.id = swap_id;
+    g_direct = sw;
+    return sw.id;
+}
+#endif
 
 VkResult make_device(VkPhysicalDevice pd, const VkDeviceCreateInfo& asked, VkDevice* out) {
     const auto there = host_extensions(pd);
@@ -485,6 +633,17 @@ VkResult make_device(VkPhysicalDevice pd, const VkDeviceCreateInfo& asked, VkDev
     if (fds) add("VK_KHR_external_memory"), add("VK_KHR_external_memory_fd");
     if (fds && buffers) add("VK_EXT_external_memory_dma_buf");
     if (ours) add("VK_KHR_external_memory"), add("VK_EXT_external_memory_host");
+#ifdef __ANDROID__
+    const bool ahb_ext = has(there, "VK_ANDROID_external_memory_android_hardware_buffer");
+    if (ahb_ext) {
+        add("VK_KHR_external_memory");
+        add("VK_KHR_dedicated_allocation");
+        add("VK_KHR_get_memory_requirements2");
+        add("VK_KHR_sampler_ycbcr_conversion");
+        add("VK_EXT_queue_family_foreign");
+        add("VK_ANDROID_external_memory_android_hardware_buffer");
+    }
+#endif
     VkDeviceCreateInfo ci = asked;
     ci.enabledExtensionCount = uint32_t(names.size());
     ci.ppEnabledExtensionNames = names.data();
@@ -515,6 +674,16 @@ VkResult make_device(VkPhysicalDevice pd, const VkDeviceCreateInfo& asked, VkDev
         std::lock_guard g(g_devices_lock);
         g_first[*out] = q;
     }
+#ifdef __ANDROID__
+    if (ahb_ext && vk.GetDeviceProcAddr) {
+        if (auto pfn = reinterpret_cast<PfnGetAhbProps>(vk.GetDeviceProcAddr(*out, "vkGetAndroidHardwareBufferPropertiesANDROID"))) {
+            std::lock_guard lk(g_direct_mu);
+            g_direct_dev = *out;
+            g_p_ahb_props = pfn;
+            if (g_header) __atomic_store_n(&g_header->direct_present, 1u, __ATOMIC_RELEASE);
+        }
+    }
+#endif
     static bool found = false;
     if (found) return VK_SUCCESS;
     found = true;
@@ -680,6 +849,13 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
             std::lock_guard g(g_devices_lock);
             g_first.erase(d);
         }
+#ifdef __ANDROID__
+        {
+            std::lock_guard lk(g_direct_mu);
+            if (g_direct.device == d) destroy_direct_locked();
+            if (g_direct_dev == d) g_direct_dev = nullptr, g_p_ahb_props = nullptr;
+        }
+#endif
         vk.DestroyDevice(d, nullptr);
         return true;
     }
@@ -831,6 +1007,102 @@ bool own(Call call, Get& c, Put<false>& out, bool& done) {
         out.raw(r);
         return true;
     }
+#ifdef __ANDROID__
+    case Call::QueuePresentKHR: {
+        VkQueue q = nullptr;
+        VkImage src_img = 0;
+        VkFence done = 0;
+        uint32_t family = 0, src_fmt = 0, w = 0, h = 0, swap_id = 0, slot = 0, frame_idx = 0, sem_count = 0;
+        c.handle(d);
+        c.handle(q);
+        c.raw(family);
+        c.raw(src_img);
+        c.raw(src_fmt);
+        c.raw(w);
+        c.raw(h);
+        c.raw(swap_id);
+        c.raw(slot);
+        c.raw(frame_idx);
+        c.raw(done);
+        c.raw(sem_count);
+        std::vector<VkSemaphore> sems(sem_count);
+        for (uint32_t i = 0; i < sem_count; ++i) c.raw(sems[i]);
+        if (c.failed || !d || !q || !src_img) return false;
+        VkResult r = VK_ERROR_OUT_OF_DATE_KHR;
+        {
+            std::lock_guard lk(g_direct_mu);
+            if (g_direct.id && g_direct.id == swap_id && g_direct.device == d && slot < kDirectSlots && frame_idx < 8) {
+                auto& sl = g_direct.slots[slot];
+                if (g_direct.pool_family != family) {
+                    if (g_direct.pool) {
+                        std::lock_guard ql(g_queue);
+                        vk.DeviceWaitIdle(d);
+                        vk.DestroyCommandPool(d, g_direct.pool, nullptr);
+                        g_direct.pool = 0;
+                        memset(g_direct.cmds, 0, sizeof g_direct.cmds);
+                    }
+                    VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
+                                               VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family};
+                    if (vk.CreateCommandPool(d, &pc, nullptr, &g_direct.pool) == VK_SUCCESS) g_direct.pool_family = family;
+                }
+                if (g_direct.pool && !g_direct.cmds[frame_idx]) {
+                    VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, g_direct.pool,
+                                                   VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+                    vk.AllocateCommandBuffers(d, &ca, &g_direct.cmds[frame_idx]);
+                }
+                VkCommandBuffer cmd = g_direct.cmds[frame_idx];
+                if (cmd && sl.image) {
+                    vk.ResetCommandBuffer(cmd, 0);
+                    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
+                                                VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
+                    r = vk.BeginCommandBuffer(cmd, &bi);
+                    if (r == VK_SUCCESS) {
+                        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT};
+                        const VkImageSubresourceRange dst_range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+                        VkImageMemoryBarrier to_dst{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr,
+                                                    sl.layout == VK_IMAGE_LAYOUT_UNDEFINED ? 0u : VK_ACCESS_MEMORY_WRITE_BIT,
+                                                    VK_ACCESS_TRANSFER_WRITE_BIT, sl.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                                    VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, sl.image, dst_range};
+                        vk.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 1, &to_dst);
+                        const bool same_rgba = src_fmt == VK_FORMAT_R8G8B8A8_UNORM || src_fmt == VK_FORMAT_R8G8B8A8_SRGB;
+                        if (same_rgba && w == sl.w && h == sl.h) {
+                            VkImageCopy cp{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {}, {sl.w, sl.h, 1}};
+                            vk.CmdCopyImage(cmd, src_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sl.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &cp);
+                        } else {
+                            VkImageBlit bl{};
+                            bl.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                            bl.srcOffsets[1] = {int(w), int(h), 1};
+                            bl.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                            bl.dstOffsets[1] = {int(sl.w), int(sl.h), 1};
+                            vk.CmdBlitImage(cmd, src_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, sl.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl,
+                                            (w == sl.w && h == sl.h) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
+                        }
+                        VkImageMemoryBarrier to_ext{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
+                                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                                                    VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, sl.image, dst_range};
+                        vk.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &to_ext);
+                        r = vk.EndCommandBuffer(cmd);
+                        if (r == VK_SUCCESS) {
+                            std::vector<VkPipelineStageFlags> stages(sem_count, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                            VkSubmitInfo si{};
+                            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                            si.waitSemaphoreCount = sem_count;
+                            si.pWaitSemaphores = sem_count ? sems.data() : nullptr;
+                            si.pWaitDstStageMask = sem_count ? stages.data() : nullptr;
+                            si.commandBufferCount = 1;
+                            si.pCommandBuffers = &cmd;
+                            std::lock_guard ql(g_queue);
+                            r = vk.QueueSubmit(q, 1, &si, done);
+                            if (r == VK_SUCCESS) sl.layout = VK_IMAGE_LAYOUT_GENERAL;
+                        }
+                    }
+                }
+            }
+        }
+        out.raw(r);
+        return true;
+    }
+#endif
     case Call::AcquireNextImageKHR: {  // see guest.cpp
         VkSemaphore s = 0;
         VkFence f = 0;
@@ -988,6 +1260,7 @@ int main(int argc, char** argv) {
     void* p = mmap(nullptr, kSharedBytes, PROT_READ | PROT_WRITE, MAP_SHARED, kMemoryFd, 0);
     if (p == MAP_FAILED) return 1;
     auto* header = static_cast<Header*>(p);
+    g_header = header;
     auto* channels = reinterpret_cast<Channel*>(static_cast<uint8_t*>(p) + kHeaderBytes);
     header->version = kProtocolVersion;
     const bool good = host_start(true);
@@ -1009,6 +1282,19 @@ int main(int argc, char** argv) {
         const ssize_t n = recv(kSocketFd, &r, sizeof r, 0);
         if (n < 0 && errno == EINTR) continue;
         if (n != sizeof r) break;  // the program has ended
+#ifdef __ANDROID__
+        if (r.reserved == kReqDirectSwap) {
+            const u32 w = u32(r.size >> 32), h = u32(r.size & 0xFFFFFFFFu);
+            AHardwareBuffer* ahbs[kDirectSlots] = {};
+            const u32 swap_id = make_direct_swapchain(r.id, w, h, ahbs);
+            if (send(kSocketFd, &swap_id, sizeof swap_id, MSG_NOSIGNAL) != sizeof swap_id) break;
+            if (swap_id) {
+                for (u32 i = 0; i < kDirectSlots; ++i)
+                    if (AHardwareBuffer_sendHandleToUnixSocket(ahbs[i], kSocketFd) != 0) _exit(0);
+            }
+            continue;
+        }
+#endif
         give_descriptor(r);
     }
     end();

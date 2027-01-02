@@ -16,7 +16,9 @@ using u32 = uint32_t;
 using u64 = uint64_t;
 using i32 = int32_t;
 
-constexpr u32 kProtocolVersion = 2;
+constexpr u32 kProtocolVersion = 3;
+constexpr u32 kDirectSlots = 3;
+constexpr u32 kReqDirectSwap = 1;
 constexpr int kSocketFd = 3, kMemoryFd = 4;  // what the host's program gets from the kernel; 0 to 2 are the usual ones
 constexpr u32 kHeaderBytes = 4096;
 constexpr u32 kChannels = 16, kChannelBytes = 1u << 20;
@@ -28,6 +30,10 @@ struct Header {
     volatile u32 ready;  // it can be asked
     u32 version;
     u32 reserved;
+    volatile u32 direct_present;  // the host process can present to AHardwareBuffer
+    volatile u32 direct_swap_id;  // armed direct swapchain id, or 0 for CPU readback
+    volatile u32 direct_width;
+    volatile u32 direct_height;
 };
 
 struct Channel {
@@ -50,7 +56,8 @@ struct Escape {
         Map = 2,      // a: the number that the host gave to memory of p bytes. p: where it is
         Wake = 3,     // a: which channel's `asked`
         Wait = 4,     // a: a channel, b: until its `answered` is not this, p: milliseconds
-        Present = 5,  // p: a PresentWindow
+        Present = 5,        // p: a PresentWindow
+        DirectPresent = 6,  // p: a DirectPresentWindow
     };
     u32 magic = kMagic;
     u32 op = 0;
@@ -67,6 +74,12 @@ struct PresentWindow {
     u32 rgba;  // red comes first in memory, not blue
 };
 static_assert(sizeof(PresentWindow) == 32);
+
+struct DirectPresentWindow {
+    u64 hwnd;
+    u32 width, height, swap_id, slot;
+};
+static_assert(sizeof(DirectPresentWindow) == 24);
 
 // The kernel asks the host for the descriptor of memory; the answer has its number, or 0 and no descriptor.
 struct MapRequest {

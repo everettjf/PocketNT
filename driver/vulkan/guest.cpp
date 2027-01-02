@@ -744,6 +744,9 @@ struct Frame {
     bool flush = false;
     VkFence copied = 0;
     VkCommandBuffer commands = nullptr;
+    VkQueue present_queue = nullptr;
+    uint32_t direct_swap = 0;
+    uint32_t direct_slot = 0;
     enum { Free, Acquired, Presented } state = Free;
     uint64_t since = 0;
 };
@@ -755,10 +758,16 @@ struct Swapchain {
     VkPresentModeKHR mode{};
     VkCommandPool pool = 0;
     uint32_t pool_family = ~0u;
+    uint32_t direct_slot = 0;
+    uint32_t shown_slot = ~0u, prev_shown_slot = ~0u;
+    bool slot_in_use[pntvk::kDirectSlots] = {};
     std::vector<Frame> frames;
     std::mutex lock;
     std::condition_variable changed;
     std::deque<uint32_t> waiting;
+    std::deque<uint32_t> retiring;
+    uint32_t latest = ~0u;
+    HANDLE wake = nullptr;
     bool ends = false, retired = false;
     uint64_t clock = 0;
     std::thread thread;
@@ -771,45 +780,150 @@ void show(Swapchain& s) {
     HDC dc = GetDC(nullptr);
     const int rate = std::clamp(GetDeviceCaps(dc, VREFRESH), 30, 240);
     ReleaseDC(nullptr, dc);
+    static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 2 /*high resolution*/, TIMER_ALL_ACCESS);
     std::unique_lock lk(s.lock);
     for (;;) {
-        s.changed.wait(lk, [&] { return s.ends || !s.waiting.empty(); });
-        if (s.waiting.empty()) return;
-        const uint32_t i = s.waiting.front();
-        s.waiting.pop_front();
-        Frame& f = s.frames[i];
-        const bool skip = s.mode == VK_PRESENT_MODE_MAILBOX_KHR && !s.waiting.empty();
-        lk.unlock();
-        const VkResult r = pnt_vkWaitForFences(s.device, 1, &f.copied, 1, 5000000000ull);
-        if (r == VK_SUCCESS && !skip) {
-            if (f.flush) {
-                const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, f.memory, 0, VK_WHOLE_SIZE};
-                pnt_vkInvalidateMappedMemoryRanges(s.device, 1, &all);
-            }
-            if (s.mode == VK_PRESENT_MODE_FIFO_KHR || s.mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR) {
-                // The screen takes one image at a time.
-                QueryPerformanceCounter(&now);
-                const LONGLONG due = last.QuadPart + hz.QuadPart / rate;
-                if (due > now.QuadPart) {
-                    LARGE_INTEGER t;
-                    t.QuadPart = -((due - now.QuadPart) * 10000000 / hz.QuadPart);
-                    static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 2 /*high resolution*/, TIMER_ALL_ACCESS);
-                    if (timer && SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 100);
-                    last.QuadPart = due;
+        if (!s.retiring.empty()) {
+            const uint32_t i = s.retiring.front();
+            s.retiring.pop_front();
+            Frame& f = s.frames[i];
+            lk.unlock();
+            pnt_vkWaitForFences(s.device, 1, &f.copied, 1, 5000000000ull);
+            lk.lock();
+            f.state = Frame::Free;
+            s.changed.notify_all();
+            continue;
+        }
+        if (!s.waiting.empty()) {
+            const uint32_t i = s.waiting.front();
+            s.waiting.pop_front();
+            Frame& f = s.frames[i];
+            const bool skip = (s.mode == VK_PRESENT_MODE_MAILBOX_KHR || (f.direct_swap && s.mode == VK_PRESENT_MODE_IMMEDIATE_KHR)) && !s.waiting.empty();
+            lk.unlock();
+            const VkResult r = pnt_vkWaitForFences(s.device, 1, &f.copied, 1, 5000000000ull);
+            if (r == VK_SUCCESS && !skip) {
+                if (!f.direct_swap && f.flush) {
+                    const VkMappedMemoryRange all{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, f.memory, 0, VK_WHOLE_SIZE};
+                    pnt_vkInvalidateMappedMemoryRanges(s.device, 1, &all);
+                }
+                if (f.direct_swap || s.mode == VK_PRESENT_MODE_FIFO_KHR || s.mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR) {
+                    // The screen takes one image at a time.
+                    QueryPerformanceCounter(&now);
+                    const LONGLONG due = last.QuadPart + hz.QuadPart / rate;
+                    if (due > now.QuadPart) {
+                        LARGE_INTEGER t;
+                        t.QuadPart = -((due - now.QuadPart) * 10000000 / hz.QuadPart);
+                        if (timer && SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 100);
+                        last.QuadPart = due;
+                    } else {
+                        last = now;
+                    }
+                }
+                if (f.direct_swap) {
+                    pntvk::DirectPresentWindow w{uint64_t(uintptr_t(s.window)), s.size.width, s.size.height, f.direct_swap, f.direct_slot};
+                    pntvk::Escape e;
+                    e.op = pntvk::Escape::DirectPresent;
+                    e.p = uint64_t(uintptr_t(&w));
+                    escape(e);
                 } else {
-                    last = now;
+                    pntvk::PresentWindow w{uint64_t(uintptr_t(s.window)), uint64_t(uintptr_t(f.pixels)), s.size.width, s.size.height, s.size.width * 4,
+                                           red_first(s.format)};
+                    pntvk::Escape e;
+                    e.op = pntvk::Escape::Present;
+                    e.p = uint64_t(uintptr_t(&w));
+                    escape(e);
                 }
             }
-            pntvk::PresentWindow w{uint64_t(uintptr_t(s.window)), uint64_t(uintptr_t(f.pixels)), s.size.width, s.size.height, s.size.width * 4,
-                                   red_first(s.format)};
-            pntvk::Escape e;
-            e.op = pntvk::Escape::Present;
-            e.p = uint64_t(uintptr_t(&w));
-            escape(e);
+            lk.lock();
+            if (f.direct_swap && f.direct_slot < pntvk::kDirectSlots) {
+                if (r == VK_SUCCESS && !skip) {
+                    s.prev_shown_slot = s.shown_slot;
+                    s.shown_slot = f.direct_slot;
+                }
+                s.slot_in_use[f.direct_slot] = false;
+            }
+            f.state = Frame::Free;
+            s.changed.notify_all();
+            continue;
         }
-        lk.lock();
-        f.state = Frame::Free;
-        s.changed.notify_all();
+        if (s.ends) return;
+        if (s.latest != ~0u) {
+            // Uncapped direct swapchain (MAILBOX / IMMEDIATE): keep letting the app render at full speed,
+            // and copy only the newest completed frame into a free AHardwareBuffer slot once per display tick.
+            QueryPerformanceCounter(&now);
+            const LONGLONG period = hz.QuadPart / rate;
+            const LONGLONG due = last.QuadPart + period;
+            if (due > now.QuadPart) {
+                LARGE_INTEGER t;
+                t.QuadPart = -((due - now.QuadPart) * 10000000 / hz.QuadPart);
+                lk.unlock();
+                if (timer && SetWaitableTimer(timer, &t, 0, nullptr, nullptr, FALSE)) {
+                    HANDLE hs[2] = {timer, s.wake};
+                    WaitForMultipleObjects(s.wake ? 2 : 1, hs, FALSE, 100);
+                }
+                lk.lock();
+                continue;
+            }
+            const uint32_t i = s.latest;
+            s.latest = ~0u;
+            uint32_t slot = ~0u;
+            for (uint32_t k = 0; k < pntvk::kDirectSlots; ++k) {
+                const uint32_t cand = (s.direct_slot + k) % pntvk::kDirectSlots;
+                if (!s.slot_in_use[cand] && cand != s.shown_slot && cand != s.prev_shown_slot) {
+                    slot = cand;
+                    s.direct_slot = (cand + 1) % pntvk::kDirectSlots;
+                    s.slot_in_use[cand] = true;
+                    break;
+                }
+            }
+            if (last.QuadPart && now.QuadPart - due < period) last.QuadPart = due;
+            else last = now;
+            Frame& f = s.frames[i];
+            lk.unlock();
+            const VkResult r = pnt_vkWaitForFences(s.device, 1, &f.copied, 1, 5000000000ull);
+            const uint32_t cur_swap = g_header ? __atomic_load_n(&g_header->direct_swap_id, __ATOMIC_ACQUIRE) : 0;
+            bool shown = false;
+            if (r == VK_SUCCESS && slot != ~0u && cur_swap && s.size.width == g_header->direct_width && s.size.height == g_header->direct_height) {
+                pnt_vkResetFences(s.device, 1, &f.copied);
+                VkResult cr = VK_ERROR_OUT_OF_DATE_KHR;
+                Request c(Call::QueuePresentKHR);
+                c.handle(s.device);
+                c.handle(f.present_queue);
+                c.raw(object(f.present_queue)->family);
+                c.raw(f.image);
+                uint32_t fmt = uint32_t(s.format);
+                c.raw(fmt);
+                c.raw(s.size.width);
+                c.raw(s.size.height);
+                c.raw(cur_swap);
+                c.raw(slot);
+                c.raw(i);
+                c.raw(f.copied);
+                const uint32_t sem_count = 0;
+                c.raw(sem_count);
+                if (c.go()) c.back.raw(cr);
+                if (cr == VK_SUCCESS && pnt_vkWaitForFences(s.device, 1, &f.copied, 1, 5000000000ull) == VK_SUCCESS) {
+                    pntvk::DirectPresentWindow w{uint64_t(uintptr_t(s.window)), s.size.width, s.size.height, cur_swap, slot};
+                    pntvk::Escape e;
+                    e.op = pntvk::Escape::DirectPresent;
+                    e.p = uint64_t(uintptr_t(&w));
+                    escape(e);
+                    shown = true;
+                }
+            }
+            lk.lock();
+            if (slot < pntvk::kDirectSlots) {
+                if (shown) {
+                    s.prev_shown_slot = s.shown_slot;
+                    s.shown_slot = slot;
+                }
+                s.slot_in_use[slot] = false;
+            }
+            f.state = Frame::Free;
+            s.changed.notify_all();
+            continue;
+        }
+        s.changed.wait(lk, [&] { return s.ends || !s.retiring.empty() || !s.waiting.empty() || s.latest != ~0u; });
     }
 }
 
@@ -824,8 +938,10 @@ void free_swapchain(Swapchain* s) {
         std::lock_guard lk(s->lock);
         s->ends = true;
         s->changed.notify_all();
+        if (s->wake) SetEvent(s->wake);
     }
     if (s->thread.joinable()) s->thread.join();
+    if (s->wake) CloseHandle(s->wake);
     pnt_vkDeviceWaitIdle(s->device);
     for (auto& f : s->frames) {
         pnt_vkDestroyFence(s->device, f.copied, nullptr);
@@ -849,6 +965,7 @@ VkResult VKAPI_CALL pnt_vkCreateSwapchainKHR(VkDevice d, const VkSwapchainCreate
     s->size = info->imageExtent;
     s->format = info->imageFormat;
     s->mode = info->presentMode;
+    s->wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     VkPhysicalDeviceMemoryProperties types{};
     pnt_vkGetPhysicalDeviceMemoryProperties(object(d)->physical, &types);
     s->frames.resize(std::clamp(info->minImageCount, 2u, kFrames));
@@ -979,23 +1096,105 @@ VkResult VKAPI_CALL pnt_vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR*
     std::vector<VkPipelineStageFlags> stages(info->waitSemaphoreCount, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
     for (uint32_t i = 0; i < info->swapchainCount; ++i) {
         Swapchain& s = *chain_of(info->pSwapchains[i]);
-        Frame& f = s.frames[info->pImageIndices[i]];
+        const uint32_t idx = info->pImageIndices[i];
+        Frame& f = s.frames[idx];
+        f.direct_swap = 0;
         pnt_vkResetFences(s.device, 1, &f.copied);
-        VkResult r = record_copy(s, f, object(queue)->family);
-        if (r == VK_SUCCESS) {
+        VkResult r = VK_ERROR_OUT_OF_DATE_KHR;
+        const uint32_t active_swap = g_header ? __atomic_load_n(&g_header->direct_swap_id, __ATOMIC_ACQUIRE) : 0;
+        const bool fmt_ok = s.format == VK_FORMAT_R8G8B8A8_UNORM || s.format == VK_FORMAT_R8G8B8A8_SRGB ||
+                            s.format == VK_FORMAT_B8G8R8A8_UNORM || s.format == VK_FORMAT_B8G8R8A8_SRGB;
+        const bool direct_ok = active_swap && fmt_ok && s.size.width == g_header->direct_width && s.size.height == g_header->direct_height;
+        const bool uncapped_direct = direct_ok && (s.mode == VK_PRESENT_MODE_MAILBOX_KHR || s.mode == VK_PRESENT_MODE_IMMEDIATE_KHR);
+        if (uncapped_direct) {
+            // Consume wait semaphores and signal f.copied without touching any AHardwareBuffer slot yet.
+            // show() copies only the newest frame right before each display refresh tick.
             VkSubmitInfo si{};
             si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
             if (!i) si.waitSemaphoreCount = info->waitSemaphoreCount, si.pWaitSemaphores = info->pWaitSemaphores, si.pWaitDstStageMask = stages.data();
-            si.commandBufferCount = 1;
-            si.pCommandBuffers = &f.commands;
             r = pnt_vkQueueSubmit(queue, 1, &si, f.copied);
-        }
-        {
-            std::lock_guard lk(s.lock);
-            f.since = ++s.clock;
-            f.state = r == VK_SUCCESS ? Frame::Presented : Frame::Free;
-            if (r == VK_SUCCESS) s.waiting.push_back(info->pImageIndices[i]);
-            s.changed.notify_all();
+            if (r == VK_SUCCESS) {
+                f.direct_swap = active_swap;
+                f.direct_slot = ~0u;
+                f.present_queue = queue;
+            }
+            {
+                std::lock_guard lk(s.lock);
+                f.since = ++s.clock;
+                f.state = r == VK_SUCCESS ? Frame::Presented : Frame::Free;
+                if (r == VK_SUCCESS) {
+                    if (s.latest != ~0u) s.retiring.push_back(s.latest);
+                    s.latest = idx;
+                }
+                s.changed.notify_all();
+                if (s.wake) SetEvent(s.wake);
+            }
+        } else {
+            if (direct_ok) {
+                uint32_t slot = ~0u;
+                {
+                    std::unique_lock lk(s.lock);
+                    auto pick = [&] {
+                        for (uint32_t k = 0; k < pntvk::kDirectSlots; ++k) {
+                            const uint32_t cand = (s.direct_slot + k) % pntvk::kDirectSlots;
+                            if (!s.slot_in_use[cand] && cand != s.shown_slot && cand != s.prev_shown_slot) {
+                                slot = cand;
+                                s.direct_slot = (cand + 1) % pntvk::kDirectSlots;
+                                s.slot_in_use[cand] = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+                    s.changed.wait(lk, [&] { return s.ends || pick(); });
+                }
+                if (slot != ~0u) {
+                    Request c(Call::QueuePresentKHR);
+                    c.handle(s.device);
+                    c.handle(queue);
+                    c.raw(object(queue)->family);
+                    c.raw(f.image);
+                    uint32_t fmt = uint32_t(s.format);
+                    c.raw(fmt);
+                    c.raw(s.size.width);
+                    c.raw(s.size.height);
+                    c.raw(active_swap);
+                    c.raw(slot);
+                    c.raw(idx);
+                    c.raw(f.copied);
+                    const uint32_t sem_count = !i ? info->waitSemaphoreCount : 0;
+                    c.raw(sem_count);
+                    for (uint32_t k = 0; k < sem_count; ++k) c.raw(info->pWaitSemaphores[k]);
+                    if (c.go()) c.back.raw(r);
+                    if (r == VK_SUCCESS) {
+                        f.direct_swap = active_swap;
+                        f.direct_slot = slot;
+                    } else {
+                        std::lock_guard lk(s.lock);
+                        s.slot_in_use[slot] = false;
+                        s.changed.notify_all();
+                    }
+                }
+            }
+            if (!f.direct_swap) {
+                r = record_copy(s, f, object(queue)->family);
+                if (r == VK_SUCCESS) {
+                    VkSubmitInfo si{};
+                    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                    if (!i) si.waitSemaphoreCount = info->waitSemaphoreCount, si.pWaitSemaphores = info->pWaitSemaphores, si.pWaitDstStageMask = stages.data();
+                    si.commandBufferCount = 1;
+                    si.pCommandBuffers = &f.commands;
+                    r = pnt_vkQueueSubmit(queue, 1, &si, f.copied);
+                }
+            }
+            {
+                std::lock_guard lk(s.lock);
+                f.since = ++s.clock;
+                f.state = r == VK_SUCCESS ? Frame::Presented : Frame::Free;
+                if (r == VK_SUCCESS) s.waiting.push_back(idx);
+                s.changed.notify_all();
+                if (s.wake) SetEvent(s.wake);
+            }
         }
         const VkExtent2D now = client_size(s.window);
         if (r == VK_SUCCESS && now.width && now.height && (now.width != s.size.width || now.height != s.size.height)) r = VK_ERROR_OUT_OF_DATE_KHR;

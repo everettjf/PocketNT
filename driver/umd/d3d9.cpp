@@ -240,6 +240,7 @@ struct Device9 {
     void* kernel[16];                    // D3DDDI_DEVICECALLBACKS, those in use
     HANDLE present = nullptr;
     Pace pace{};
+    u32 direct_slot = 0;
 
     u32 dirty = DAll;
     u32 rs[256] = {};
@@ -404,12 +405,14 @@ HRESULT make_surface(Device9& d, Texture9& t, HANDLE runtime) {
     u32 share = 0;
     {
         Use u(d);
-        s->memory = u.c.take(bytes, Readback);
+        s->memory = u.c.take(direct_tail(bytes) + sizeof(DirectFrame), Readback);
         if (runtime && s->memory) g_shares.sweep(u), share = g_shares.add(t.id);
     }
     HRESULT e = E_OUTOFMEMORY;
     if (s->memory) {
-        SharedTexture what{{0, t.width, t.height, 1, t.form->dxgi, s->pitch, bytes, 1}, GetCurrentProcessId(), t.id, 0, share, 3, t.depth, t.mips, t.layers, t.samples, 0x28};
+        s->direct = reinterpret_cast<DirectFrame*>(d.client->at(s->memory) + direct_tail(bytes));
+        s->direct->serial = 0;
+        SharedTexture what{{0, t.width, t.height, 1, t.form->dxgi, s->pitch, bytes, 1 | kDirectTail}, GetCurrentProcessId(), t.id, 0, share, 3, t.depth, t.mips, t.layers, t.samples, 0x28};
         AllocationInfo info{0, d.client->at(s->memory), &what, sizeof what, 0, 0};
         AllocateArgs a{nullptr, 0, runtime, 0, 1, &info};
         e = reinterpret_cast<HRESULT (WINAPI*)(HANDLE, AllocateArgs*)>(d.kernel[0])(d.runtime, &a);
@@ -1764,13 +1767,36 @@ HRESULT WINAPI present(HANDLE h, const PresentArgs* a) {
     }
     if (!t->surface)
         if (HRESULT e = make_surface(d, *t, nullptr); e < 0) return e;
-    {
-        Use u(d);
-        auto& k = u.add<PresentCmd>(Op::Present);
-        k.image = t->id, k.layer = 0, k.to = t->surface->memory.place(), k.pitch = t->surface->pitch, k.width = t->width, k.height = t->height, k.pad = 0;
-        u.c.push();
-        t->surface->serial = u.c.flush();
-        if (u.c.lost()) return HRESULT(0x88760868);
+    // As Direct3D 11 presents: where the kernel has armed the direct swapchain for a window this frame fills, the GPU
+    // writes it into a hardware buffer the display shows, and no copy is read back. Else the copy, as always.
+    const auto& hdr = d.client->header();
+    const u32 active_swap = hdr.direct_swap_id;
+    const u32 shown_format = t->form->dxgi;
+    const bool fmt_ok = (shown_format >= 87 && shown_format <= 88) || (shown_format >= 90 && shown_format <= 93) ||
+                        (shown_format >= 27 && shown_format <= 29);
+    const bool use_direct = active_swap != 0 && fmt_ok && !a->to &&
+                            t->width == hdr.direct_width && t->height == hdr.direct_height;
+    if (use_direct) {
+        const u32 slot = d.direct_slot++ % kDirectSlots;
+        {
+            Use u(d);
+            auto& k = u.add<DirectPresentCmd>(Op::DirectPresent);
+            k.image = t->id, k.layer = 0, k.width = t->width, k.height = t->height, k.slot = slot, k.swap_id = active_swap;
+            u.c.push();
+            t->surface->serial = u.c.flush();
+            if (u.c.lost()) return HRESULT(0x88760868);
+        }
+        *t->surface->direct = {t->surface->serial, active_swap, slot, t->surface->memory.place(), t->surface->pitch, t->width, t->height};
+    } else {
+        {
+            Use u(d);
+            auto& k = u.add<PresentCmd>(Op::Present);
+            k.image = t->id, k.layer = 0, k.to = t->surface->memory.place(), k.pitch = t->surface->pitch, k.width = t->width, k.height = t->height, k.pad = 0;
+            u.c.push();
+            t->surface->serial = u.c.flush();
+            if (u.c.lost()) return HRESULT(0x88760868);
+        }
+        t->surface->direct->serial = 0;
     }
     const LONGLONG sent = ticks();
     PresentCallbackArgs p;
