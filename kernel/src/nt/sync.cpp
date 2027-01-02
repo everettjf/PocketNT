@@ -553,6 +553,7 @@ static void alert_thread_by_id(Thread& th) {
 // Uses a per-thread 3-state Linux futex (0=none, 1=alerted, 2=waiting) to avoid wait_mutex().
 NTSYS(NtWaitForAlertByThreadId) {
     Thread* me = c.th;
+    if (ends_in_call(*me)) return st::THREAD_IS_TERMINATING;
     u64 timeout_ptr = c.arg(1);
     u32 cur = 1;
     if (me->id_alert.compare_exchange_strong(cur, 0, std::memory_order_acq_rel, std::memory_order_relaxed))
