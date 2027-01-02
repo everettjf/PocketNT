@@ -213,8 +213,8 @@ static void paint_frame() {
     c.fill({0, v.bottom, s.cx, s.cy}, ui::kBar);
     c.fill({0, v.bottom, s.cx, v.bottom + 1}, ui::kBorder);
     RECT box = search_box();
-    c.round(box, px(17), ui::kBorder);
-    c.round({box.left + 1, box.top + 1, box.right - 1, box.bottom - 1}, px(16), ui::kField);
+    c.round(box, ui::kWin10 ? 0 : px(17), ui::kBorder);
+    c.round({box.left + 1, box.top + 1, box.right - 1, box.bottom - 1}, ui::kWin10 ? 0 : px(16), ui::kField);
     c.symbol(0xE721, {box.left + px(6), box.top, box.left + px(38), box.bottom}, ui::kFaint, 14);
     RECT text{box.left + px(42), box.top, box.right - px(12), box.bottom};
     c.text(g_typed.empty() ? ui::word(ui::Word::SearchHint) : g_typed.c_str(), text, g_typed.empty() ? ui::kFaint : ui::kText, ui::font(13));
@@ -229,7 +229,7 @@ static void paint_frame() {
     c.symbol(0xE77B, {foot.left, s.cy - px(42), foot.left + px(28), s.cy - px(14)}, ui::kText, 14);
     c.text(user, {foot.left + px(38), foot.top, foot.right, foot.bottom}, ui::kText, ui::font(12));
     c.symbol(0xE7E8, power_button(), ui::kText, 16);
-    c.panel(px(8), ui::kBorder);
+    c.panel(ui::kWin10 ? 0 : px(8), ui::kBorder);
     const int at = std::min<int>(text.left + typed.cx, text.right);
     SetCaretPos(Canvas::from_right ? s.cx - 1 - at : at, box.top + px(9));
     g_frame_old = false;
@@ -239,7 +239,7 @@ static void paint_frame() {
 static void place() {
     if (!g_shown || !g_frame) return;
     const RECT work = ui::work_area();
-    const int side = (Canvas::from_right ? GetSystemMetrics(SM_CXSCREEN) - work.right : work.left) + px(12);  // that the taskbar begins at
+    const int side = (Canvas::from_right ? GetSystemMetrics(SM_CXSCREEN) - work.right : work.left) + (ui::kWin10 ? 0 : px(12));  // that the taskbar begins at
     const int x = taskbar::in_the_middle() ? std::max<int>(side, (work.left + work.right - g_frame->width) / 2) : side;
     ui::slide_panel(*g_frame, g_window, x, taskbar::start_on_bar() ? work.bottom + px(12) : work.bottom, g_opened);
 }

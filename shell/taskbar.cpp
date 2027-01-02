@@ -98,6 +98,11 @@ static void read_align() {
     g_middle = !RegGetValueW(HKEY_CURRENT_USER, kAdvanced, kAlign, RRF_RT_REG_DWORD, nullptr, &v, &size) && v == 1;
     v = 0, size = sizeof v;
     g_start_on_bar = !RegGetValueW(HKEY_CURRENT_USER, ui::kKey, kStartOnBar, RRF_RT_REG_DWORD, nullptr, &v, &size) && v == 1;
+#if defined(BUILD_WIN10)
+    g_middle = false, g_start_on_bar = true;
+#elif defined(BUILD_WIN11)
+    g_middle = true, g_start_on_bar = false;
+#endif
     v = 0;
     size = sizeof v;
     g_small = !RegGetValueW(HKEY_CURRENT_USER, kAdvanced, kSmall, RRF_RT_REG_DWORD, nullptr, &v, &size) && v == 1;
@@ -684,7 +689,8 @@ static void draw(HDC to) {
     c.fill(all, ui::kBar);
     c.fill({0, 0, all.right, 1}, ui::kBorder);
     auto back = [&](const RECT &r, COLORREF color) {
-        c.round({r.left + px(2), r.top + px(3), r.right - px(2), r.bottom - px(3)}, px(4), color);
+        if (ui::kWin10) c.fill(r, color);
+        else c.round({r.left + px(2), r.top + px(3), r.right - px(2), r.bottom - px(3)}, px(4), color);
     };
     if (g_hover.part != Part::None && g_hover.part != Part::Desktop && g_hover.part != Part::App && g_hover.part != Part::Search && g_hover.part != Part::Status)
         back(rect_of(layout, g_hover), ui::kHover);
@@ -692,7 +698,15 @@ static void draw(HDC to) {
     RECT start = rect_of(layout, {Part::Start});
     if (start::shown()) back(start, ui::kActive);
     int pane = px(g_small ? 7 : 9), gap = px(1), cx = (start.left + start.right) / 2, cy = all.bottom / 2;
-    for (int row = 0; row < 2; row++)
+    if (ui::kWin10) {  // the slanted flag of four panes
+        const int w = px(18), x0 = cx - w / 2;
+        for (int x = 0; x < w; x++) {
+            if (x == w * 4 / 9) continue;
+            const int h = px(7) + x * px(3) / w;
+            c.fill({x0 + x, cy - h, x0 + x + 1, cy}, ui::kText);
+            c.fill({x0 + x, cy + px(1), x0 + x + 1, cy + h}, ui::kText);
+        }
+    } else for (int row = 0; row < 2; row++)
         for (int col = 0; col < 2; col++) {
             int x = col ? cx + gap : cx - gap - pane, y = row ? cy + gap : cy - gap - pane;
             c.round({x, y, x + pane, y + pane}, px(1), ui::kAccent);
@@ -745,7 +759,8 @@ static void draw(HDC to) {
             c.icon(ic, (r.left + r.right - side) / 2, (r.bottom - side) / 2, side);
             if (!s.windows.empty()) {
                 int len = active ? px(16) : px(6), mid = (r.left + r.right) / 2;
-                c.round({mid - len / 2, r.bottom - px(5), mid + len / 2, r.bottom - px(2)}, px(1), active ? ui::kAccent : ui::kFaint);
+                if (ui::kWin10) c.fill({r.left + (active ? 0 : px(6)), r.bottom - px(2), r.right - (active ? 0 : px(6)), r.bottom}, ui::kAccent);
+                else c.round({mid - len / 2, r.bottom - px(5), mid + len / 2, r.bottom - px(2)}, px(1), active ? ui::kAccent : ui::kFaint);
                 if (s.windows.size() > 1) {
                     c.round({r.right - px(3), r.top + px(7), r.right - px(1), r.bottom - px(7)}, px(1), ui::kBorder);
                 }

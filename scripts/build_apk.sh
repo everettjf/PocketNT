@@ -35,7 +35,7 @@ RES="$ROOT/app/res"
 if [ "$ID" != "com.pocketnt.app" ]; then
   # A build beside the usual one says so in its name.
   cp -r "$ROOT/app/res" "$OUT/resrc"
-  sed -E "s/(<string name=\"app_name\"[^>]*>)[^<]*/\1PocketNT dev/" "$RES/values/strings.xml" > "$OUT/resrc/values/strings.xml"  # -i differs on a Mac
+  sed -E "s/(<string name=\"app_name\"[^>]*>)[^<]*/\1${POCKETNT_LABEL:-PocketNT dev}/" "$RES/values/strings.xml" > "$OUT/resrc/values/strings.xml"  # -i differs on a Mac
   RES="$OUT/resrc"
 fi
 sed -E "s/com\.pocketnt\.app\.(files|documents)\"/$ID.\1\"/" "$ROOT/app/AndroidManifest.xml" > "$OUT/AndroidManifest.xml"
