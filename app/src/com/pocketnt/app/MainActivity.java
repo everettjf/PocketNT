@@ -1121,7 +1121,7 @@ public final class MainActivity extends PanelActivity {
         root.addView(clearBox, tlp);
 
         CheckBox fit = new CheckBox(dlgCtx);
-        fit.setText(R.string.typing_fit);
+        fit.setText(getString(R.string.typing_fit, orientation));
         fit.setChecked(typingHeight() > 0);
         root.addView(fit, 0, tlp);
         TextView heightLabel = caption(dlgCtx, R.string.typing_auto);
@@ -1130,7 +1130,7 @@ public final class MainActivity extends PanelActivity {
         height.setMin(20);
         height.setMax(100);
         height.setProgress(fit.isChecked() ? typingHeight() : 100);
-        height.setContentDescription(getString(R.string.typing_fit));
+        height.setContentDescription(getString(R.string.typing_fit, orientation));
         root.addView(height, 2, slp);
         Runnable heightChanged = () -> {
             heightChoice[0] = fit.isChecked() ? height.getProgress() : 0;
