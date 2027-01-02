@@ -15,6 +15,7 @@ int mount(const wchar_t *image);      // puts a disc image into its drive, and s
 void look_at_drives();               // tells Explorer when a disc has come or gone; asked every second
 int background(const wchar_t *file);  // the picture of the desktop
 int settings(const wchar_t *uri);    // ms-settings: the page of the Control Panel, or the app's menu
+int open_app(const wchar_t *aumid, const wchar_t *args);  // a packaged app by its AUMID, with its arguments
 bool picture(const wchar_t *file);   // whether the viewer (viewer.hpp) shows this type
 
 }

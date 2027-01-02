@@ -98,6 +98,7 @@ struct LateStatus {
     }
 };
 // The full NT path named by an OBJECT_ATTRIBUTES, with RootDirectory resolved.
+NTSTATUS resolve_named_objects(std::u16string& path);
 NTSTATUS object_path(u64 attrs, std::u16string& out);
 // The same for an object that is made: with an empty name it has none, whatever directory is given.
 NTSTATUS new_object_path(u64 attrs, std::u16string& out);

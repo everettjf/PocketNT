@@ -91,6 +91,8 @@ int present_user() {
     auto find = [](const wchar_t *dll, const char *name) { return reinterpret_cast<void *>(GetProcAddress(LoadLibraryW(dll), name)); };
     auto query = reinterpret_cast<BOOL(WINAPI *)(ULONG, HANDLE *)>(find(L"wtsapi32.dll", "WTSQueryUserToken"));
     auto inform = reinterpret_cast<HRESULT(WINAPI *)(HANDLE)>(find(L"usermgrcli.dll", "UMgrInformUserLogon"));
+    auto launch_sihost = reinterpret_cast<HRESULT(WINAPI *)(const wchar_t *)>(find(L"usermgrcli.dll", "UMgrLaunchShellInfrastructureHost"));
+    auto set_shell = reinterpret_cast<HRESULT(WINAPI *)(HANDLE)>(find(L"usermgrcli.dll", "UMgrSetShellInformation"));
     if (!query || !inform) return 1;
     HRESULT result = E_FAIL;
     for (int i = 0; i < 250 && FAILED(result); i++) {  // it has only begun to start
@@ -100,6 +102,11 @@ int present_user() {
             continue;
         }
         result = inform(user);
+        if (SUCCEEDED(result)) {
+            // Register the interactive session's shell host so packaged apps can activate.
+            if (launch_sihost) launch_sihost(L"WinSta0\\Default");
+            if (set_shell) set_shell(user);
+        }
         CloseHandle(user);
     }
     if (FAILED(result)) report(L"the User Manager does not take the user", result);

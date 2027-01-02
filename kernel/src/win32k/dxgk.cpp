@@ -1109,6 +1109,12 @@ static void to_8_bits(const decltype(Object::what)& a, u64 memory, std::vector<u
         if (a.format == 113) {
             const u8* in = gp<u8>(memory + u64(y) * a.pitch);
             for (u32 x = 0; x < a.width; ++x) to[x] = colors[in[x]];
+        } else if (a.format == 65) {
+            const u8* in = gp<u8>(memory + u64(y) * a.pitch);
+            for (u32 x = 0; x < a.width; ++x) {
+                const u32 v = in[x];
+                to[x] = v << 24 | v << 16 | v << 8 | v;
+            }
         } else if (a.format == 85) {
             const u16* in = gp<u16>(memory + u64(y) * a.pitch);
             for (u32 x = 0; x < a.width; ++x) {
@@ -1425,8 +1431,9 @@ NTSYS(NtGdiDdDDIPresent) {
     }
     const bool later = gpu && has_win && !other_bits && (was_direct || (!(flags & 1) && !gpu_done(serial)));
     if (gpu && !later) frames_shown(), gpu_wait(serial);
+    const bool composed_end = !(flags & 1) && !*gp<u64>(p + 8) && !whole && *gp<u32>(p + 0x168) == 7;
     std::vector<u32> made;
-    if (other_bits) to_8_bits(a, src->memory, made);
+    if (other_bits && !composed_end) to_8_bits(a, src->memory, made);
     if (!(flags & 1) && !*gp<u64>(p + 8) && !whole) return present_composed(p, flags, src, rgba, made);  // not Blt
     std::optional<UserGuard> lock(std::in_place);
     Window* w = whole ? whole_screen_window() : window(*gp<u64>(p + 8));
@@ -1810,5 +1817,6 @@ std::vector<GpuProcessStats> gpu_stats_snapshot() {
     return out;
 }
 
+NTSYS(NtGdiDdDDIFlushHeapTransitions) { return st::SUCCESS; }
 
 }  // namespace pn::win32k

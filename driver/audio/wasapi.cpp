@@ -1202,6 +1202,10 @@ extern "C" HRESULT WINAPI PntDevicePartInterface(void*, GUID, void** out) {
     return E_NOTIMPL;
 }
 
+extern "C" HRESULT WINAPI PntAudioPolicy() {
+    return E_NOTIMPL;
+}
+
 // ActivateAudioInterfaceAsync: the object is there at once, but the program hears of it from
 // another thread, as it expects.
 struct Activation final : Object<IActivateAudioInterfaceAsyncOperation> {

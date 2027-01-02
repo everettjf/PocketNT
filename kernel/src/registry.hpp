@@ -88,6 +88,8 @@ NTSTATUS reg_create(const std::u16string& path, u32 options, const std::u16strin
 NTSTATUS reg_delete(RegNode& n);
 // The root of the hive that a program keeps in this file, which is made if there is none.
 NTSTATUS reg_app_hive(const std::string& file, std::shared_ptr<RegNode>& out);
+// Serializes a registry subtree into a Windows regf hive file on fd (NtSaveKey / NtSaveKeyEx).
+NTSTATUS reg_save_key(RegNode& n, int fd);
 // Whether a key is the root of the person's own registry, which is there from the start.
 bool reg_is_users(const RegNode& n);
 // Whether a key is the root of a program's own hive (\REGISTRY\A\<id>).

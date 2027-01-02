@@ -442,7 +442,12 @@ NTSYS(NtCreateUserProcess) {
         spec.debug_object_id = inherited_dbg_obj;
         spec.no_debug_inherit = false;
     }
-    spec.token = token_state(token ? token.get() : process_token().get());
+    Object* src_token = token ? token.get() : process_token().get();
+    spec.token = token_state(src_token);
+    // The token's security attributes travel to the child, as Windows duplicates the token. The activator
+    // sets the package attributes (WIN://SYSAPPID, WIN://PKG, WIN://PKGHOSTID) on it before starting the program.
+    if (src_token->type == ObjType::Token && !static_cast<Token*>(src_token)->security_attrs.empty())
+        spec.token_attrs = encode_security_attrs(static_cast<Token*>(src_token)->security_attrs);
     if (pflags & 0x40) spec.protection = protection;  // PROCESS_CREATE_FLAGS_PROTECTED_PROCESS
     spec.image = image_nt.rfind(u"\\??\\", 0) == 0 ? image_nt.substr(4) : image_nt;
     spec.cmdline = handed.empty() ? ustr(pp, kCmdLine, normalized) : handed;

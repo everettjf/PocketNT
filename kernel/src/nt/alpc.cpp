@@ -1267,6 +1267,7 @@ NTSYS(NtAlpcCreatePort) {
     p->pid = process().pid;
     p->server_session = process().session;
     p->owner_account = static_cast<i32>(owner);
+    p->token = token_state(process_token().get());
     if (u64 a = c.arg(2)) {
         p->flags = *gp<u32>(a);
         p->max_message = *gp<u64>(a + 0x10);
@@ -1281,7 +1282,10 @@ NTSYS(NtAlpcCreatePort) {
 // NtAlpcConnectPort(PortHandle, PortName, ObjectAttributes, PortAttributes, Flags, RequiredServerSid,
 //                   ConnectionMessage, BufferLength, OutMessageAttributes, InMessageAttributes, Timeout)
 NTSYS(NtAlpcConnectPort) {
-    return connect(c, c.arg(0), read_ustr(c.arg(1)), c.arg(3), c.arg32(4), c.arg(6), c.arg(7), c.arg(8), c.arg(9),
+    std::u16string path = read_ustr(c.arg(1));
+    NTSTATUS s = resolve_named_objects(path);
+    if (!nt_success(s)) return s;
+    return connect(c, c.arg(0), path, c.arg(3), c.arg32(4), c.arg(6), c.arg(7), c.arg(8), c.arg(9),
                    c.arg(10));
 }
 
@@ -1320,6 +1324,7 @@ NTSYS(NtAlpcAcceptConnectPort) {
             Port* client = m->client;
             Port* p = shm_new<Port>();
             p->kind = Port::Server;
+            p->token = token_state(effective_token().get());
             p->connection = client->connection;
             p->connection->refs++;
             p->context = client->context = c.arg(5);
@@ -1593,7 +1598,16 @@ NTSYS(NtAlpcQueryInformation) {
             if (account < 0 || account > static_cast<i32>(Account::Anonymous)) return st::NOT_SUPPORTED;
             alignas(u32) u8 sid[32];
             const u32 size = write_account_sid(reinterpret_cast<u64>(sid), static_cast<Account>(account));
-            return size == bytes && !std::memcmp(sid, caller, size) ? st::SUCCESS : 0xC00002A0;  // STATUS_SERVER_SID_MISMATCH
+            if (size == bytes && !std::memcmp(sid, caller, size)) return st::SUCCESS;
+            // Services that Windows runs as LocalService (S-1-5-19) or NetworkService (S-1-5-20) run as LocalSystem here (registry.cpp).
+            if (static_cast<Account>(account) == Account::System && bytes == 12) {
+                for (Account svc : {Account::LocalService, Account::NetworkService}) {
+                    if (write_account_sid(reinterpret_cast<u64>(sid), svc) == 12 &&
+                        !std::memcmp(sid, caller, 12))
+                        return st::SUCCESS;
+                }
+            }
+            return 0xC00002A0;  // STATUS_SERVER_SID_MISMATCH
         }
         case 12: {  // AlpcServerSessionInformation {SessionId, ProcessId}
             if (len < 8 || !po) return st::INFO_LENGTH_MISMATCH;
@@ -1665,15 +1679,35 @@ static NTSTATUS impersonate(Call& c) {
     NTSTATUS s;
     auto po = port_of(c.arg(0), s);
     if (!po || !po->port) return s;
-    u64 token = 0;
+    u64 token = 0, sender_pid = 0;
     {
         Guard g;
         auto it = c.arg(1) ? alpc().messages.find(message_id(c.arg(1))) : alpc().messages.end();
-        if (it != alpc().messages.end()) token = it->second->token;
-        else if (po->port->peer) token = po->port->peer->token;
-        else return st::INVALID_PARAMETER;
+        if (it != alpc().messages.end()) {
+            token = it->second->token;
+            sender_pid = it->second->pid;
+        } else if (po->port->peer) {
+            token = po->port->peer->token;
+            sender_pid = po->port->peer->pid;
+        } else return st::INVALID_PARAMETER;
     }
     auto t = make_token(token);
+    if (sender_pid) {
+        if (sender_pid == process().pid) {
+            set_token_package(*t, process().image_path);
+            t->security_attrs = process_token()->security_attrs;
+        } else if (auto p = ke::open_process(sender_pid)) {
+            set_token_package(*t, p->image_path);
+            if (p->cell) {
+                std::string raw;
+                {
+                    ke::Guard g;
+                    raw.assign(p->cell->token_attrs.data(), p->cell->token_attrs.size());
+                }
+                if (!raw.empty()) decode_security_attrs(raw, t->security_attrs);
+            }
+        }
+    }
     t->impersonation = true;
     t->level = 2;
     impersonate_as(*c.th, t);

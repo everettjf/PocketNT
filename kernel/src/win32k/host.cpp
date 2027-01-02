@@ -962,7 +962,7 @@ void compose(const Rect& dirty) {
     if (ready()) {
         for (Window* w = desktop()->first_child(); w && !left.empty(); w = w->next()) {
             departing(w->hwnd);
-            if (!w->visible() || !w->surf || w->destroying || view_of(w) != g_to.view) continue;
+            if (!w->visible() || !w->surf || w->destroying || hidden_shell_host(w) || view_of(w) != g_to.view) continue;
             if (!g_to.view && moving) {
                 auto it = pictures.find(w->hwnd);
                 if (it != pictures.end() && it->second.kind != Motion::Still) {

@@ -52,6 +52,7 @@ HIVES = ["SYSTEM", "SOFTWARE", "DEFAULT", "SAM", "SECURITY"]
 # other parts of the Windows directory.
 TYPES = "dll exe com drv nls ocx cpl tlb acm ax msc tsp scr rs uce mof json xsl xslt vbs js cmd bat dat gif png ico rll ime tbl wsf ini rsp inf xml bin iec".split()
 PARTS = """Cursors Fonts Globalization Registration Branding ShellComponents ShellExperiences SystemResources Web resources en-US {lang}
+rescache/_merged
 explorer.exe notepad.exe regedit.exe WindowsShell.Manifest System32/en-US System32/{lang} System32/drivers/etc System32/WinMetadata""".split()
 
 # .NET Framework as ARM64 code, its assemblies, PowerShell, the snap-ins, the management classes and
@@ -72,6 +73,13 @@ EDGE = "Program Files (x86)/Microsoft/Edge"
 ACCOUNT_PICTURES = "ProgramData/Microsoft/User Account Pictures"
 MENU = "ProgramData/Microsoft/Windows/Start Menu"
 COMMON = "Program Files/Common Files"  # OLE DB and ADO, above all
+# The Calculator and what it stands on. An image keeps several versions and processors of each,
+# so their directories are matched by their beginning.
+PACKAGED = """Program Files/WindowsApps/Microsoft.WindowsCalculator_*
+Program Files/WindowsApps/Microsoft.VCLibs.140.00*
+Program Files/WindowsApps/Microsoft.UI.Xaml.2.*
+Program Files/WindowsApps/Microsoft.NET.Native.Framework.2.2_*
+Program Files/WindowsApps/Microsoft.NET.Native.Runtime.2.2_*""".split()
 
 AUDIO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "guest", "pntaudio.dll")
 DRIVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build", "guest", "pntd3d.dll")
@@ -245,6 +253,13 @@ def main():
             run(["wimlib-imagex", "extract", a.image, a.index, "/" + COMMON, "--dest-dir=" + stage, "--no-acls",
                  "--nullglob", "--preserve-dir-structure"])
         copy_tree(os.path.join(stage, COMMON), os.path.join(a.out, COMMON))
+        # The packaged apps, by their beginning: an image keeps several versions and processors.
+        wa = os.path.join(stage, "Program Files", "WindowsApps")
+        if not glob.glob(os.path.join(wa, "Microsoft.WindowsCalculator_*")):
+            run(["wimlib-imagex", "extract", a.image, a.index] + ["/" + p for p in PACKAGED] +
+                ["--dest-dir=" + stage, "--no-acls", "--nullglob", "--preserve-dir-structure"])
+        if os.path.isdir(wa):
+            copy_tree(wa, os.path.join(a.out, "Program Files", "WindowsApps"))
     if a.edge:
         if not os.path.isdir(os.path.join(stage, EDGE)):
             run(["wimlib-imagex", "extract", a.image, a.index, "/" + EDGE, "--dest-dir=" + stage, "--no-acls",

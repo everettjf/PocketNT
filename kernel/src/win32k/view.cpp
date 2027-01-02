@@ -151,6 +151,7 @@ Window* root_owner(Window* w) {
 
 bool of_shell(Window* w) {
     if (!w->cls) return false;
+    if (hidden_shell_host(w)) return true;
     std::u16string n = str(w->cls->name);
     return n == u"Progman" || n == u"WorkerW" || n == u"Shell_TrayWnd" || n.starts_with(u"Pnt");
 }

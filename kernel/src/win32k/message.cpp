@@ -42,6 +42,7 @@ NTSYS(NtUserGetPointerInfoList) {
     // caller was rejected above; never infer its pointer width from the process.
     auto& m = pointer_message;
     bool down = m.message == 0x201 || m.message == 0x203, up = m.message == 0x202;
+    bool wheel = m.message == 0x20A, hwheel = m.message == 0x20E;
     struct Info {
         u32 type,id,frame,flags;
         u64 device,hwnd;
@@ -56,12 +57,17 @@ NTSYS(NtUserGetPointerInfoList) {
     if (c.arg(7) && !vm.writable(c.arg(7), sizeof(Info))) return fail(998);
     *gp<u32>(c.arg(5)) = *gp<u32>(c.arg(6)) = 1;
     if (!c.arg(7)) return 1;
-    const bool pressed = down || (!up && (m.wParam & 1));
-    const Info sample{4,1,m.time,0x2002u | (pressed ? 0x14u : 0) | (down ? 0x10000u : up ? 0x40000u : 0x20000u),
-        ~0ull,m.hwnd,m.x,m.y,0,0,m.x,m.y,0,0,m.time,1,0,u32(m.wParam),m.pointer_counter,down?1u:up?2u:0u,0};
+    const bool pressed = down || (!up && !wheel && !hwheel && (m.wParam & 1));
+    const u32 pflags = 0x2002u | (pressed ? 0x14u : 0) |
+        (down ? 0x10000u : up ? 0x40000u : wheel ? 0x80000u : hwheel ? 0x100000u : 0x20000u);
+    const u32 pdata = (wheel || hwheel) ? static_cast<u32>(static_cast<i32>(static_cast<i16>(m.wParam >> 16))) : 0u;
+    const Info sample{4,1,m.time,pflags,
+        ~0ull,m.hwnd,m.x,m.y,0,0,m.x,m.y,0,0,m.time,1,pdata,u32(m.wParam & 0xFFFFu),m.pointer_counter,down?1u:up?2u:0u,0};
     std::memcpy(gp<void>(c.arg(7)), &sample, sizeof(sample));
     return 1;
 }
+void enable_pointer_for_thread() { pointer_enabled = true; }
+
 NTSYS(NtUserEnableMouseInPointerForThread) {  // takes nothing: it is for good
     pointer_enabled = true;
     return 1;
@@ -933,8 +939,11 @@ bool resolve_mouse(Call& c, Queue& q, Msg& m) {
 // The queue and hooks keep raw mouse IDs. Filter the app-facing message by
 // its delivered ID without mutating a queued event (in particular on a peek).
 static u32 delivery_id(u32 msg, bool promote) {
-    if (!promote || msg < 0x200 || msg > 0x203) return msg;
-    return msg == 0x200 ? 0x245 : msg == 0x202 ? 0x247 : 0x246;
+    if (!promote) return msg;
+    if (msg >= 0x200 && msg <= 0x203) return msg == 0x200 ? 0x245 : msg == 0x202 ? 0x247 : 0x246;
+    if (msg == 0x20A) return 0x24E;  // WM_POINTERWHEEL
+    if (msg == 0x20E) return 0x24F;  // WM_POINTERHWHEEL
+    return msg;
 }
 
 bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m, bool to_client) {
@@ -947,7 +956,7 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
         }
         if (q.input[i].raw) {
             if (!in_range(lo, hi, 0x200, 0x20E) && !in_range(lo, hi, 0xA0, 0xAD) &&
-                !(promote && in_range(lo, hi, 0x245, 0x247))) {
+                !(promote && (in_range(lo, hi, 0x245, 0x247) || in_range(lo, hi, 0x24E, 0x24F)))) {
                 ++i;
                 continue;
             }
@@ -1029,10 +1038,14 @@ bool take_input(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg& m
             if (remove) {
                 pointer_message = m;
             }
-            bool down = m.message == 0x201 || m.message == 0x203;
-            unsigned flags = 0x2002 | ((m.wParam & 1) || down ? 0x14 : 0);
+            if (delivered.message == 0x24E || delivered.message == 0x24F) {
+                m.wParam = (m.wParam & 0xFFFF0000u) | 1u;  // HIWORD = wheel delta, LOWORD = pointerId
+            } else {
+                bool down = m.message == 0x201 || m.message == 0x203;
+                unsigned flags = 0x2002 | ((m.wParam & 1) || down ? 0x14 : 0);
+                m.wParam = (flags << 16) | 1;
+            }
             m.message = delivered.message;
-            m.wParam = (flags << 16) | 1;
             m.lParam = (u32(m.y) << 16) | u16(m.x);
         }
         return true;
@@ -1053,7 +1066,7 @@ bool next_message(Call& c, Queue& q, u64 hwnd, u32 lo, u32 hi, bool remove, Msg&
         u32 bits = ~0u;
         if (!among(0x100, 0x109)) bits &= ~1u;                         // QS_KEY
         if (!among(0x200, 0x20E) && !among(0xA0, 0xAD) && !(touch_screen() && among(0x245, 0x24A)) &&
-            !(to_client && pointer_enabled && among(0x245, 0x247))) bits &= ~6u;  // QS_MOUSE
+            !(to_client && pointer_enabled && (among(0x245, 0x247) || among(0x24E, 0x24F)))) bits &= ~6u;  // QS_MOUSE
         if (!among(0x113, 0x118)) bits &= ~QS_TIMER;
         if (!among(0x0F, 0x0F)) bits &= ~QS_PAINT;
         looked_at(q, bits);
@@ -1398,6 +1411,18 @@ NTSYS(NtUserPostMessage) {
     }
     if (points(w, c.arg32(1), c.arg(3))) {
         set_last_error(c, 1159);  // ERROR_MESSAGE_SYNC_ONLY
+        return 0;
+    }
+    post_message(w, c.arg32(1), c.arg(2), c.arg(3));
+    return 1;
+}
+
+// NtUserSendEventMessage(hwnd, msg, wParam, lParam): delivers a shell/window-manager event
+// message asynchronously to hwnd's thread queue.
+NTSYS(NtUserSendEventMessage) {
+    Window* w = window(c.arg(0));
+    if (!w) {
+        set_last_error(c, 1400);
         return 0;
     }
     post_message(w, c.arg32(1), c.arg(2), c.arg(3));

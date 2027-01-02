@@ -565,7 +565,7 @@ Window* window_from_point(i32 x, i32 y, bool all) {
     for (;;) {
         Window* hit = nullptr;
         for (Window* k = level->first_child(); k; k = k->next()) {
-            if (!k->visible() || k->destroying) continue;
+            if (!k->visible() || k->destroying || (level == desktop() && hidden_shell_host(k))) continue;
             if (!inside(k->rect()) && !(level == desktop() && (inside(beside_maximized(k, 0)) || inside(beside_maximized(k, 1))))) continue;
             if (level == desktop() && !in_front_view(k)) continue;
             if (!all && level != desktop() && (k->style() & WS_DISABLED)) continue;
@@ -881,8 +881,22 @@ bool hot_key(u8 vk, u32 mods) {
 NTSYS(NtUserSetShellWindowEx) {
     WinState& s = state();
     Window* w = window(c.arg(0));
-    if (!w || !w->top_level() || (s.shell && s.shell != w)) {
+    if (!w || !w->top_level()) {
         set_last_error(c, w ? 5 : 1400);
+        return 0;
+    }
+    if (s.shell && s.shell != w) {
+        // ShellAppRuntime hosts ImmersiveShell alongside pntshell's Progman desktop.
+        // Hand spwndShell to ShellAppRuntime's placeholder (which twinui.pcshell checks via GetShellWindow)
+        // while keeping Progman above it in z-order and in spwndProgman.
+        if (c.arg(0) == c.arg(1) && upcase(process().image_path).ends_with(u"\\SHELLAPPRUNTIME.EXE")) {
+            set_shell_link(di::spwndShell, w);
+            Window* parent = w->parent();
+            unlink(w);
+            link(w, parent, kBottom);
+            return 1;
+        }
+        set_last_error(c, 5);
         return 0;
     }
     s.shell = w;
@@ -1216,6 +1230,19 @@ bool set_window_pos(Call& c, Window* w, u64 hafter, i32 x, i32 y, i32 cx, i32 cy
     if (was_visible != now_visible) window_event(now_visible ? EVENT_SHOW : EVENT_HIDE, h);
     if (now_visible && (moved || sized || client_sized || client_moved)) window_event(EVENT_LOCATION, h);
     if (top && was_visible && !now_visible && queue_of(w->tid).active == h) activate_next(&c, w);
+    if (!w->dead && w->core_window && w->top_level() && now_visible) host_core_window(c, w);
+    // A hosted CoreWindow fills its host ApplicationFrameWindow's client area.
+    // Resize it asynchronously so cross-process WM_WINDOWPOSCHANGED / WM_SIZE never deadlocks.
+    if (!w->dead && (sized || frame) && w->top_level()) {
+        const Rect cr = w->client();
+        for (Window* ch = w->first_child(); ch; ch = ch->next()) {
+            if (!ch->core_window || ch->dead) continue;
+            if (ch->rect().left != cr.left || ch->rect().top != cr.top ||
+                ch->rect().width() != cr.width() || ch->rect().height() != cr.height()) {
+                set_window_pos(c, ch, 0, 0, 0, cr.width(), cr.height(), SWP_ASYNCWINDOWPOS | 0x14);
+            }
+        }
+    }
     return !w->dead;
 }
 
@@ -1626,7 +1653,8 @@ static u64 set_window_long(Call& c, Window* w, i32 index, u64 v, bool ptr, bool 
                 *gp<u32>(p) = static_cast<u32>(v);
             }
         } else {
-            PN_INFO("[win32k] SetWindowLong index %d is not supported", index);
+            PN_INFO("[win32k] SetWindowLong(%llx, %d, %llx) is not supported",
+                    static_cast<unsigned long long>(w->hwnd), index, static_cast<unsigned long long>(v));
         }
     }
     return old;
@@ -1652,6 +1680,44 @@ NTSYS(NtUserSetParent) {
     return p ? set_parent(c, w, p) : 0;
 }
 
+bool hidden_shell_host(const Window* w) {
+    if (!w || !w->cls || !state().shell) return false;
+    const std::u16string cls = str(w->cls->name);
+    if (cls == u"UserOOBEWindowClass") return true;
+    if (cls == u"ApplicationFrameWindow" && w->text.empty() &&
+        w->rect().width() >= screen_w() && w->rect().height() >= screen_h()) return true;
+    return false;
+}
+
+void host_core_window(Call& c, Window* w) {
+    if (!w || !w->core_window || !w->top_level() || w->text.empty()) return;
+    Window* frame = nullptr;
+    Window* sink = nullptr;
+    for (Window* k = desktop()->first_child(); k; k = k->next()) {
+        if (k == w || k->destroying || !k->cls || str(k->cls->name) != u"ApplicationFrameWindow") continue;
+        if (k->text != w->text) continue;
+        Window* found_sink = nullptr;
+        bool has_core = false;
+        for (Window* ch = k->first_child(); ch; ch = ch->next()) {
+            if (ch->core_window) has_core = true;
+            if (ch->cls && str(ch->cls->name) == u"ApplicationFrameInputSinkWindow") found_sink = ch;
+        }
+        if (found_sink && !has_core) {
+            frame = k;
+            sink = found_sink;
+            break;
+        }
+    }
+    if (!frame || !sink) return;
+    if (w->visible()) shell_event(kShellDestroyed, w);
+    w->style() = (w->style() & ~WS_POPUP) | WS_CHILD;
+    set_parent(c, w, frame);
+    if (w->over || w->overlays) frame->overlays = true;
+    relayout();
+    const Rect cr = frame->client();
+    set_window_pos(c, w, 0, 0, 0, cr.width(), cr.height(), SWP_ASYNCWINDOWPOS | 0x14);
+}
+
 // NtUserDefSetText(hwnd, LARGE_STRING*)
 NTSYS(NtUserDefSetText) {
     Window* w = window(c.arg(0));
@@ -1661,6 +1727,13 @@ NTSYS(NtUserDefSetText) {
     if (w->visible()) shell_event(kShellRedraw, w);
     if (!w->child() && really_visible(w)) {
         draw_frame(w);
+    }
+    if (w->cls && str(w->cls->name) == u"ApplicationFrameWindow" && !w->text.empty()) {
+        for (Window* k = desktop()->first_child(); k; k = k->next())
+            if (k->core_window && k->text == w->text) {
+                host_core_window(c, k);
+                break;
+            }
     }
     return 1;
 }

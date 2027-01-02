@@ -71,7 +71,7 @@ struct Job {
     u32 refs = 1;
     Cell* cell = nullptr;   // the object, while there is a handle to it
     Job* parent = nullptr;  // the job its processes were in before
-    alignas(8) u8 limits[144] = {};  // JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    alignas(8) u8 limits[152] = {};  // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (144) / V2 (152)
     u32 ui = 0, total = 0, active = 0, terminated = 0;
     HostUsage used;  // by its processes that have ended
     bool port = false;
@@ -110,6 +110,7 @@ struct Cell {
     u64 pid = 0, parent = 0, peb = 0, params = 0, main_tid = 0, main_teb = 0, image_base = 0;
     i32 host_pid = 0;
     u64 token = 0;  // token_state() of what it runs with
+    std::basic_string<char, std::char_traits<char>, win32k::ShmAlloc<char>> token_attrs;  // encode_security_attrs()
     u8 protection = 0;
     u64 image_dev = 0, image_ino = 0;
     u64 ended = 0;  // when, and what it and its first thread had used by then
@@ -144,6 +145,9 @@ struct Guard {
 // threads that listen for the others.
 void attach(u64 parent_pid);
 void start();
+void set_token(u64 state);
+void set_token_attrs(const std::string& encoded);
+void set_process_token_attrs(u64 pid, const std::string& encoded);
 // It ends: what it held goes. The host does the same for processes that died.
 void detach(u32 status);
 // It is about to end: what it has used is noted while Linux still knows it. Call with the lock held.

@@ -1,5 +1,6 @@
 // Small services: DPI, desktops, accelerators, cursors, and GDI queries user32 makes in passing.
 #include <algorithm>
+#include <sys/random.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -1163,7 +1164,19 @@ NTSYS(NtUserCalculatePopupWindowPosition) {
 
 NTSYS(NtUserDisableThreadIme) { return 1; }
 NTSYS(NtIsOneCoreTransformMode) { return 0; }
-NTSYS(NtUserSetCoreWindow) { return window(c.arg(0)) ? 1 : 0; }
+NTSYS(NtUserSetCoreWindow) {
+    Window* w = window(c.arg(0));
+    if (!w) {
+        set_last_error(c, 1400);  // ERROR_INVALID_WINDOW_HANDLE
+        return 0;
+    }
+    w->core_window = (c.arg(1) != 0);
+    if (w->core_window) {
+        enable_pointer_for_thread();
+        host_core_window(c, w);
+    }
+    return 1;
+}
 NTSYS(NtUserSetWindowFeedbackSetting) { return 1; }
 NTSYS(NtUserEnableResizeLayoutSynchronization) { return 1; }
 NTSYS(NtUserGetWindowDisplayAffinity) {
@@ -1182,5 +1195,87 @@ NTSYS(NtUserGetCurrentInputMessageSource) {
     gp<u32>(c.arg(0))[1] = key || mouse || touch ? 1 : 0;        // IMO_HARDWARE, IMO_UNAVAILABLE
     return 1;
 }
+
+// Immersive Application Manager (IAM) key: the immersive shell acquires a session key once and uses it
+// with NtUserEnableIAMAccess to manage UWP/CoreWindow bands and framing.
+NTSYS(NtUserAcquireIAMKey) {
+    if (!c.arg(0)) {
+        set_last_error(c, 87);  // ERROR_INVALID_PARAMETER
+        return 0;
+    }
+    Display& d = display();
+    if (!d.iam_key) {
+        u64 k = 0;
+        if (::getrandom(&k, sizeof(k), 0) != sizeof(k) || !k) k = 0x504E5449414D4B59ull;
+        d.iam_key = k;
+    }
+    d.iam_owner = current_pid();
+    *gp<u64>(c.arg(0)) = d.iam_key;
+    return 1;
+}
+
+NTSYS(NtUserEnableIAMAccess) {
+    const Display& d = display();
+    const u64 key = c.arg(0) ? *gp<u64>(c.arg(0)) : 0;
+    if (!d.iam_key || key != d.iam_key) {
+        set_last_error(c, 5);  // ERROR_ACCESS_DENIED
+        return 0;
+    }
+    return 1;
+}
+
+NTSYS(NtUserSetCoreWindowPartner) {
+    Window* w = window(c.arg(0));
+    if (!w) {
+        set_last_error(c, 1400);
+        return 0;
+    }
+    w->core_partner = c.arg(1);
+    return 1;
+}
+
+NTSYS(NtUserGetWindowBand) {
+    Window* w = window(c.arg(0));
+    if (!w || !c.arg(1)) {
+        set_last_error(c, w ? 87 : 1400);
+        return 0;
+    }
+    *gp<u32>(c.arg(1)) = w->f<u32>(wnd::band);
+    return 1;
+}
+
+NTSYS(NtUserSetWindowBand) {
+    Window* w = window(c.arg(0));
+    if (!w) {
+        set_last_error(c, 1400);
+        return 0;
+    }
+    w->f<u32>(wnd::band) = c.arg32(2);
+    return 1;
+}
+
+NTSYS(NtUserSetBridgeWindowChild) {
+    Window* w = window(c.arg(0));
+    if (!w) {
+        set_last_error(c, 1400);
+        return 0;
+    }
+    w->bridge_child = c.arg(1);
+    return 1;
+}
+
+// NtUserRegisterWindowArrangementCallout(hwnd, fRegister): registers the immersive shell's
+// window arrangement notification window.
+NTSYS(NtUserRegisterWindowArrangementCallout) {
+    if (!window(c.arg(0))) {
+        set_last_error(c, 1400);
+        return 0;
+    }
+    return 1;
+}
+
+NTSYS(NtUserShellRegisterHotKey) { return 1; }
+NTSYS(NtUserEnableShellWindowManagementBehavior) { return 1; }
+NTSYS(NtUserRegisterPointerDeviceNotifications) { return window(c.arg(0)) != nullptr; }
 
 }  // namespace pn::win32k

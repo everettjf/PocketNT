@@ -612,9 +612,34 @@ void attach(u64 parent_pid) {
     c->host_pid = getpid();
     c->parent = parent_pid;
     c->token = token_state(process_token().get());
+    if (!process_token()->security_attrs.empty()) {
+        const std::string encoded = encode_security_attrs(process_token()->security_attrs);
+        c->token_attrs.assign(encoded.data(), encoded.size());
+    }
     me.process = c;
     handles().count_in(me.handles);
     adopt(c, process_ref());
+}
+
+void set_token(u64 tok) {
+    if (g_slot < 0) return;
+    Guard g;
+    if (Cell* c = state().slots[g_slot].process) c->token = tok;
+}
+
+void set_token_attrs(const std::string& encoded) {
+    if (g_slot < 0) return;
+    Guard g;
+    if (Cell* c = state().slots[g_slot].process) c->token_attrs.assign(encoded.data(), encoded.size());
+}
+
+void set_process_token_attrs(u64 pid, const std::string& encoded) {
+    Guard g;
+    for (Cell* c : processes())
+        if (c->pid == pid) {
+            c->token_attrs.assign(encoded.data(), encoded.size());
+            return;
+        }
 }
 
 void detach(u32 status) {

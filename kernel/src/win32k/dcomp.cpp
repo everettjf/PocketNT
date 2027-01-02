@@ -1479,5 +1479,6 @@ NTSYS(NtDCompositionSetChannelConnectionId) {
 
 // NtCompositionSetDropTarget(sink, ...): registers a drop target on a composition input sink.
 NTSYS(NtCompositionSetDropTarget) { return st::SUCCESS; }
+NTSYS(NtDCompositionTelemetrySetApplicationId) { return st::SUCCESS; }
 
 }  // namespace pn::win32k

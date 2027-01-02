@@ -55,6 +55,7 @@ struct BootSpec {
     u64 debug_object_id = 0;
     bool no_debug_inherit = false;
     u64 token = 0;  // token_state()
+    std::string token_attrs;  // the token's security attributes, as bytes (encode_security_attrs); empty: none
     u64 protection = 0;  // PS_PROTECTION: what the service manager started it as. Services ask; nothing is kept from others.
     int cursor_x = -1, cursor_y = -1;
     u16 attr = 7;

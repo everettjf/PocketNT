@@ -119,8 +119,12 @@ NTSYS(NtSetInformationJobObject) {
     u64 in = c.arg(2);
     ke::Guard g;
     switch (cls) {
-        case 2: case 9:  // the basic and the extended limits, of which the first are a part
-            if (len != (cls == 2 ? 64u : 144u)) return st::INFO_LENGTH_MISMATCH;
+        case 2:  // JobObjectBasicLimitInformation
+            if (len != 64u) return st::INFO_LENGTH_MISMATCH;
+            std::memcpy(job->limits, gp<void>(in), 64u);
+            return st::SUCCESS;
+        case 9:  // JobObjectExtendedLimitInformation (144) / V2 (152)
+            if (len != 144u && len != 152u) return st::INFO_LENGTH_MISMATCH;
             std::memcpy(job->limits, gp<void>(in), len);
             return st::SUCCESS;
         case 4:
@@ -184,7 +188,7 @@ NTSYS(NtQueryInformationJobObject) {
             break;
         }
         case 2: b.assign(job->limits, job->limits + 64); break;
-        case 9: b.assign(job->limits, job->limits + 144); break;
+        case 9: b.assign(job->limits, job->limits + (len == 152u ? 152u : 144u)); break;
         case 3: {
             std::vector<u64> pids;
             for (ke::Cell* p : ke::processes())
@@ -208,6 +212,8 @@ NTSYS(NtQueryInformationJobObject) {
         case 11:  // JobObjectGroupInformation: one processor group (0)
             b.resize(2);
             break;
+        case 12: b.resize(48); break;                    // JobObjectNotificationLimitInformation
+        case 13: b.resize(48); break;                    // JobObjectLimitViolationInformation
         case 14: {  // JobObjectGroupInformationEx: GROUP_AFFINITY {Mask, Group, Reserved[3]}
             const u32 n = g_config.cpus;
             const u64 mask = n >= 64 ? ~0ull : (1ull << n) - 1;
@@ -216,6 +222,20 @@ NTSYS(NtQueryInformationJobObject) {
             break;
         }
         case 15: b.resize(8); break;  // the processor's rate: not limited
+        case 16: b.resize(4); break;  // JobObjectCompletionFilter
+        case 19: b.resize(len >= 136 ? len : 136); break;  // JobObjectExtendedAccountingInformation
+        case 20: b.resize(len == 40 ? 40 : 64); break;  // JobObjectWakeInformation
+        case 28: b.resize(len == 40 ? 40 : 16); break;  // JobObjectMemoryUsageInformation
+        case 29: b.resize(8); break;                    // JobObjectSharedCommit
+        case 30: {  // JobObjectContainerId: GUID (16) or JOBOBJECT_CONTAINER_IDENTIFIER_V2 (36)
+            b.resize(len == 16 ? 16 : 36);
+            const u64 id = reinterpret_cast<u64>(job);
+            put64(0, id);
+            put64(8, 0x504E4A4F42494431ull);
+            if (b.size() >= 36) put32(32, static_cast<u32>(id));
+            break;
+        }
+        case 42: b.resize(len ? len : 48); break;       // JobObjectIoAttribution
         default:
             PN_INFO("[job] information class %u not supported", cls);
             return st::INVALID_INFO_CLASS;

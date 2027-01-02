@@ -413,7 +413,7 @@ void post_input(Window* w, u32 msg, u64 wp, u64 lp) {
     Input& in = input_state();
     if (msg < 0x200) in.typed = now_ms();
     q.input.push_back(Msg{w->hwnd, msg, wp, lp, static_cast<u32>(now_ms()), in.x, in.y, false});
-    q.notify(0x1 /*QS_KEY*/);
+    q.notify(msg >= 0x200 && msg <= 0x20E ? 0x4 /*QS_MOUSEBUTTON*/ : 0x1 /*QS_KEY*/);
 }
 
 // Switch only on release so a third key can still make this a shortcut, such as Ctrl+Shift+S.

@@ -1,6 +1,7 @@
 // Registry system calls over the tree in registry.cpp.
 #include <cstring>
 
+#include "../file.hpp"
 #include "../fs.hpp"
 #include "../image.hpp"
 #include "../media_path.hpp"
@@ -618,5 +619,19 @@ NTSYS(NtLoadKeyEx) { return load_key(c.arg(0), c.arg(1), c.arg32(2), c.arg32(5),
 NTSYS(NtLoadKey3) { return load_key(c.arg(0), c.arg(1), c.arg32(2), c.arg32(5), c.arg(6)); }
 NTSYS(NtUnloadKey) { return unload_key(c.arg(0)); }
 NTSYS(NtUnloadKey2) { return unload_key(c.arg(0)); }
+
+static NTSTATUS save_key(u64 key_handle, u64 file_handle) {
+    NTSTATUS s = st::SUCCESS;
+    auto k = key_of(key_handle, s);
+    if (!k) return s;
+    auto f = ref_as<File>(file_handle, ObjType::File, s);
+    if (!f || f->fd < 0 || f->directory) return nt_success(s) ? st::INVALID_HANDLE : s;
+    s = reg_save_key(*k->node, f->fd);
+    if (nt_success(s)) f->changed = true;
+    return s;
+}
+
+NTSYS(NtSaveKey) { return save_key(c.arg(0), c.arg(1)); }
+NTSYS(NtSaveKeyEx) { return save_key(c.arg(0), c.arg(1)); }
 
 }  // namespace pn
