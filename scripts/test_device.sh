@@ -129,6 +129,7 @@ if command -v zig >/dev/null; then
     guest otherchars -luser32
     guest messagepos -luser32
     guest doublebyte -luser32
+    guest nobytes
     guest automation -lole32 -loleaut32 -luser32
     guest ansilengths -luser32
     guest msgwait -luser32
