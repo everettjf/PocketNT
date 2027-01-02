@@ -261,6 +261,7 @@ those tests. Most are scripts. The programs among them are in `tests/guest/src`:
 | `released` | Buffers that a shader has read and that the program then releases, without ever flushing: their memory comes back, and the results are right |
 | `video` | A Direct3D device for video, and what 11.1 added: part of a view cleared, constants from an offset |
 | `ansiclip` | The UI font for ANSI captions and complete characters in a short text buffer; exercise double-byte boundaries on Chinese, Japanese or Korean Windows |
+| `textout` | `PolyTextOut`, as many calls of `ExtTextOut`; the space of `SetTextCharacterExtra` and `SetTextJustification`, measured and drawn; and where the current position is after text that ends there, has it in its middle, is turned or scaled |
 | `textscale` | Text under a world transform that enlarges, as Qt draws it |
 | `fontsizes` | Which size a font gets for a height, its metrics, and its widths, with and without the font's own tables for them (VDMX, hdmx) |
 | `owners` | Whose the folders of Windows are, and what users may do there |
